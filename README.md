@@ -1,5 +1,9 @@
 # antigravity-cli-statusline
 
+<!-- yarkr:badges:start -->
+[![Indexed on Yarkr](https://api.yarkr.com/functions/v1/api/api/v1/badges/repos/AndyAWD/antigravity-cli-statusline/version.svg)](https://yarkr.com/arks/andyawd/antigravity-cli-statusline)
+<!-- yarkr:badges:end -->
+
 English | [繁體中文](README.zh-TW.md) | [简体中文](README.zh-CN.md) | [日本語](README.ja.md)
 
 [![Version](https://img.shields.io/badge/version-2.1.4-blue.svg)](skills/agy-cli-statusline/SKILL.md)
@@ -51,6 +55,39 @@ agy plugin install https://github.com/AndyAWD/antigravity-cli-statusline
 - **Antigravity App (2.0, `v2.34.0+`)**: Ready immediately after installation with **zero `npm install`**. Open **Statusline** from **Overview > Plugins > Statusline**, the sidebar **`+`** menu (`aux_pane`), or the left navigation bar **Plugins > Statusline** (`global`). First launch inherits your existing CLI `settings.json` layout; saving with **Sync to 2.0 + CLI** also keeps outdated CLI hook scripts up to date automatically.
 - **First-Open Enablement (CLI)**: When enabling the CLI statusline for the first time, run `/statusline <command>` (printed by `configure-statusline.mjs`) inside `agy` to activate it immediately, or restart `agy` CLI (exit and reopen) to load the statusline hook.
 - **Hot Reload (CLI)**: Once enabled, subsequent changes to indicator ordering, label style (`text` / `emoji`), or display language take effect immediately without restarting the CLI.
+
+<!-- yarkr:install:start -->
+## Install with Yarkr
+
+This repo is indexed on [Yarkr](https://yarkr.com/arks/andyawd/antigravity-cli-statusline) as the ark [andyawd/antigravity-cli-statusline](https://yarkr.com/arks/andyawd/antigravity-cli-statusline), so its skills install into Claude Code, Codex, Cursor and other agent harnesses with one command.
+
+### CLI
+
+Install the whole ark, which Yarkr keeps equal to this repo:
+
+```bash
+npx yarkr-cli sync andyawd/antigravity-cli-statusline
+```
+
+Or add individual skills:
+
+```bash
+npx yarkr-cli add skill:andyawd/antigravity-cli-statusline/agy-app-statusline
+npx yarkr-cli add skill:andyawd/antigravity-cli-statusline/agy-cli-statusline
+```
+
+No Node.js? `curl -fsSL https://yarkr.com/install.sh | sh` (macOS, Linux) or `irm https://yarkr.com/install.ps1 | iex` (Windows PowerShell) installs `yarkr` as a standalone binary; then type `yarkr` in place of `npx yarkr-cli`.
+
+### MCP
+
+Connect your agent to the ark over MCP:
+
+```bash
+npx yarkr-cli mcp add andyawd/antigravity-cli-statusline
+```
+
+Or point any MCP client at `https://api.yarkr.com/functions/v1/api/mcp/o/andyawd/antigravity-cli-statusline`.
+<!-- yarkr:install:end -->
 
 ## Commands and Skills
 
