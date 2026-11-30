@@ -7,6 +7,7 @@ import {
   DEFAULT_COMPACTION_THRESHOLD,
   GITHUB_LATEST_RELEASE_URL,
   HOOK_VERSION,
+  PLUGIN_PACKAGE_NAME,
   PLUGIN_REPO_URL,
   STEP_UP_INTERMEDIATE_THRESHOLD
 } from './lib/core/constants.mjs';
@@ -18,6 +19,7 @@ import {
   sanitizeConversationId
 } from './lib/core/normalize.mjs';
 import { resolveInstalledPluginVersionAsync } from './lib/core/plugin-manifest.mjs';
+import { withTimeout } from './lib/core/process-utils.mjs';
 import { compareSemver, formatVersionTag, isVersionBehind, normalizeSemver } from './lib/core/semver.mjs';
 import {
   getSettingsAsync,
@@ -55,7 +57,7 @@ import {
   resolvePlannerCatalogModelRef,
   resolveRuntimeSessionPlannerRef
 } from './lib/collectors/runtime-model.mjs';
-import { extractMetricsAsync, getGitBranch, getGitDirty } from './lib/collectors/probes.mjs';
+import { extractMetricsAsync, getGitBranch, getGitDirty, startIndependentProbes } from './lib/collectors/probes.mjs';
 import {
   mergeQuotaBuckets,
   parseMetaQuota,
@@ -208,6 +210,32 @@ async function resolveCliRuntimePlannerFallbackAsync({ homeDir, projectPath, con
   });
 }
 
+/**
+ * 非同步輕量檢查已部署掛鉤是否過舊；僅於版本不同步或缺少版本中繼時才呼叫完整同步，避免每次刷新掃描全體外掛目錄。
+ * @param {string} homeDir
+ * @param {string} projectPath
+ * @param {string} deployedHooksDir
+ */
+async function maybeAutoSyncCliHooksIfStaleAsync(homeDir, projectPath, deployedHooksDir) {
+  try {
+    const standardManifestPath = join(homeDir, '.gemini', 'config', 'plugins', PLUGIN_PACKAGE_NAME, 'plugin.json');
+    const [hookMeta, stdManifest] = await Promise.all([
+      readJsonSafeAsync(join(deployedHooksDir, '.hook-version.json')),
+      readJsonSafeAsync(standardManifestPath)
+    ]);
+    const hookVer = typeof hookMeta?.pluginVersion === 'string' ? hookMeta.pluginVersion.trim() : '';
+    const stdVer = typeof stdManifest?.version === 'string' ? stdManifest.version.trim().replace(/^v/i, '') : '';
+    if (hookVer && hookVer !== 'unknown' && stdVer && hookVer === stdVer) {
+      return;
+    }
+    maybeAutoSyncCliHooksSync({
+      homeDir,
+      workspacePath: projectPath,
+      verifyContentHashes: false
+    });
+  } catch (_) {}
+}
+
 // ==========================================
 // Main Entry
 // ==========================================
@@ -244,23 +272,30 @@ async function main() {
     const footerItems = settings.ui.footer.items;
     const footerItemsSet = new Set(footerItems);
     const projectPath = resolveProjectPath(meta);
+    let hookSyncPromise = Promise.resolve();
     try {
       const selfDir = resolvePath(dirname(fileURLToPath(import.meta.url)));
       const deployedHooksDir = resolvePath(join(os.homedir(), '.gemini', 'antigravity-cli', 'hooks'));
       const normPath = (p) => (process.platform === 'win32' || process.platform === 'darwin') ? p.toLowerCase() : p;
       if (normPath(selfDir) === normPath(deployedHooksDir)) {
-        maybeAutoSyncCliHooksSync({
-          homeDir: os.homedir(),
-          workspacePath: projectPath,
-          verifyContentHashes: false
-        });
+        hookSyncPromise = maybeAutoSyncCliHooksIfStaleAsync(os.homedir(), projectPath, deployedHooksDir);
       }
     } catch (_) {}
     const needsPluginVersion = footerItemsSet.has('plugin-version');
     const needsPluginUpdate = footerItemsSet.has('plugin-update');
+    const envPluginWait = parseInt(process.env.STATUSLINE_PLUGIN_UPDATE_WAIT_MS || '', 10);
+    const pluginUpdateCapMs = (!isNaN(envPluginWait) && envPluginWait > 0) ? (envPluginWait + 800) : 1250;
     const pluginUpdatePromise = needsPluginUpdate
-      ? checkPluginUpdateAsync({ enabled: true, workspacePath: projectPath }).catch(() => null)
+      ? withTimeout(
+          checkPluginUpdateAsync({ enabled: true, workspacePath: projectPath }).catch(() => null),
+          pluginUpdateCapMs,
+          null
+        )
       : Promise.resolve(null);
+    const prestartedProbes = startIndependentProbes(meta, lang, {
+      footerItems: footerItemsSet,
+      workspacePath: projectPath
+    });
     const needsQuotaOrAccount = footerItems.some(
       item => typeof item === 'string' && (item.startsWith('quota') || item === 'plan-tier' || item === 'account-email')
     );
@@ -521,10 +556,12 @@ async function main() {
           workspacePath: projectPath,
           settings,
           runtimePlannerModel,
+          prestartedProbes,
           skipPluginVersionResolve: needsPluginUpdate
         }
       )
     ]);
+    await withTimeout(hookSyncPromise, 80, null);
 
     if (needsPluginVersion && needsPluginUpdate) {
       let resolvedTag = pluginUpdateInfo?.installedTag || '';
