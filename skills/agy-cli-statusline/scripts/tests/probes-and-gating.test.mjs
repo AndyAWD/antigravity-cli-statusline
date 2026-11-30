@@ -8,6 +8,9 @@ import {
   extractMetricsAsync
 } from '../statusline-quota.mjs';
 import {
+  startIndependentProbes
+} from '../lib/collectors/probes.mjs';
+import {
   runStatusline
 } from './helpers.mjs';
 
@@ -237,6 +240,34 @@ async function main() {
       const resE2eEmail = await runStatusline(metaR34, homeR34);
       assert.strictEqual(resE2eEmail.code, 0);
       assert.ok(stripAnsi(resE2eEmail.stdout).includes('r34-user@example.com'), `account-email must still read the CLI log, got: ${resE2eEmail.stdout}`);
+
+      // 4. prestartedProbes must start probes early and reuse results without re-invoking execFn
+      let prestartExecCount = 0;
+      const prestartExec = async (cmd) => {
+        prestartExecCount++;
+        if (cmd.includes('branch')) return { stdout: 'pre-branch', ok: true, notFound: false };
+        if (cmd.includes('status')) return { stdout: ' M file.js', ok: true, notFound: false };
+        return { stdout: '', ok: false, notFound: false };
+      };
+      const prestartedProbes = startIndependentProbes(metaR34, 'us', {
+        footerItems: ['git-branch', 'vcs-dirty'],
+        workspacePath: projR34,
+        execFn: prestartExec
+      });
+      const prestartResolved = await extractMetricsAsync(
+        metaR34, 'us', 'Gemini 3.5 Flash', null, {}, quotaInfoR34, ctxInfoR34, quotaInfoR34,
+        {
+          footerItems: ['git-branch', 'vcs-dirty'],
+          workspacePath: projR34,
+          prestartedProbes,
+          execFn: async () => {
+            throw new Error('execFn must not be called again when prestartedProbes is supplied');
+          }
+        }
+      );
+      assert.strictEqual(prestartExecCount, 2, 'startIndependentProbes must invoke git branch & status once');
+      assert.strictEqual(prestartResolved.gitBranch, 'pre-branch');
+      assert.strictEqual(prestartResolved.vcsDirtyFlag, true);
 
       console.log("✅ Test R34 passed! (Subprocess and filesystem probes are gated on configured footer items)");
     } finally {
