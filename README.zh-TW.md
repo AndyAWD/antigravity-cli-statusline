@@ -6,7 +6,7 @@
 [![授權條款: MIT](https://img.shields.io/badge/授權條款-MIT-yellow.svg)](LICENSE)
 [![平台](https://img.shields.io/badge/平台-Windows%20%7C%20macOS%20%7C%20Linux-lightgrey.svg)]()
 
-專為 **Antigravity 命令列介面（`agy`）** 與 **Antigravity App（2.0，`v2.34.0+`）** 打造的雙端即時遙測與狀態列外掛程式（Plugin）——提供 36 項即時指標（人工智慧模型與 Orchestrator 協調器實際底層模型追蹤、5 小時／7 日雙軌額度、脈絡權杖分解、Git 狀態、代理活動、以及 CLI 與 2.0 雙端版本號），支援個別混搭文字（`text`）或繪圖符號（`emoji`）標籤風格、在 Antigravity 2.0 以滑鼠分列拖曳調序與換行（或於 CLI 透過 7 步驟問卷精靈客製化），並內建 4 種語系（`zh-tw`、`zh-cn`、`us`、`jp`）。
+專為 **Antigravity 命令列介面（`agy`）** 與 **Antigravity App（2.0，`v2.34.0+`）** 打造的雙端即時遙測與狀態列外掛程式（Plugin）——提供 37 項即時指標（人工智慧模型與 Orchestrator 協調器實際底層模型追蹤、目前對話標題、5 小時／7 日雙軌額度、脈絡權杖分解、Git 狀態、代理活動、以及 CLI 與 2.0 雙端版本號），支援個別混搭文字（`text`）或繪圖符號（`emoji`）標籤風格、在 Antigravity 2.0 以滑鼠分列拖曳調序與換行（或於 CLI 透過 7 步驟問卷精靈客製化），並內建 4 種語系（`zh-tw`、`zh-cn`、`us`、`jp`）。
 
 全面跨平台支援 Windows、macOS 與 Linux，涵蓋 Google Antigravity 的三大使用介面：Antigravity 命令列介面（`agy`）、Antigravity 整合開發環境（Integrated Development Environment）側邊欄，以及 Antigravity 2.0 桌面應用程式。
 
@@ -21,9 +21,9 @@
 ## 特色亮點
 
 1. **雙端原生體驗（Antigravity 2.0 視覺化面板 ＋ CLI 終端機）**：
-   - **Antigravity 2.0（MCP Apps）**：透過 `ui://statusline/app.html` 零相依開箱即用（無需 `npm install`），提供右側輔助面板與全頁儀表板雙視圖，支援就地分列拖曳排版、5 大分類 36 項指標抽屜與即時數值預覽、可收合權杖分類明細（`tokenBreakdown`）堆疊條、自動跟隨／釘選對話切換、1 秒即時倒數、舊版排序語法匯入／匯出，以及精簡列不拆斷指標自動換行。
+   - **Antigravity 2.0（MCP Apps）**：透過 `ui://statusline/app.html` 零相依開箱即用（無需 `npm install`），提供右側輔助面板與全頁儀表板雙視圖，支援就地分列拖曳排版、5 大分類 37 項指標抽屜與即時數值預覽、可收合權杖分類明細（`tokenBreakdown`）堆疊條、自動跟隨／釘選對話切換、1 秒即時倒數、舊版排序語法匯入／匯出，以及精簡列不拆斷指標自動換行。
    - **Antigravity CLI（`agy`）**：提供 7 步驟分頁問卷精靈、終端機寬度感知智慧折行與即時熱更新。
-2. **36 項即時指標、4 種語系與雙標籤風格**：涵蓋人工智慧（Artificial Intelligence）模型狀態（在 Orchestrator 模式下，`model-name` 保留外層包裝模型名稱，`active-model` 即時追蹤 `規劃者` 與 `執行者` 角色對應之實際底層模型，非協調器模式則一律以紅色顯示關閉）、應用程式介面（Application Programming Interface）配額（五小時與每週雙軌額度，具備四層動態配額池歸屬解析與 60 秒過期寬限期即時倒數重算）、脈絡（Context）與權杖（Token）消耗、互動佇列、Git 版本控制狀態、系統資源，以及同時跨平台偵測的 Agy CLI 與 Agy 2.0 雙端版本號；支援繁體中文（`zh-tw`）、簡體中文（`zh-cn`）、英文（`us`）與日文（`jp`），並可為各指標獨立切換**文字標籤（`text`）**或**繪圖符號標籤（`emoji`）**。
+2. **37 項即時指標、4 種語系與雙標籤風格**：涵蓋人工智慧（Artificial Intelligence）模型狀態（在 Orchestrator 模式下，`model-name` 保留外層包裝模型名稱，`active-model` 即時追蹤 `規劃者` 與 `執行者` 角色對應之實際底層模型，非協調器模式則一律以紅色顯示關閉）、應用程式介面（Application Programming Interface）配額（五小時與每週雙軌額度，具備四層動態配額池歸屬解析與 60 秒過期寬限期即時倒數重算）、脈絡（Context）與權杖（Token）消耗、互動佇列、Git 版本控制狀態、系統資源，以及同時跨平台偵測的 Agy CLI 與 Agy 2.0 雙端版本號；支援繁體中文（`zh-tw`）、簡體中文（`zh-cn`）、英文（`us`）與日文（`jp`），並可為各指標獨立切換**文字標籤（`text`）**或**繪圖符號標籤（`emoji`）**。
 3. **彈性百分比長條圖（支援合併與分開顯示）**：針對五小時額度、每週額度、脈絡用量與權杖數提供預設 10 格視覺長條圖（`[████████░░]`）；數值與長條圖相鄰且樣式一致時自動合併為單一標籤，未相鄰或樣式不同時則各自獨立顯示。
 4. **自訂排序與雙軌換行機制**：支援以 1 起算數字序號或英文識別碼（Identifier）排序、個別樣式前綴（`t` / `e`）、`n` 強制換行、`n,n` 空白分隔行，並依終端機或 2.0 面板寬度自動整組折行。
 5. **24-bit 四階動態色彩與品牌識別色**：依據配額剩餘比例或脈絡消耗程度動態切換 4 個色階（`#57caff` 藍色 `100~75%`、`#5cdb6d` 綠色 `74~50%`、`#ffd427` 黃色 `49~25%`、`#ff7daf` 粉紅色 `24~0%`），並為各人工智慧模型家族套用專屬品牌識別色。
@@ -31,7 +31,7 @@
    - CLI 與 2.0 共用 4 層脈絡上限計算、Language Server 遠端程序呼叫（RPC）遙測解析與設定／掛鉤部署核心，並強化嚴格內容安全政策（CSP）與工作區路徑白名單。
    - 在 Antigravity 2.0 首次開啟會自動繼承既有 CLI `settings.json` 排版，並提供「僅套用至 2.0 面板」與「同步套用至 2.0 ＋ CLI」雙儲存模式；同步至 CLI 時會自動更新過舊或雜湊不同步的既有 CLI 掛鉤腳本（不覆寫既有 `statusLine` 指令，對已同步、更新版本或未安裝狀態保持略過）。
    - CLI 端同步命令列介面專屬、全域與專案三層 `settings.json` 及 `trusted_hooks.json`，內建 macOS/Linux NVM 絕對路徑解析與 Windows UTF-8 位元組順序記號（Byte Order Mark）自動剝除機制。
-7. **非侵入式版本更新檢查**：當 `ui.footer.items` 啟用 `plugin-update`（`#35`）時，每次啟動互動式 `agy` 檢查一次 GitHub Releases（略過 `agy -p`），無更新自動隱藏並修剪頭尾純空白行，離線時沿用快取版本比對，落後時於設定位置獨立顯示兩行在地化更新指令提醒（繪圖符號模式精簡顯示 `🆕 vX → vY`），與僅顯示狀態列版本號的 `plugin-version`（`#34`）完全解耦；隨時可執行 `diagnose-statusline.mjs` 檢查外掛與掛鉤版本一致性。
+7. **非侵入式版本更新檢查**：當 `ui.footer.items` 啟用 `plugin-update`（`#36`）時，每次啟動互動式 `agy` 檢查一次 GitHub Releases（略過 `agy -p`），無更新自動隱藏並修剪頭尾純空白行，離線時沿用快取版本比對，落後時於設定位置獨立顯示兩行在地化更新指令提醒（繪圖符號模式精簡顯示 `🆕 vX → vY`），與僅顯示狀態列版本號的 `plugin-version`（`#35`）完全解耦；隨時可執行 `diagnose-statusline.mjs` 檢查外掛與掛鉤版本一致性。
 
 ## 如何安裝
 
@@ -142,7 +142,7 @@ antigravity-cli-statusline/
 
 ## 指標、排序與換行
 
-### 可顯示的指標（1–36）
+### 可顯示的指標（1–37）
 
 以下編號對應技能步驟 3 問卷（`resources/questions.json`）中五大分類分頁選項序號（從 1 起算），以及各指標在 `emoji` 模式下對應的繪圖符號：
 
@@ -178,19 +178,20 @@ antigravity-cli-statusline/
 - `23.` 🔍 **工作區是否有未提交變更（`vcs-dirty`）**：`未提交 / 無變更`
 - `24.` 🗃️ **版本控制類型（`vcs-type`）**：`git / jj / fig`
 
-**5. 系統狀態與背景任務（12 項）**
+**5. 系統狀態與背景任務（13 項）**
 - `25.` 💾 **命令列介面行程所消耗的隨機存取記憶體量（`memory-usage`）**：`agy` 行程佔用的記憶體大小
 - `26.` 🚀 **Antigravity 命令列介面版本號（`cli-version`）**：已安裝的 `agy` 命令列介面版本（文字模式標籤為 `Agy CLI 版本:`；於 CLI 與 2.0 皆會自動偵測顯示）
 - `27.` 💬 **目前對話識別碼前 8 碼（`conversation-id`）**：供除錯定位使用
-- `28.` 🛡️ **沙盒模式狀態（`sandbox-status`）**：`off / on (net) / on (no-net)`
-- `29.` 🔔 **是否有等你回應的工具確認對話方塊（`tool-confirmation`）**：提示是否有工具正在等待使用者確認
-- `30.` 📥 **佇列中待處理的使用者輸入數（`pending-input`）**：排隊等待執行的輸入數量
-- `31.` 🔄 **進行中的背景任務數（`background-tasks`）**：執行中的背景行程數量
-- `32.` 👥 **活躍子代理數（`subagents`）**：運行中的子代理數量
-- `33.` 📄 **本次對話人工智慧累計產出的檔案數量（`artifacts`）**：本次對話產出的 Artifacts 數量
-- `34.` 🧩 **狀態列版本號（`plugin-version`）**：僅顯示已安裝的 `antigravity-cli-statusline` 版本號（文字模式標籤為 `狀態列版本:`；不觸發更新檢查或提醒）
-- `35.` 🆕 **狀態列新版本更新提醒（`plugin-update`）**：於每次開啟互動式 `agy` 時檢查一次 GitHub Releases（略過 `agy -p`），無更新自動隱藏，有新版時於排定位置顯示兩行更新提醒
-- `36.` 💻 **Antigravity 2.0 應用程式版本號（`app-version`）**：已安裝的 Antigravity 2.0 桌面應用程式版本號（文字模式標籤為 `Agy 2.0 版本:`；於 CLI 與 2.0 皆會自動偵測顯示）
+- `28.` 📝 **目前對話標題（`conversation-title`）**：目前對話的自動生成或自訂標題（文字模式標籤為 `對話標題:`；尚未命名時自動隱藏）
+- `29.` 🛡️ **沙盒模式狀態（`sandbox-status`）**：`off / on (net) / on (no-net)`
+- `30.` 🔔 **是否有等你回應的工具確認對話方塊（`tool-confirmation`）**：提示是否有工具正在等待使用者確認
+- `31.` 📥 **佇列中待處理的使用者輸入數（`pending-input`）**：排隊等待執行的輸入數量
+- `32.` 🔄 **進行中的背景任務數（`background-tasks`）**：執行中的背景行程數量
+- `33.` 👥 **活躍子代理數（`subagents`）**：運行中的子代理數量
+- `34.` 📄 **本次對話人工智慧累計產出的檔案數量（`artifacts`）**：本次對話產出的 Artifacts 數量
+- `35.` 🧩 **狀態列版本號（`plugin-version`）**：僅顯示已安裝的 `antigravity-cli-statusline` 版本號（文字模式標籤為 `狀態列版本:`；不觸發更新檢查或提醒）
+- `36.` 🆕 **狀態列新版本更新提醒（`plugin-update`）**：於每次開啟互動式 `agy` 時檢查一次 GitHub Releases（略過 `agy -p`），無更新自動隱藏，有新版時於排定位置顯示兩行更新提醒
+- `37.` 💻 **Antigravity 2.0 應用程式版本號（`app-version`）**：已安裝的 Antigravity 2.0 桌面應用程式版本號（文字模式標籤為 `Agy 2.0 版本:`；於 CLI 與 2.0 皆會自動偵測顯示）
 
 ### 排序規則與樣式設定
 
@@ -235,14 +236,14 @@ antigravity-cli-statusline/
 ⚙️ Accept-edits │ 💬 c5168b1c │ 💾 279MB │ Agy CLI 版本: v1.5.10 │ Agy 2.0 版本: v2.34.0 │ 狀態列版本: v2.1.4
 ```
 
-當啟用 `plugin-update`（`#35`）且偵測到較新的 GitHub Release 時，會於設定的位置獨立顯示兩行更新提醒（在終端機執行 `agy plugin install` 後版本即追平並自動消除提醒；如需同步過舊的 CLI 掛鉤腳本，可在 Antigravity 2.0 點選「同步套用至 2.0 ＋ CLI」或於 CLI 重跑 `/antigravity-cli-statusline:agy-cli-statusline`，亦可執行 `node skills/agy-cli-statusline/scripts/diagnose-statusline.mjs` 檢查版號差異）：
+當啟用 `plugin-update`（`#36`）且偵測到較新的 GitHub Release 時，會於設定的位置獨立顯示兩行更新提醒（在終端機執行 `agy plugin install` 後版本即追平並自動消除提醒；如需同步過舊的 CLI 掛鉤腳本，可在 Antigravity 2.0 點選「同步套用至 2.0 ＋ CLI」或於 CLI 重跑 `/antigravity-cli-statusline:agy-cli-statusline`，亦可執行 `node skills/agy-cli-statusline/scripts/diagnose-statusline.mjs` 檢查版號差異）：
 
 ```text
 ⚠️ 狀態列有新版本可用（目前 v2.1.3 → 最新 v2.1.4），請執行以下指令更新：
 agy plugin install https://github.com/AndyAWD/antigravity-cli-statusline
 ```
 
-採用繪圖符號樣式（`e35` / `e:plugin-update`）時，第一行會精簡顯示為 `🆕 v2.1.3 → v2.1.4` 並搭配第二行獨立更新指令；若版本已是最新則自動隱藏並修剪頭尾純空白行。
+採用繪圖符號樣式（`e36` / `e:plugin-update`）時，第一行會精簡顯示為 `🆕 v2.1.3 → v2.1.4` 並搭配第二行獨立更新指令；若版本已是最新則自動隱藏並修剪頭尾純空白行。
 
 ## 貢獻指南
 

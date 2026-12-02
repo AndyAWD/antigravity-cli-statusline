@@ -79,8 +79,8 @@
 ## 6. 狀態列版本（`plugin-version`）與獨立更新檢查（`plugin-update`）規格
 
 1. **雙指標完全解耦與作用域限制**：
-   - **`plugin-version`（`#37`）**：僅讀取本機已安裝的外掛清單（優先讀取 `~/.gemini/config/plugins/antigravity-cli-statusline/plugin.json` / `package.json`）並輸出「狀態列版本」文字或 Emoji 標籤；**絕不**觸發行程樹追溯、GitHub Release 網路查詢或輸出兩行更新提醒。即使排在狀態列中間，也不會打亂單行排版。
-   - **`plugin-update`（`#38`）**：獨立控制版本更新檢查與提醒區塊。僅當 `ui.footer.items` 包含 `plugin-update` 時，才執行行程樹識別與 GitHub Release 檢查；未啟用該指標時完全不觸發任何行程查詢或網路請求。
+   - **`plugin-version`（`#35`）**：僅讀取本機已安裝的外掛清單（優先讀取 `~/.gemini/config/plugins/antigravity-cli-statusline/plugin.json` / `package.json`）並輸出「狀態列版本」文字或 Emoji 標籤；**絕不**觸發行程樹追溯、GitHub Release 網路查詢或輸出兩行更新提醒。即使排在狀態列中間，也不會打亂單行排版。
+   - **`plugin-update`（`#36`）**：獨立控制版本更新檢查與提醒區塊。僅當 `ui.footer.items` 包含 `plugin-update` 時，才執行行程樹識別與 GitHub Release 檢查；未啟用該指標時完全不觸發任何行程查詢或網路請求。
 2. **「第一次開啟」定義**：
    - 由狀態列子行程向上追蹤父行程樹，尋找最接近的 `agy`（或 Windows `agy.exe`）主行程（略過 `--hub` 背景中心行程），取得 `pid` 與行程啟動時間作為本次開啟識別（`sessionKey = "<pid>:<startTime>"`）。
    - 若該 `agy` 行程帶有 `-p`、`--print` 或 `--prompt`（含 `--flag=value` 形式，不含 `-i` / `--prompt-interactive`）非互動旗標，則**略過**線上更新檢查。
@@ -109,7 +109,7 @@
    狀態列掛鉤與配置工具採用四層架構拆分職責（純 Node.js 零外部依賴 ESM）：
    - `core/`：常數與版本（`constants.mjs`）、無位元組順序記號（Byte Order Mark）檔案讀寫與 SHA-256 雜湊（`fs-utils.mjs`）、安全清理與符號連結防護（`safe-cleanup.mjs`）、參數正規化（`normalize.mjs`）、語意化版本（Semantic Versioning）比較（`semver.mjs`）、`windowsHide: true` 子行程工具（`process-utils.mjs`）、三層設定檔合併與命令產生（`settings.mjs`）、外掛清單探索（`plugin-manifest.mjs`）。
    - `collectors/`：資料採集層，包含時間格式（`time-format.mjs`）、本地額度與語言伺服器（Language Server）快取（`quota.mjs`）、對話脈絡與動態上限（`context.mjs`）、帳號快取（`account.mjs`）、系統探針（`probes.mjs` 負責 Git、記憶體與計數器探測）、跨平台版本探測（`versions.mjs` 負責獨立解析已安裝之 Agy CLI 與 Agy 2.0 版本號）、Orchestrator 執行期模型解析（`runtime-model.mjs` 負責多源追蹤實際執行的思考／快速模型）以及父行程樹與 GitHub Release 更新檢查（`plugin-update.mjs`）；對渲染層輸出與介面無關之結構化指標物件。
-   - `metrics/`：指標中繼資料與在地化層，包含單一真實來源 `registry.mjs`（管理 36 項指標、5 個分類、4 種語系、`EMOJI_MAP`（40 鍵）、`ADJACENT_PAIRS` 與問卷中繼資料，並透過 `scripts/sync-resources.mjs` 生成 `resources/questions.json` 與 `resources/prompts.json`）以及四語系標籤字典與相鄰長條圖合併邏輯（`i18n.mjs`）。
+   - `metrics/`：指標中繼資料與在地化層，包含單一真實來源 `registry.mjs`（管理 37 項指標、5 個分類、4 種語系、`EMOJI_MAP`（41 鍵）、`ADJACENT_PAIRS` 與問卷中繼資料，並透過 `scripts/sync-resources.mjs` 生成 `resources/questions.json` 與 `resources/prompts.json`）以及四語系標籤字典與相鄰長條圖合併邏輯（`i18n.mjs`）。
    - `renderers/`：視覺渲染層，包含美國國家標準協會（American National Standards Institute）24-bit 配色與終端顯示寬度計算（`ansi.mjs`）、渲染器註冊表（`index.mjs`）與預設的 `standard` 狀態列渲染器（`standard.mjs`）。
 2. **遞迴掛鉤部署與 `.hook-version.json`**：
    - `scripts/configure-statusline.mjs` 執行時，除了部署主入口 `statusline-quota.mjs` 與背景採集器 `fetch-local-quota.mjs` 至 `~/.gemini/antigravity-cli/hooks/`，亦會遞迴同步整個 `scripts/lib/` 至 `~/.gemini/antigravity-cli/hooks/lib/`。
