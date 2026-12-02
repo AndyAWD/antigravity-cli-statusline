@@ -125,9 +125,9 @@ async function main() {
     console.log(`✅ Audit #6 passed! Version is consistently ${HOOK_VERSION}.`);
 
     // ----------------------------------------------------
-    // 2. Registry Zero-Drift：questions.json / prompts.json / 37 指標 / 無多餘括號 / 41 鍵 EMOJI_MAP
+    // 2. Registry Zero-Drift：questions.json / prompts.json / 39 指標 / 無多餘括號 / 44 鍵 EMOJI_MAP
     // ----------------------------------------------------
-    console.log('\n[Test 2] Verifying registry zero-drift (questions.json, prompts.json, 37 metrics, parentheses, 41 EMOJI_MAP keys)...');
+    console.log('\n[Test 2] Verifying registry zero-drift (questions.json, prompts.json, 39 metrics, parentheses, 44 EMOJI_MAP keys)...');
     const questionsPath = path.join(SKILL_DIR, 'resources', 'questions.json');
     const promptsPath = path.join(SKILL_DIR, 'resources', 'prompts.json');
 
@@ -157,22 +157,24 @@ async function main() {
       assert.ok(builtPrompts.step4_order_question[locale], `prompts.json step4_order_question must include locale ${locale}`);
     }
 
-    // 驗證 37 項標準指標與 ALL_STANDARD_METRIC_IDS、無額外括號
-    assert.strictEqual(METRICS.length, 37, 'METRICS must contain 37 standard metrics');
-    assert.strictEqual(ALL_STANDARD_METRIC_IDS.length, 37, 'ALL_STANDARD_METRIC_IDS must contain 37 metric IDs');
+    // 驗證 39 項標準指標與 ALL_STANDARD_METRIC_IDS、無額外括號
+    assert.strictEqual(METRICS.length, 39, 'METRICS must contain 39 standard metrics');
+    assert.strictEqual(ALL_STANDARD_METRIC_IDS.length, 39, 'ALL_STANDARD_METRIC_IDS must contain 39 metric IDs');
     assert.deepStrictEqual(
       METRICS.map(m => m.id),
       ALL_STANDARD_METRIC_IDS,
       'METRICS IDs must match ALL_STANDARD_METRIC_IDS in exact order'
     );
-    assert.strictEqual(ALL_STANDARD_METRIC_IDS[26], 'conversation-id', 'Index 26 (#27) must be conversation-id');
-    assert.strictEqual(ALL_STANDARD_METRIC_IDS[27], 'conversation-title', 'Index 27 (#28) must be conversation-title');
+    assert.strictEqual(ALL_STANDARD_METRIC_IDS[19], 'cache-hit-rate', 'Index 19 (#20) must be cache-hit-rate');
+    assert.strictEqual(ALL_STANDARD_METRIC_IDS[20], 'cache-hit-rate-bar', 'Index 20 (#21) must be cache-hit-rate-bar');
+    assert.strictEqual(ALL_STANDARD_METRIC_IDS[28], 'conversation-id', 'Index 28 (#29) must be conversation-id');
+    assert.strictEqual(ALL_STANDARD_METRIC_IDS[29], 'conversation-title', 'Index 29 (#30) must be conversation-title');
     assert.strictEqual(METRIC_CATEGORIES.length, 5, 'METRIC_CATEGORIES must contain 5 categories');
 
     for (const locale of SUPPORTED_LOCALES) {
       const localeData = builtQuestions[locale];
       assert.ok(localeData, `questions.json must contain locale ${locale}`);
-      assert.strictEqual(localeData.options.length, 37, `${locale} options must have 37 items`);
+      assert.strictEqual(localeData.options.length, 39, `${locale} options must have 39 items`);
 
       const extractedIds = [];
       for (const opt of localeData.options) {
@@ -191,10 +193,10 @@ async function main() {
       );
     }
 
-    // 驗證 EMOJI_MAP 41 個鍵（37 項標準指標 + 4 組 ADJACENT_PAIRS 合併鍵）
+    // 驗證 EMOJI_MAP 44 個鍵（39 項標準指標 + 5 組 ADJACENT_PAIRS 合併鍵）
     const emojiKeys = Object.keys(EMOJI_MAP);
-    assert.strictEqual(ADJACENT_PAIRS.length, 4, 'ADJACENT_PAIRS must contain 4 pairs');
-    assert.strictEqual(emojiKeys.length, 41, `EMOJI_MAP must contain 41 keys, got ${emojiKeys.length}`);
+    assert.strictEqual(ADJACENT_PAIRS.length, 5, 'ADJACENT_PAIRS must contain 5 pairs');
+    assert.strictEqual(emojiKeys.length, 44, `EMOJI_MAP must contain 44 keys, got ${emojiKeys.length}`);
     for (const id of ALL_STANDARD_METRIC_IDS) {
       assert.ok(typeof EMOJI_MAP[id] === 'string' && EMOJI_MAP[id].length > 0, `EMOJI_MAP must include non-empty emoji for ${id}`);
     }

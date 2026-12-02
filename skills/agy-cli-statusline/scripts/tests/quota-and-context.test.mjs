@@ -22,12 +22,18 @@ import {
   extractMetricsAsync
 } from '../statusline-quota.mjs';
 import {
+  normalizeUsageSnapshot,
+  extractMetaCurrentUsage,
+  computeCacheHitRatePure
+} from '../lib/collectors/context.mjs';
+import {
   EXPIRED_RESET_GRACE_MS,
   normalizeResolvedQuotaEntry,
   resolveModelQuota,
   resolveQuotaPool,
   resolveWeeklyQuota
 } from '../lib/collectors/quota.mjs';
+import { readLatestTranscriptUsageAsync } from '../lib/collectors/runtime-model.mjs';
 import {
   runStatusline,
   makeTempHome,
@@ -2045,6 +2051,200 @@ writeFileSync(p, JSON.stringify(next, null, 2), 'utf8');
     assert.strictEqual(resolvedUnitWeekly.remaining_percentage, 33);
 
     console.log("✅ Test R35 passed! (Orchestrator Neon/Argon/Carbon, future model dynamic pools, live countdown, grace period, and expired auto-reset verified)");
+
+    // ----------------------------------------------------
+    // Test Case R36: Prompt Cache Hit Rate Calculation, ctx Persistence & Transcript Fallback
+    // ----------------------------------------------------
+    console.log("\n[Test R36] Verifying normalizeUsageSnapshot, computeCacheHitRatePure, ctx_<id>.json preservation & transcript fallback...");
+    const snakeUsage = normalizeUsageSnapshot({
+      input_tokens: 150,
+      output_tokens: 45,
+      cache_read_input_tokens: 2800,
+      cache_creation_input_tokens: 50
+    });
+    assert.deepStrictEqual(snakeUsage, {
+      inputTokens: 150,
+      outputTokens: 45,
+      thinkingOutputTokens: 0,
+      responseOutputTokens: 0,
+      cacheReadTokens: 2800,
+      cacheCreationTokens: 50
+    });
+
+    const camelUsage = normalizeUsageSnapshot({
+      inputTokens: 100,
+      outputTokens: 20,
+      cacheReadTokens: 700,
+      cacheWriteTokens: 200
+    });
+    assert.strictEqual(camelUsage.cacheCreationTokens, 200);
+    assert.strictEqual(normalizeUsageSnapshot(null), null);
+
+    const extractedMetaUsage = extractMetaCurrentUsage({
+      context_window: {
+        current_usage: {
+          input_tokens: 50,
+          cache_read_input_tokens: 850,
+          cache_creation_input_tokens: 100
+        }
+      }
+    });
+    assert.deepStrictEqual(extractedMetaUsage, {
+      inputTokens: 50,
+      outputTokens: 0,
+      thinkingOutputTokens: 0,
+      responseOutputTokens: 0,
+      cacheReadTokens: 850,
+      cacheCreationTokens: 100
+    });
+
+    const hitRes = computeCacheHitRatePure(extractedMetaUsage);
+    assert.strictEqual(hitRes.hasData, true);
+    assert.strictEqual(hitRes.cacheHitRatePct, 85);
+    assert.strictEqual(hitRes.totalPromptInput, 1000);
+    assert.strictEqual(hitRes.cacheReadTokens, 850);
+    assert.strictEqual(hitRes.uncachedInputTokens, 50);
+    assert.strictEqual(hitRes.cacheCreationTokens, 100);
+
+    const emptyRes = computeCacheHitRatePure({ inputTokens: 0, cacheReadTokens: 0, cacheCreationTokens: 0 });
+    assert.strictEqual(emptyRes.hasData, false);
+    assert.strictEqual(emptyRes.cacheHitRatePct, null);
+    assert.strictEqual(computeCacheHitRatePure(null).cacheHitRatePct, null);
+
+    const homeR36 = makeTempHome({}, { ui: { language: 'us', footer: { items: ['cache-hit-rate', 'cache-hit-rate-bar'] } } });
+    const origHomeR36 = process.env.HOME;
+    const origProfileR36 = process.env.USERPROFILE;
+    try {
+      process.env.HOME = homeR36;
+      process.env.USERPROFILE = homeR36;
+
+      // 36A: Persist current_usage to ctx_<id>.json without overwriting total_input_tokens
+      const ctxDirR36 = join(homeR36, '.gemini', 'tmp');
+      mkdirSync(ctxDirR36, { recursive: true });
+      const convPersist = 'conv-r36-persist';
+      const ctxPersistPath = join(ctxDirR36, `ctx_${convPersist}.json`);
+      writeFileSync(ctxPersistPath, JSON.stringify({ total_input_tokens: 42000, context_window_size: 1048576 }), 'utf8');
+
+      const resWithUsage = await calculateContextUsageAsync({
+        context_window: {
+          context_window_size: 1048576,
+          current_usage: { input_tokens: 100, cache_read_input_tokens: 850, cache_creation_input_tokens: 50 }
+        }
+      }, convPersist, {}, {}, { allowTranscriptFallback: false });
+      assert.strictEqual(resWithUsage.totalInput, 42000, 'current_usage persistence must not clobber total_input_tokens');
+      assert.strictEqual(resWithUsage.cacheHitRatePct, 85);
+
+      const savedPersist = JSON.parse(readFileSync(ctxPersistPath, 'utf8'));
+      assert.strictEqual(savedPersist.total_input_tokens, 42000);
+      assert.strictEqual(savedPersist.current_usage.cacheReadTokens, 850);
+      assert.strictEqual(savedPersist.current_usage.cacheCreationTokens, 50);
+
+      // Next turn without meta.context_window.current_usage reads persisted current_usage from ctx_<id>.json
+      const resFromCtx = await calculateContextUsageAsync({}, convPersist, {}, {}, { allowTranscriptFallback: false });
+      assert.strictEqual(resFromCtx.totalInput, 42000);
+      assert.strictEqual(resFromCtx.cacheHitRatePct, 85);
+
+      // 36B: Legacy ctx_<id>.json (only total_input_tokens) without transcript yields cacheHitRatePct === null
+      const convLegacy = 'conv-r36-legacy';
+      writeFileSync(join(ctxDirR36, `ctx_${convLegacy}.json`), JSON.stringify({ total_input_tokens: 18500 }), 'utf8');
+      const resLegacy = await calculateContextUsageAsync({}, convLegacy, {}, {}, { allowTranscriptFallback: true });
+      assert.strictEqual(resLegacy.totalInput, 18500);
+      assert.strictEqual(resLegacy.cacheHitRatePct, null, 'Legacy ctx without usage breakdown must return null cacheHitRatePct');
+
+      // 36C: Transcript fallback reads latest usage entry when allowTranscriptFallback: true
+      const convTranscript = 'conv-r36-transcript';
+      const logsDirR36 = join(homeR36, '.gemini', 'antigravity-cli', 'brain', convTranscript, '.system_generated', 'logs');
+      mkdirSync(logsDirR36, { recursive: true });
+      const transcriptLines = [
+        JSON.stringify({ type: 'PLANNER_RESPONSE', source: 'MODEL', input_tokens: 500, cache_read_tokens: 500, cache_creation_tokens: 0, created_at: '2026-12-01T10:00:00Z' }),
+        JSON.stringify({ type: 'PLANNER_RESPONSE', source: 'MODEL', input_tokens: 50, cache_read_tokens: 900, cache_creation_tokens: 50, created_at: '2026-12-01T10:01:00Z' })
+      ].join('\n') + '\n';
+      writeFileSync(join(logsDirR36, 'transcript.jsonl'), transcriptLines, 'utf8');
+
+      const resTranscriptOff = await calculateContextUsageAsync({}, convTranscript, {}, {}, { allowTranscriptFallback: false });
+      assert.strictEqual(resTranscriptOff.cacheHitRatePct, null, 'allowTranscriptFallback: false must skip reading transcript.jsonl');
+
+      const resTranscriptOn = await calculateContextUsageAsync({}, convTranscript, {}, {}, { allowTranscriptFallback: true });
+      assert.strictEqual(resTranscriptOn.cacheHitRatePct, 90, 'allowTranscriptFallback: true must compute cacheHitRatePct from last transcript usage');
+
+      // 36D: Identical current_usage must NOT bump current_usage_updated_at on repeated turns
+      const fixedTs = 1700000000000;
+      const diskBeforeRepeat = JSON.parse(readFileSync(ctxPersistPath, 'utf8'));
+      writeFileSync(ctxPersistPath, JSON.stringify({ ...diskBeforeRepeat, current_usage_updated_at: fixedTs }), 'utf8');
+      await calculateContextUsageAsync({
+        context_window: {
+          context_window_size: 1048576,
+          current_usage: { input_tokens: 100, cache_read_input_tokens: 850, cache_creation_input_tokens: 50 }
+        }
+      }, convPersist, {}, {}, { allowTranscriptFallback: false });
+      const diskAfterRepeat = JSON.parse(readFileSync(ctxPersistPath, 'utf8'));
+      assert.strictEqual(diskAfterRepeat.current_usage_updated_at, fixedTs, 'Identical current_usage must not bump current_usage_updated_at');
+
+      // 36E: Explicit meta.transcript_path works even with conversationId='default', supports cache_write_tokens, and sanitizes path traversal
+      const writeAliasUsage = normalizeUsageSnapshot({ input_tokens: 200, cache_read_input_tokens: 600, cache_write_tokens: 200 });
+      assert.strictEqual(writeAliasUsage.cacheCreationTokens, 200);
+      const explicitTrPath = join(logsDirR36, 'explicit_transcript.jsonl');
+      writeFileSync(
+        explicitTrPath,
+        JSON.stringify({ type: 'PLANNER_RESPONSE', input_tokens: 200, cache_read_tokens: 600, cache_write_tokens: 200 }) + '\n',
+        'utf8'
+      );
+      const resExplicitPath = await calculateContextUsageAsync({ transcript_path: explicitTrPath }, 'default', {}, {}, { allowTranscriptFallback: true });
+      assert.strictEqual(resExplicitPath.cacheHitRatePct, 60, 'Explicit meta.transcript_path must work even when conversationId is default');
+
+      await calculateContextUsageAsync({
+        context_window: { current_usage: { input_tokens: 10, cache_read_input_tokens: 90 } }
+      }, '../escaped', {}, {}, { allowTranscriptFallback: false });
+      const sanitizedDisk = JSON.parse(readFileSync(join(ctxDirR36, 'ctx_escaped.json'), 'utf8'));
+      assert.strictEqual(sanitizedDisk.current_usage.cacheReadTokens, 90, 'Path traversal characters in conversationId must be sanitized');
+
+      // 36F: Orphan current_usage_updated_at must NOT beat valid transcript.jsonl, and meta.session_id acts as fallback
+      const convOrphanTs = 'conv-r36-orphan-ts';
+      const orphanLogsDir = join(homeR36, '.gemini', 'antigravity-cli', 'brain', convOrphanTs, '.system_generated', 'logs');
+      mkdirSync(orphanLogsDir, { recursive: true });
+      writeFileSync(join(ctxDirR36, `ctx_${convOrphanTs}.json`), JSON.stringify({
+        context_window_size: 256000,
+        current_usage: { input_tokens: 0, output_tokens: 200 },
+        current_usage_updated_at: 9999999999999
+      }), 'utf8');
+      writeFileSync(
+        join(orphanLogsDir, 'transcript.jsonl'),
+        JSON.stringify({
+          type: 'PLANNER_RESPONSE',
+          source: 'MODEL',
+          input_tokens: 100,
+          cache_read_tokens: 900,
+          output_tokens: 50,
+          created_at: '2026-12-01T10:00:00Z'
+        }) + '\n',
+        'utf8'
+      );
+      const resOrphanTs = await calculateContextUsageAsync({}, convOrphanTs, {}, {}, { allowTranscriptFallback: true });
+      assert.strictEqual(resOrphanTs.cacheHitRatePct, 90, 'Orphan current_usage_updated_at must not suppress valid transcript usage');
+
+      const sessionFallbackUsage = await readLatestTranscriptUsageAsync({
+        meta: { session_id: convTranscript },
+        homeDir: homeR36
+      });
+      assert.strictEqual(sessionFallbackUsage?.cacheReadTokens, 900, 'readLatestTranscriptUsageAsync must fall back to meta.session_id');
+
+      const r36SettingsPath = join(homeR36, '.gemini', 'antigravity-cli', 'settings.json');
+      writeFileSync(r36SettingsPath, JSON.stringify({
+        ui: { language: 'us', footer: { items: ['model-name', 'cache-hit-rate+bar'], labelStyle: 'text' } }
+      }), 'utf8');
+      const sessionStatusRes = await runStatusline(
+        { session_id: convTranscript, model: { display_name: 'Gemini 4 Flash' } },
+        homeR36
+      );
+      assert.strictEqual(sessionStatusRes.code, 0, `runStatusline session_id fallback failed: ${sessionStatusRes.stderr}`);
+      assert.ok(stripAnsi(sessionStatusRes.stdout).includes('90.0%'), `Expected 90.0% from session_id transcript fallback, got: ${stripAnsi(sessionStatusRes.stdout)}`);
+
+      console.log("✅ Test R36 passed! (Cache Hit Rate unit, ctx_<id>.json preservation, legacy null handling, and transcript fallback verified)");
+    } finally {
+      if (origHomeR36 === undefined) delete process.env.HOME; else process.env.HOME = origHomeR36;
+      if (origProfileR36 === undefined) delete process.env.USERPROFILE; else process.env.USERPROFILE = origProfileR36;
+      try { rmSync(homeR36, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); } catch (_) {}
+    }
   } catch (err) {
     console.error("Test execution failed:", err);
     testsPassed = false;

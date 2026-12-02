@@ -113,3 +113,80 @@ test('countArtifactsInDirAsync and discoverRecentBrainSessionsAsync work across 
     fs.rmSync(tmpHome, { recursive: true, force: true });
   }
 });
+
+test('readTranscriptSummaryAsync extracts lastUsage, timestamp, cache_write_tokens and merges expanded fallback cleanly', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-tr-usage-'));
+  try {
+    const trPath = path.join(dir, 'transcript.jsonl');
+    fs.writeFileSync(trPath, [
+      JSON.stringify({
+        type: 'PLANNER_RESPONSE',
+        model: 'MODEL_PLACEHOLDER_M1',
+        input_tokens: 400,
+        output_tokens: 30,
+        cache_read_tokens: 600,
+        cache_creation_tokens: 0,
+        created_at: '2026-12-01T10:00:00Z'
+      }),
+      JSON.stringify({
+        type: 'PLANNER_RESPONSE',
+        model: 'MODEL_PLACEHOLDER_M1',
+        input_tokens: 40,
+        output_tokens: 25,
+        thinking_output_tokens: 10,
+        response_output_tokens: 15,
+        cache_read_tokens: 910,
+        cache_write_tokens: 50,
+        created_at: '2026-12-01T10:05:00Z'
+      })
+    ].join('\n') + '\n', 'utf8');
+
+    const summary = await readTranscriptSummaryAsync(trPath);
+    assert.deepEqual(summary.lastUsage, {
+      inputTokens: 40,
+      outputTokens: 25,
+      thinkingOutputTokens: 10,
+      responseOutputTokens: 15,
+      cacheReadTokens: 910,
+      cacheCreationTokens: 50
+    });
+    assert.equal(summary.lastUsageTimestampMs, Date.parse('2026-12-01T10:05:00Z'));
+
+    // When transcript_full.jsonl > 64 KB has earlier planner/orchestrator signals and compact transcript.jsonl has only usage (no lastPlannerModel),
+    // merging must NOT clobber expanded.lastPlannerModel or hasOrchestratorSignal
+    const mergeDir = path.join(dir, 'merge-expanded');
+    fs.mkdirSync(mergeDir, { recursive: true });
+    fs.writeFileSync(path.join(mergeDir, 'transcript.jsonl'), JSON.stringify({
+      type: 'PLANNER_RESPONSE',
+      input_tokens: 40,
+      output_tokens: 25,
+      thinking_output_tokens: 10,
+      response_output_tokens: 15,
+      cache_read_tokens: 910,
+      cache_write_tokens: 50,
+      created_at: '2026-12-01T10:05:00Z'
+    }) + '\n', 'utf8');
+    const fullPath = path.join(mergeDir, 'transcript_full.jsonl');
+    const padText = 'x'.repeat(512);
+    const earlyLines = [
+      JSON.stringify({
+        type: 'PLANNER_RESPONSE',
+        model: 'gemini-3.5-pro',
+        tool_calls: [{ name: 'exit_plan_mode' }],
+        created_at: '2026-12-01T10:00:00Z'
+      }),
+      ...Array.from({ length: 160 }, (_, idx) => JSON.stringify({
+        type: 'GENERIC',
+        note: `${idx}-${padText}`
+      }))
+    ];
+    fs.writeFileSync(fullPath, earlyLines.join('\n') + '\n', 'utf8');
+    const fullSummary = await readTranscriptSummaryAsync(fullPath);
+    assert.deepEqual(fullSummary.lastUsage, summary.lastUsage);
+    assert.equal(fullSummary.lastUsageTimestampMs, Date.parse('2026-12-01T10:05:00Z'));
+    assert.equal(fullSummary.lastPlannerModel, 'gemini-3.5-pro', 'Compact fallback must not clobber expanded lastPlannerModel');
+    assert.equal(fullSummary.hasOrchestratorSignal, true, 'Compact fallback must not clobber expanded hasOrchestratorSignal');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

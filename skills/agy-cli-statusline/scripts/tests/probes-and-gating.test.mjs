@@ -6,7 +6,8 @@ import assert from 'assert';
 import {
   stripAnsi,
   getDisplayWidth,
-  extractMetricsAsync
+  extractMetricsAsync,
+  calculateContextUsageAsync
 } from '../statusline-quota.mjs';
 import {
   startIndependentProbes
@@ -304,6 +305,72 @@ async function main() {
       assert.strictEqual(getDisplayWidth(appTitle.conversationTitle), 60);
       assert.strictEqual(appTitle.conversationTitle.length, 59);
       assert.ok(appTitle.conversationTitle.endsWith('…'));
+
+      // Verify cache-hit-rate gating:
+      // 1) Enabling cache-hit-rate with meta.context_window.current_usage spawns 0 subprocesses
+      const cacheHitExecCalls = [];
+      const metaWithCacheUsage = {
+        ...metaR34,
+        context_window: {
+          context_window_size: 1000000,
+          current_usage: { input_tokens: 100, cache_read_input_tokens: 900, cache_creation_input_tokens: 0 }
+        }
+      };
+      const ctxWithCacheUsage = await calculateContextUsageAsync(metaWithCacheUsage, convIdR34, {}, {}, { allowTranscriptFallback: true });
+      const cacheHitMetrics = await extractMetricsAsync(
+        metaWithCacheUsage, 'us', 'Gemini 3.5 Flash', null, {}, quotaInfoR34, ctxWithCacheUsage, quotaInfoR34,
+        {
+          footerItems: ['cache-hit-rate', 'cache-hit-rate-bar'],
+          execFn: async (cmd) => {
+            cacheHitExecCalls.push(cmd);
+            return { stdout: '', ok: false, notFound: false };
+          }
+        }
+      );
+      assert.strictEqual(cacheHitExecCalls.length, 0, 'cache-hit-rate with meta current_usage must spawn 0 subprocesses');
+      assert.strictEqual(cacheHitMetrics.cacheHitRatePct, 90);
+      assert.strictEqual(cacheHitMetrics.cacheHitRateVal, '90.0%');
+
+      // 2) Disabling cache-hit-rate & context metrics skips transcript.jsonl & ctx_<id>.json I/O
+      const convGateNoCtx = 'conv-r34-no-ctx-io';
+      const logsNoCtx = join(homeR34, '.gemini', 'antigravity-cli', 'brain', convGateNoCtx, '.system_generated', 'logs');
+      mkdirSync(logsNoCtx, { recursive: true });
+      writeFileSync(
+        join(logsNoCtx, 'transcript.jsonl'),
+        JSON.stringify({ type: 'assistant', usage: { input_tokens: 100, cache_read_input_tokens: 900, cache_creation_input_tokens: 0 } }) + '\n',
+        'utf8'
+      );
+      writeFileSync(
+        join(homeR34, '.gemini', 'settings.json'),
+        JSON.stringify({ ui: { language: 'us', footer: { items: ['model-name'] } } }),
+        'utf8'
+      );
+      const resNoCacheMetric = await runStatusline({
+        conversation_id: convGateNoCtx,
+        model: { display_name: 'Gemini 3.5 Flash' },
+        terminal_width: 120
+      }, homeR34);
+      assert.strictEqual(resNoCacheMetric.code, 0);
+      assert.strictEqual(
+        existsSync(join(homeR34, '.gemini', 'tmp', `ctx_${convGateNoCtx}.json`)),
+        false,
+        'Disabling context/cache metrics must not touch or create ctx_<id>.json'
+      );
+
+      // 4. session_id fallback in extractMetricsAsync for conversation-id & artifacts directory scan
+      const sessionOnlyMetrics = await extractMetricsAsync(
+        { session_id: convIdR34, model: { display_name: 'Gemini 3.5 Flash' }, project: { path: projR34 }, terminal_width: 240 },
+        'us',
+        'Gemini 3.5 Flash',
+        null,
+        {},
+        quotaInfoR34,
+        ctxInfoR34,
+        quotaInfoR34,
+        { footerItems: ['artifacts', 'conversation-id'] }
+      );
+      assert.strictEqual(sessionOnlyMetrics.artifactsCount, 1, 'extractMetricsAsync must fall back to meta.session_id when scanning artifacts');
+      assert.strictEqual(sessionOnlyMetrics.conversationIdShort, convIdR34.replace(/-/g, '').slice(0, 8), 'extractMetricsAsync must fall back to meta.session_id for conversation-id');
 
       console.log("✅ Test R34 passed! (Subprocess and filesystem probes are gated on configured footer items)");
     } finally {

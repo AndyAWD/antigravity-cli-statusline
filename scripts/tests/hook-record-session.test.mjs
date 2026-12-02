@@ -223,6 +223,19 @@ test('record-session.mjs sanitizes incoming conversationTitle / conversation_tit
     const sessionsDoc = JSON.parse(fs.readFileSync(path.join(pluginData, 'sessions.json'), 'utf8'));
     assert.equal(sessionsDoc.sessions['conv-title-hook-1'].conversationTitle, 'Sanitized Hook Title');
     assert.equal(sessionsDoc.sessions['conv-title-hook-2'].conversationTitle, 'Snake Case Title');
+
+    // session_id fallback when conversationId is omitted
+    const r4 = runHook('SessionStart', {
+      session_id: 'sess-fallback-hook-1',
+      model: { display_name: 'Gemini 4 Flash' }
+    }, {
+      HOME: tmpHome,
+      USERPROFILE: tmpHome,
+      PLUGIN_DATA: pluginData
+    });
+    assert.equal(r4.status, 0);
+    const sessionsDocAfter = JSON.parse(fs.readFileSync(path.join(pluginData, 'sessions.json'), 'utf8'));
+    assert.equal(sessionsDocAfter.sessions['sess-fallback-hook-1'].conversationId, 'sess-fallback-hook-1');
   } finally {
     fs.rmSync(tmpHome, { recursive: true, force: true });
   }

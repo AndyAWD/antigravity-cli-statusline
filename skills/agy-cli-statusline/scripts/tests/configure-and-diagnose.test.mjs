@@ -618,6 +618,8 @@ async function testCase8QuestionsJsonMetricIds() {
     'quota-weekly-bar',
     'context-used-bar',
     'token-count-bar',
+    'cache-hit-rate',
+    'cache-hit-rate-bar',
     'conversation-title',
     'plugin-version',
     'plugin-update',
@@ -629,7 +631,7 @@ async function testCase8QuestionsJsonMetricIds() {
     const langData = questionsData[lang];
     assert.ok(langData, `${lang} 語系資料必須存在`);
     assert.ok(Array.isArray(langData.options), `${lang}.options 必須為陣列`);
-    assert.strictEqual(langData.options.length, 37, `${lang}.options 必須包含全部 37 個指標選項`);
+    assert.strictEqual(langData.options.length, 39, `${lang}.options 必須包含全部 39 個指標選項`);
 
     const extractedIds = langData.options.map(item => {
       const match = item.match(/[\(（]([^）\)]+)[\)）]$/);
@@ -637,7 +639,7 @@ async function testCase8QuestionsJsonMetricIds() {
     });
 
     const uniqueIds = new Set(extractedIds);
-    assert.strictEqual(uniqueIds.size, 37, `${lang} 的所有指標識別碼必須不重複`);
+    assert.strictEqual(uniqueIds.size, 39, `${lang} 的所有指標識別碼必須不重複`);
 
     for (const newId of expectedNewIds) {
       assert.ok(uniqueIds.has(newId), `${lang} 必須包含新指標 ID: "${newId}"`);
@@ -784,7 +786,7 @@ async function testCase10FiveCategoryTabsAndParenthesisDefense() {
   const expectedCategories = [
     { id: 'model-and-agent', count: 5 },
     { id: 'quota-and-billing', count: 10 },
-    { id: 'context-and-tokens', count: 4 },
+    { id: 'context-and-tokens', count: 6 },
     { id: 'workspace-and-vcs', count: 5 },
     { id: 'system-and-tasks', count: 13 }
   ];
@@ -806,7 +808,7 @@ async function testCase10FiveCategoryTabsAndParenthesisDefense() {
       totalOptions += cat.options.length;
       catOptionsFlat.push(...cat.options);
     }
-    assert.strictEqual(totalOptions, 37, `${lang} 分類中的指標總和必須剛好為 37 項`);
+    assert.strictEqual(totalOptions, 39, `${lang} 分類中的指標總和必須剛好為 39 項`);
     assert.deepStrictEqual(catOptionsFlat, langData.options, `${lang} 平坦 options 必須與 5 大分類彙整選項完全一致`);
 
     // 驗證雙括號清理需求：各選項中僅允許末尾唯一的英文識別碼括號，不得含有額外說明括號
@@ -893,9 +895,9 @@ async function testCase10FiveCategoryTabsAndParenthesisDefense() {
     'context-used': 'emoji'
   });
 
-  // 7. 全域 1-37 指標序號回退（當 selectedIds 僅為子集，使用者輸入全域序號 22 代表 git-branch、28 代表 conversation-title、35 代表 plugin-version、36 代表 plugin-update、37 代表 app-version，且未勾選之 34 不可誤入）
+  // 7. 全域 1-39 指標序號回退（當 selectedIds 僅為子集，使用者輸入全域序號 24 代表 git-branch、30 代表 conversation-title、37 代表 plugin-version、38 代表 plugin-update、39 代表 app-version，且未勾選之 36 不可誤入）
   const subsetIds = ['model-name', 'git-branch', 'conversation-title', 'plugin-version', 'plugin-update', 'app-version'];
-  const resGlobalFallback = parseOrderAndStyles('1, e22, e28, 34, e35, e36, e37', subsetIds);
+  const resGlobalFallback = parseOrderAndStyles('1, e24, e30, 36, e37, e38, e39', subsetIds);
   assert.deepStrictEqual(resGlobalFallback.items, ['model-name', 'git-branch', 'conversation-title', 'plugin-version', 'plugin-update', 'app-version']);
   assert.deepStrictEqual(resGlobalFallback.itemStyles, {
     'git-branch': 'emoji',

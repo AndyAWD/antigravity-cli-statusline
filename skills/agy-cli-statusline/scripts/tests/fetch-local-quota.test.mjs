@@ -1,5 +1,6 @@
 import { parseWeeklyBuckets, parseShortTermBuckets, mergeQuotaBuckets, formatResetTime } from '../fetch-local-quota.mjs';
 import { parseModelPools, inferModelPoolsFromModels } from '../lib/collectors/quota.mjs';
+import { extractDetailedRuntimeContext, mergeRuntimeTelemetry } from '../lib/collectors/ls-rpc.mjs';
 import assert from 'assert';
 
 console.log("=== Running tests/fetch-local-quota.test.mjs (R0) ===");
@@ -533,6 +534,127 @@ function testParseModelLimitsAndGeneratorContext() {
   assert.strictEqual(populatedCtx.modelDisplayName, 'Claude Opus 5.5 (Medium)');
   assert.strictEqual(populatedCtx.model, 'MODEL_PLACEHOLDER_M401');
   assert.strictEqual(populatedCtx.count, 2);
+
+  // Verify extractDetailedRuntimeContext cacheCreationTokens / cacheWriteTokens & persistRuntimeContextToCtxFile runtime_usage
+  const detailedCreation = extractDetailedRuntimeContext({
+    generatorMetadata: [
+      {
+        chatModel: {
+          model: 'MODEL_PLACEHOLDER_M401',
+          modelDisplayName: 'Claude Opus 5.5 (Medium)',
+          usage: { inputTokens: 100, outputTokens: 25, cacheReadTokens: 800, cacheCreationTokens: 100 }
+        }
+      }
+    ]
+  });
+  assert.deepStrictEqual(detailedCreation.usage, {
+    inputTokens: 100,
+    outputTokens: 25,
+    thinkingOutputTokens: 0,
+    responseOutputTokens: 0,
+    cacheReadTokens: 800,
+    cacheCreationTokens: 100
+  });
+
+  const detailedWriteAlias = extractDetailedRuntimeContext({
+    generatorMetadata: [
+      {
+        chatModel: {
+          model: 'MODEL_PLACEHOLDER_M401',
+          usage: { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 250 }
+        }
+      }
+    ]
+  });
+  assert.strictEqual(detailedWriteAlias.usage.cacheCreationTokens, 250, 'hasPositiveUsage must treat cacheWriteTokens > 0 as valid positive usage');
+
+  // Regression: output-only trailing chatModel step must NOT override earlier prompt/cache usage in extractDetailedRuntimeContext or mergeRuntimeTelemetry
+  const detailedMixed = extractDetailedRuntimeContext({
+    generatorMetadata: [
+      {
+        chatModel: {
+          model: 'MODEL_PLACEHOLDER_M401',
+          modelDisplayName: 'Claude Opus 5.5 (Medium)',
+          usage: { inputTokens: 120, outputTokens: 10, cacheReadTokens: 880, cacheCreationTokens: 0 }
+        }
+      },
+      {
+        chatModel: {
+          usage: { inputTokens: 0, outputTokens: 45, cacheReadTokens: 0, cacheCreationTokens: 0 }
+        }
+      }
+    ]
+  });
+  assert.strictEqual(detailedMixed.usage.cacheReadTokens, 880, 'extractDetailedRuntimeContext must prefer earlier prompt/cache usage over output-only trailing step');
+  assert.strictEqual(detailedMixed.usage.inputTokens, 120);
+
+  const mergedOutOnly = mergeRuntimeTelemetry(
+    { usage: { inputTokens: 100, outputTokens: 20, cacheReadTokens: 900, cacheCreationTokens: 0 } },
+    { usage: { inputTokens: 0, outputTokens: 55, cacheReadTokens: 0, cacheCreationTokens: 0 } }
+  );
+  assert.strictEqual(mergedOutOnly.usage.cacheReadTokens, 900, 'mergeRuntimeTelemetry must not overwrite prompt/cache usage with output-only usage');
+
+  const tmpCtxDir = fs.mkdtempSync(join(os.tmpdir(), 'fetch-quota-ctx-'));
+  try {
+    const tmpCtxPath = join(tmpCtxDir, 'ctx_unit.json');
+    fs.writeFileSync(tmpCtxPath, JSON.stringify({ total_input_tokens: 9999 }), 'utf8');
+    persistRuntimeContextToCtxFile(tmpCtxPath, {
+      maxContextTokens: 840000,
+      model: 'MODEL_PLACEHOLDER_M401',
+      modelDisplayName: 'Claude Opus 5.5 (Medium)',
+      nextOffset: 12,
+      usage: detailedCreation.usage
+    });
+    const persisted = JSON.parse(fs.readFileSync(tmpCtxPath, 'utf8'));
+    assert.strictEqual(persisted.total_input_tokens, 9999);
+    assert.deepStrictEqual(persisted.runtime_usage, detailedCreation.usage);
+    assert.ok(typeof persisted.runtime_usage_updated_at === 'number' && persisted.runtime_usage_updated_at > 0);
+
+    // Regression: identical runtime_usage must NOT bump runtime_usage_updated_at or rewrite file
+    const firstTs = persisted.runtime_usage_updated_at;
+    fs.writeFileSync(tmpCtxPath, JSON.stringify({ ...persisted, runtime_usage_updated_at: firstTs - 60000 }), 'utf8');
+    persistRuntimeContextToCtxFile(tmpCtxPath, {
+      maxContextTokens: 840000,
+      model: 'MODEL_PLACEHOLDER_M401',
+      modelDisplayName: 'Claude Opus 5.5 (Medium)',
+      nextOffset: 12,
+      usage: detailedCreation.usage
+    });
+    const afterIdentical = JSON.parse(fs.readFileSync(tmpCtxPath, 'utf8'));
+    assert.strictEqual(afterIdentical.runtime_usage_updated_at, firstTs - 60000, 'Identical runtime_usage must not bump runtime_usage_updated_at');
+
+    // Output-only usage alone must NOT overwrite existing runtime_usage
+    persistRuntimeContextToCtxFile(tmpCtxPath, {
+      usage: { inputTokens: 0, outputTokens: 80, cacheReadTokens: 0, cacheCreationTokens: 0 }
+    });
+    const afterOutOnly = JSON.parse(fs.readFileSync(tmpCtxPath, 'utf8'));
+    assert.deepStrictEqual(afterOutOnly.runtime_usage, detailedCreation.usage);
+
+    // Snake_case usage (including cache_write_tokens) must be normalized via normalizeRawUsageFields
+    const tmpSnakePath = join(tmpCtxDir, 'ctx_snake.json');
+    persistRuntimeContextToCtxFile(tmpSnakePath, {
+      usage: {
+        input_tokens: 150,
+        output_tokens: 30,
+        thinking_output_tokens: 10,
+        response_output_tokens: 20,
+        cache_read_tokens: 750,
+        cache_write_tokens: 100
+      }
+    });
+    const persistedSnake = JSON.parse(fs.readFileSync(tmpSnakePath, 'utf8'));
+    assert.deepStrictEqual(persistedSnake.runtime_usage, {
+      inputTokens: 150,
+      outputTokens: 30,
+      thinkingOutputTokens: 10,
+      responseOutputTokens: 20,
+      cacheReadTokens: 750,
+      cacheCreationTokens: 100
+    });
+  } finally {
+    try { fs.rmSync(tmpCtxDir, { recursive: true, force: true }); } catch (_) {}
+  }
+
   console.log("✅ parseModelLimits and extractRuntimeGeneratorContext tests passed.");
 }
 

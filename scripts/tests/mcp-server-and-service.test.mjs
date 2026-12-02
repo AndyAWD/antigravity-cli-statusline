@@ -1721,3 +1721,288 @@ test('StatuslineService gates conversation-title, renders Session/📝 cleanly, 
     fs.rmSync(tmpHome, { recursive: true, force: true });
   }
 });
+
+test('StatuslineService computes cacheHitRate via 3-tier fallback, timestamp arbitration, normalized usage fields, and plainText summary', async () => {
+  const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-cache-hit-svc-'));
+  try {
+    const convId = '11223344-5566-7788-99aa-bbccddeeff00';
+    const logsDir = path.join(tmpHome, '.gemini', 'antigravity', 'brain', convId, '.system_generated', 'logs');
+    fs.mkdirSync(logsDir, { recursive: true });
+    const trOlderTs = Date.parse('2026-12-01T10:00:00Z');
+    const trNewerTs = Date.parse('2026-12-01T10:10:00Z');
+    fs.writeFileSync(path.join(logsDir, 'transcript.jsonl'), JSON.stringify({
+      type: 'PLANNER_RESPONSE',
+      model: 'MODEL_PLACEHOLDER_M401',
+      input_tokens: 100,
+      output_tokens: 30,
+      cache_read_tokens: 850,
+      cache_creation_tokens: 50,
+      created_at: new Date(trOlderTs).toISOString()
+    }) + '\n', 'utf8');
+
+    let telemetryMode = 'ls-with-usage';
+    const svc = new StatuslineService({
+      homeDir: tmpHome,
+      pluginRootDir: ROOT,
+      fetchReleaseFn: async () => ({ tag: '' }),
+      resolveCliVersionFn: async () => ({ tag: 'v2.1.4' }),
+      resolveAppVersionFn: async () => ({ tag: 'v2.34.0' }),
+      execFn: async () => ({ stdout: '', ok: false, notFound: true }),
+      collectLsTelemetryFn: async () => {
+        if (telemetryMode === 'ls-with-usage') {
+          return {
+            cache: { models: {}, weekly: {}, shortTerm: {}, updatedAt: Date.now() },
+            telemetryStatus: { lsConnected: true, lsEnvSource: 'env', source: 'live', warning: '' },
+            runtimeTelemetry: {
+              conversationId: convId,
+              modelDisplayName: 'Gemini 3.8 Flash (High)',
+              usage: {
+                inputTokens: 40,
+                outputTokens: 20,
+                cacheReadTokens: 900,
+                cacheCreationTokens: 60
+              },
+              hasCacheBreakdown: true,
+              estimatedTokensUsed: 42000,
+              maxContextTokens: 256000,
+              tokenBreakdown: [{ name: 'Messages', type: 'CHAT', numTokens: 42000 }]
+            }
+          };
+        }
+        if (telemetryMode === 'cli-ctx-without-breakdown') {
+          return {
+            cache: { models: {}, weekly: {}, shortTerm: {}, updatedAt: Date.now() },
+            telemetryStatus: { lsConnected: false, lsEnvSource: 'none', source: 'cli_cache', warning: 'LS offline' },
+            runtimeTelemetry: {
+              conversationId: convId,
+              modelDisplayName: 'Gemini 3.8 Flash (High)',
+              usage: { inputTokens: 18500, outputTokens: 0, cacheReadTokens: 0, cacheCreationTokens: 0 },
+              hasCacheBreakdown: false,
+              estimatedTokensUsed: 18500,
+              maxContextTokens: 256000,
+              tokenBreakdown: []
+            }
+          };
+        }
+        if (telemetryMode === 'stale-disk-cache') {
+          return {
+            cache: { models: {}, weekly: {}, shortTerm: {}, updatedAt: Date.now() },
+            telemetryStatus: { lsConnected: false, lsEnvSource: 'none', source: 'plugin_cache', warning: 'LS offline' },
+            runtimeTelemetry: {
+              conversationId: convId,
+              modelDisplayName: 'Gemini 3.8 Flash (High)',
+              usage: { inputTokens: 500, outputTokens: 10, cacheReadTokens: 500, cacheCreationTokens: 0 },
+              hasCacheBreakdown: true,
+              usageUpdatedAt: trOlderTs,
+              updatedAt: trNewerTs + 60000, // titleOnly bump must not fool timestamp arbitration
+              estimatedTokensUsed: 20000,
+              maxContextTokens: 256000,
+              tokenBreakdown: []
+            }
+          };
+        }
+        return {
+          cache: { models: {}, weekly: {}, shortTerm: {}, updatedAt: Date.now() },
+          telemetryStatus: { lsConnected: false, lsEnvSource: 'none', source: 'cli_cache', warning: 'LS offline' },
+          runtimeTelemetry: {
+            conversationId: convId,
+            modelDisplayName: 'Gemini 3.8 Flash (High)',
+            usage: { inputTokens: 200, outputTokens: 10, cacheReadTokens: 600, cacheCreationTokens: 200 },
+            hasCacheBreakdown: true,
+            usageUpdatedAt: trNewerTs + 1000,
+            estimatedTokensUsed: 25000,
+            maxContextTokens: 256000,
+            tokenBreakdown: []
+          }
+        };
+      }
+    });
+
+    // Tier 1: LS live telemetry usage (900 / (40 + 900 + 60) = 90.0%) + all 6 usage fields normalized
+    const resLs = await svc.getDashboardSnapshot({ conversationId: convId, forceRefresh: true });
+    assert.equal(resLs.snapshot.context.cacheHitRate, 90);
+    assert.equal(resLs.snapshot.context.cacheReadTokens, 900);
+    assert.equal(resLs.snapshot.context.uncachedInputTokens, 40);
+    assert.equal(resLs.snapshot.context.cacheCreationTokens, 60);
+    assert.deepEqual(resLs.snapshot.context.usage, {
+      inputTokens: 40,
+      outputTokens: 20,
+      thinkingOutputTokens: 0,
+      responseOutputTokens: 0,
+      cacheReadTokens: 900,
+      cacheCreationTokens: 60
+    });
+    assert.ok(resLs.snapshot.renderedItems.text['cache-hit-rate']?.plainText.includes('90.0%'));
+    assert.ok(resLs.snapshot.renderedItems.text['cache-hit-rate-bar']?.plainText.includes('█'));
+    assert.ok(resLs.snapshot.renderedItems.text['cache-hit-rate+bar']?.plainText.includes('90.0%'));
+    assert.ok(resLs.plainText.includes(' | Cache Hit: 90.0%'), `Expected Cache Hit in plainText, got:\n${resLs.plainText}`);
+
+    // Tier 2: cli-ctx legacy (hasCacheBreakdown: false) falls back to transcript.jsonl lastUsage (850 / 1000 = 85.0%)
+    telemetryMode = 'cli-ctx-without-breakdown';
+    const resTranscriptFallback = await svc.getDashboardSnapshot({ conversationId: convId, forceRefresh: true });
+    assert.equal(resTranscriptFallback.snapshot.context.cacheHitRate, 85);
+    assert.equal(resTranscriptFallback.snapshot.context.cacheReadTokens, 850);
+    assert.ok(resTranscriptFallback.plainText.includes(' | Cache Hit: 85.0%'));
+
+    // Tier 2b: Offline timestamp arbitration — newer transcript (trNewerTs) beats stale disk cache (usageUpdatedAt = trOlderTs) even if updatedAt was bumped
+    fs.writeFileSync(path.join(logsDir, 'transcript.jsonl'), JSON.stringify({
+      type: 'PLANNER_RESPONSE',
+      model: 'MODEL_PLACEHOLDER_M401',
+      input_tokens: 100,
+      output_tokens: 30,
+      cache_read_tokens: 850,
+      cache_creation_tokens: 50,
+      created_at: new Date(trNewerTs).toISOString()
+    }) + '\n', 'utf8');
+    telemetryMode = 'stale-disk-cache';
+    const resNewerTranscript = await svc.getDashboardSnapshot({ conversationId: convId, forceRefresh: true });
+    assert.equal(resNewerTranscript.snapshot.context.cacheHitRate, 85, 'Newer transcript must supersede stale disk cache usageUpdatedAt');
+
+    // Tier 3: Newer cli-ctx breakdown (usageUpdatedAt > trNewerTs) beats older transcript (600 / (200 + 600 + 200) = 60.0%)
+    telemetryMode = 'cli-ctx-with-breakdown';
+    const resCliBreakdown = await svc.getDashboardSnapshot({ conversationId: convId, forceRefresh: true });
+    assert.equal(resCliBreakdown.snapshot.context.cacheHitRate, 60);
+    assert.ok(resCliBreakdown.plainText.includes(' | Cache Hit: 60.0%'));
+
+    // Legacy CLI ctx without breakdown AND no transcript usage -> cacheHitRate === null, UI displays '--', plainText omits Cache Hit
+    fs.rmSync(logsDir, { recursive: true, force: true });
+    telemetryMode = 'cli-ctx-without-breakdown';
+    const resLegacyNull = await svc.getDashboardSnapshot({ conversationId: convId, forceRefresh: true });
+    assert.equal(resLegacyNull.snapshot.context.cacheHitRate, null);
+    assert.ok(resLegacyNull.snapshot.renderedItems.text['cache-hit-rate']?.plainText.endsWith('--'));
+    assert.ok(!resLegacyNull.plainText.includes('Cache Hit:'), `Expected no Cache Hit when null, got:\n${resLegacyNull.plainText}`);
+  } finally {
+    fs.rmSync(tmpHome, { recursive: true, force: true });
+  }
+});
+
+test('collectLsTelemetryAsync ignores orphan current_usage_updated_at when current_usage lacks input breakdown', async () => {
+  const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-ls-orphan-ts-'));
+  try {
+    const pluginData = path.join(tmpHome, 'plugin_data');
+    const tmpDir = path.join(tmpHome, '.gemini', 'tmp');
+    fs.mkdirSync(tmpDir, { recursive: true });
+    fs.mkdirSync(pluginData, { recursive: true });
+    const convId = 'conv-orphan-ts';
+    fs.writeFileSync(path.join(tmpDir, `ctx_${convId}.json`), JSON.stringify({
+      context_window_size: 256000,
+      current_usage: { input_tokens: 0, output_tokens: 50 },
+      current_usage_updated_at: 9999999999999,
+      runtime_usage: { inputTokens: 15, cacheReadTokens: 85, cacheCreationTokens: 0 },
+      runtime_usage_updated_at: 1700000001000
+    }), 'utf8');
+
+    const res = await collectLsTelemetryAsync({
+      homeDir: tmpHome,
+      pluginDataDir: pluginData,
+      conversationId: convId,
+      env: {}
+    });
+    assert.equal(res.runtimeTelemetry?.usage?.cacheReadTokens, 85);
+    assert.equal(res.runtimeTelemetry?.usageUpdatedAt, 1700000001000);
+  } finally {
+    resetLsTelemetryMemoryCache();
+    fs.rmSync(tmpHome, { recursive: true, force: true });
+  }
+});
+
+test('StatuslineService arbitrates transcript over stale runtimeTelemetrySource cli_ctx even when quota telemetryStatus is live', async () => {
+  const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-live-quota-stale-ctx-'));
+  try {
+    const convId = '22334455-6677-8899-aabb-ccddeeff0011';
+    const logsDir = path.join(tmpHome, '.gemini', 'antigravity', 'brain', convId, '.system_generated', 'logs');
+    fs.mkdirSync(logsDir, { recursive: true });
+    const trOlderTs = Date.parse('2026-12-01T10:00:00Z');
+    const trNewerTs = Date.parse('2026-12-01T10:15:00Z');
+    fs.writeFileSync(path.join(logsDir, 'transcript.jsonl'), JSON.stringify({
+      type: 'PLANNER_RESPONSE',
+      model: 'MODEL_PLACEHOLDER_M401',
+      input_tokens: 150,
+      output_tokens: 25,
+      cache_read_tokens: 850,
+      cache_creation_tokens: 0,
+      created_at: new Date(trNewerTs).toISOString()
+    }) + '\n', 'utf8');
+
+    const svc = new StatuslineService({
+      homeDir: tmpHome,
+      pluginRootDir: ROOT,
+      fetchReleaseFn: async () => ({ tag: '' }),
+      resolveCliVersionFn: async () => ({ tag: 'v2.1.4' }),
+      resolveAppVersionFn: async () => ({ tag: 'v2.34.0' }),
+      execFn: async () => ({ stdout: '', ok: false, notFound: true }),
+      collectLsTelemetryFn: async () => ({
+        cache: { models: {}, weekly: {}, shortTerm: {}, updatedAt: Date.now() },
+        telemetryStatus: { lsConnected: true, lsEnvSource: 'env', source: 'live', warning: '' },
+        runtimeTelemetrySource: 'cli_ctx',
+        runtimeTelemetry: {
+          conversationId: convId,
+          modelDisplayName: 'Gemini 3.8 Flash (High)',
+          usage: { inputTokens: 500, outputTokens: 10, cacheReadTokens: 500, cacheCreationTokens: 0 },
+          hasCacheBreakdown: true,
+          usageUpdatedAt: trOlderTs,
+          estimatedTokensUsed: 20000,
+          maxContextTokens: 256000,
+          tokenBreakdown: []
+        }
+      })
+    });
+
+    const res = await svc.getDashboardSnapshot({ conversationId: convId, forceRefresh: true });
+    assert.equal(res.snapshot.context.cacheHitRate, 85, 'Newer transcript must win when quota RPC is live but runtimeTelemetrySource is cli_ctx');
+  } finally {
+    fs.rmSync(tmpHome, { recursive: true, force: true });
+  }
+});
+
+test('collectLsTelemetryAsync enriches empty-usage plugin_cache from cli_ctx and reports runtimeTelemetrySource accurately', async () => {
+  const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-ls-source-enrich-'));
+  try {
+    const pluginData = path.join(tmpHome, 'plugin_data');
+    const tmpDir = path.join(tmpHome, '.gemini', 'tmp');
+    fs.mkdirSync(tmpDir, { recursive: true });
+    fs.mkdirSync(pluginData, { recursive: true });
+    const convId = 'conv-source-enrich';
+    const ctxCachePath = path.join(pluginData, 'context_cache.json');
+    fs.writeFileSync(ctxCachePath, JSON.stringify({
+      contexts: {
+        [convId]: {
+          maxContextTokens: 256000,
+          estimatedTokensUsed: 12000,
+          updatedAt: 1700000000000
+        }
+      }
+    }), 'utf8');
+    fs.writeFileSync(path.join(tmpDir, `ctx_${convId}.json`), JSON.stringify({
+      context_window_size: 256000,
+      current_usage: { input_tokens: 100, cache_read_tokens: 900 },
+      current_usage_updated_at: 1700000002000
+    }), 'utf8');
+
+    const resPlugin = await collectLsTelemetryAsync({
+      homeDir: tmpHome,
+      pluginDataDir: pluginData,
+      conversationId: convId,
+      env: {}
+    });
+    assert.equal(resPlugin.runtimeTelemetrySource, 'plugin_cache');
+    assert.equal(resPlugin.runtimeTelemetry?.hasCacheBreakdown, true);
+    assert.equal(resPlugin.runtimeTelemetry?.usage?.cacheReadTokens, 900);
+    assert.equal(resPlugin.runtimeTelemetry?.usageUpdatedAt, 1700000002000);
+
+    fs.rmSync(ctxCachePath, { force: true });
+    resetLsTelemetryMemoryCache();
+    const resCliCtx = await collectLsTelemetryAsync({
+      homeDir: tmpHome,
+      pluginDataDir: pluginData,
+      conversationId: convId,
+      env: {}
+    });
+    assert.equal(resCliCtx.runtimeTelemetrySource, 'cli_ctx');
+    assert.equal(resCliCtx.runtimeTelemetry?.hasCacheBreakdown, true);
+    assert.equal(resCliCtx.runtimeTelemetry?.usage?.cacheReadTokens, 900);
+  } finally {
+    resetLsTelemetryMemoryCache();
+    fs.rmSync(tmpHome, { recursive: true, force: true });
+  }
+});

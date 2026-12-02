@@ -41,16 +41,16 @@ for (const lang of languages) {
 
   // 4. Wizard options checkmarks [✓]
   const checkmarks = (svg.match(/\[✓\]/g) || []).length;
-  assert.strictEqual(checkmarks, 37, `${lang}: SVG must visibly render all 37 options checked across 5 categories, got ${checkmarks}`);
+  assert.strictEqual(checkmarks, 39, `${lang}: SVG must visibly render all 39 options checked across 5 categories, got ${checkmarks}`);
 
   // 5. Monospace column spacing & anti-collision: checkmark for Node.js must be at x="370"
   assert.ok(svg.includes('<text x="370" y="158" fill="#5cdb6d" font-weight="700">✓</text>'), `${lang}: Node.js checkmark must be at x=370 to prevent text overlap`);
   assert.ok(svg.includes('<text x="390" y="158" fill="#8b949e">Node.js v20.18.0 detected</text>'), `${lang}: Node.js text must be at x=390`);
 
-  // 6. Metric 14, 15, 26 in Frame 6 reference table and complete removal of Argon quota indicators
+  // 6. Metric 14, 15, 28 in Frame 6 reference table and complete removal of Argon quota indicators
   assert.ok(svg.includes('│ <tspan fill="#57caff" font-weight="700">14</tspan> │'), `${lang}: Reference table must include metric 14`);
   assert.ok(svg.includes('│ <tspan fill="#57caff" font-weight="700">15</tspan> │'), `${lang}: Reference table must include metric 15`);
-  assert.ok(svg.includes('│ <tspan fill="#57caff" font-weight="700">26</tspan> │'), `${lang}: Reference table must include metric 26`);
+  assert.ok(svg.includes('│ <tspan fill="#57caff" font-weight="700">28</tspan> │'), `${lang}: Reference table must include metric 28`);
   assert.ok(!svg.includes('quota-argon'), `${lang}: SVG must not include removed quota-argon indicator`);
   assert.ok(!svg.includes('Argon 可用'), `${lang}: SVG must not include Argon 可用`);
   assert.ok(!svg.includes('Argon Available'), `${lang}: SVG must not include Argon Available`);
