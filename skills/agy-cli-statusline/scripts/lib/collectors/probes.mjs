@@ -9,6 +9,7 @@ import { runCmdDetailedAsync, withTimeout } from '../core/process-utils.mjs';
 import { formatVersionTag } from '../core/semver.mjs';
 import { getSettingsAsync, resolveProjectPath } from '../core/settings.mjs';
 import {
+  GRAY,
   RESET,
   getColorByPercentage,
   renderBarGraph,
@@ -352,7 +353,7 @@ export function startIndependentProbes(meta, lang, options = {}) {
           ['artifacts', 'artifacts_count', 'artifact_count'],
           countersCachePath,
           async () => {
-            const rawConvId = sanitizeConversationId(meta?.conversation_id);
+            const rawConvId = sanitizeConversationId(meta?.conversation_id || meta?.session_id);
             if (rawConvId) {
               const brainDir = join(os.homedir(), '.gemini', 'antigravity-cli', 'brain', rawConvId);
               try {
@@ -462,6 +463,14 @@ export async function extractMetricsAsync(meta, lang, fallbackModel, cache, cach
   const tokenColor = getColorByPercentage(remainTokenPct); // 獨立顏色計算！
   const tokenCount = `${tokenColor}${formatTokens(contextInfo.totalInput)}${RESET} / ${formatTokens(effectiveTokenMax)}`;
   const tokenBarVal = renderBarGraph(tokenPct, barLength, tokenColor);
+
+  const hasCacheHitRate = typeof contextInfo?.cacheHitRatePct === 'number' && Number.isFinite(contextInfo.cacheHitRatePct);
+  const cacheHitRatePct = hasCacheHitRate ? Math.min(100, Math.max(0, contextInfo.cacheHitRatePct)) : null;
+  const cacheHitRateColor = hasCacheHitRate ? getColorByPercentage(cacheHitRatePct) : GRAY;
+  const cacheHitRateVal = hasCacheHitRate ? `${cacheHitRatePct.toFixed(1)}%` : '--';
+  const cacheHitRateBarVal = hasCacheHitRate
+    ? renderBarGraph(cacheHitRatePct, barLength, cacheHitRateColor)
+    : `${GRAY}${renderBarGraph(0, barLength)}${RESET}`;
 
   const projectPath = resolveProjectPath(meta);
   const projectName = basename(projectPath) || projectPath;
@@ -573,7 +582,9 @@ export async function extractMetricsAsync(meta, lang, fallbackModel, cache, cach
   if (!pluginVersion) {
     pluginVersion = unknownStr;
   }
-  const rawConvId = typeof meta?.conversation_id === 'string' ? meta.conversation_id : '';
+  const rawConvId = (typeof meta?.conversation_id === 'string' && meta.conversation_id)
+    ? meta.conversation_id
+    : (typeof meta?.session_id === 'string' ? meta.session_id : '');
   const conversationIdShort = rawConvId ? rawConvId.replace(/-/g, '').slice(0, 8) : unknownStr;
   const rawConvTitle = typeof meta?.conversation_title === 'string' ? meta.conversation_title : '';
   const cleanedConvTitle = sanitizeConversationTitle(rawConvTitle);
@@ -601,6 +612,7 @@ export async function extractMetricsAsync(meta, lang, fallbackModel, cache, cach
     sandboxAllowNet, sandboxStatusVal, cliVersion, appVersion, pluginVersion, conversationIdShort, conversationTitle, agentProfileName,
     weeklyQuotaColor, weeklyQuotaVal, weeklyCountdownVal, mode,
     quotaResetTimeVal, weeklyResetTimeVal, quotaBarVal, weeklyQuotaBarVal, contextBarVal, tokenBarVal,
+    cacheHitRatePct, cacheHitRateColor, cacheHitRateVal, cacheHitRateBarVal,
     tokenColor,
     quotaPct, weeklyPct, usedPctNum: contextInfo.usedPctNum,
     totalInput: contextInfo.totalInput, effectiveTokenMax, rssMem,

@@ -125,22 +125,71 @@ export function mergeQuotaCacheSnapshots(prev, next, nowMs = Date.now()) {
   return merged;
 }
 
+export function normalizeRawUsageFields(usage) {
+  if (!usage || typeof usage !== 'object' || Array.isArray(usage)) return null;
+  return {
+    inputTokens: Math.max(0, Number(usage.inputTokens ?? usage.input_tokens ?? 0) || 0),
+    outputTokens: Math.max(0, Number(usage.outputTokens ?? usage.output_tokens ?? 0) || 0),
+    thinkingOutputTokens: Math.max(0, Number(usage.thinkingOutputTokens ?? usage.thinking_output_tokens ?? 0) || 0),
+    responseOutputTokens: Math.max(0, Number(usage.responseOutputTokens ?? usage.response_output_tokens ?? 0) || 0),
+    cacheReadTokens: Math.max(0, Number(usage.cacheReadTokens ?? usage.cache_read_input_tokens ?? usage.cache_read_tokens ?? 0) || 0),
+    cacheCreationTokens: Math.max(
+      0,
+      Number(usage.cacheCreationTokens ?? usage.cache_creation_input_tokens ?? usage.cache_creation_tokens ?? usage.cacheWriteTokens ?? usage.cache_write_tokens ?? 0) || 0
+    )
+  };
+}
+
 /**
  * 判斷 usage 物件是否包含任一正值權杖統計。
  * @param {object|null|undefined} usage
  * @returns {boolean}
  */
 export function hasPositiveUsage(usage) {
-  if (!usage || typeof usage !== 'object') return false;
+  const norm = normalizeRawUsageFields(usage);
+  if (!norm) return false;
   return (
-    Number(usage.inputTokens || 0) > 0 ||
-    Number(usage.cacheReadTokens || 0) > 0 ||
-    Number(usage.outputTokens || 0) > 0
+    norm.inputTokens > 0 ||
+    norm.cacheReadTokens > 0 ||
+    norm.cacheCreationTokens > 0 ||
+    norm.outputTokens > 0
   );
 }
 
 /**
- * 合併兩筆脈絡遙測，避免串流進行中的不完整步驟（例如只有 maxContextTokens、尚未回填 usage）洗掉既有數值。
+ * 判斷 usage 物件是否包含任一正值提示輸入／快取權杖（不含純輸出權杖）。
+ * @param {object|null|undefined} usage
+ * @returns {boolean}
+ */
+export function hasPromptInputUsage(usage) {
+  const norm = normalizeRawUsageFields(usage);
+  if (!norm) return false;
+  return (norm.inputTokens + norm.cacheReadTokens + norm.cacheCreationTokens) > 0;
+}
+
+/**
+ * 比較兩份 usage 快照在正規化後的六個非負權杖欄位是否完全一致。
+ * @param {unknown} a
+ * @param {unknown} b
+ * @returns {boolean}
+ */
+export function isSameUsageSnapshot(a, b) {
+  const na = normalizeRawUsageFields(a);
+  const nb = normalizeRawUsageFields(b);
+  if (!na && !nb) return true;
+  if (!na || !nb) return false;
+  return (
+    na.inputTokens === nb.inputTokens &&
+    na.outputTokens === nb.outputTokens &&
+    na.thinkingOutputTokens === nb.thinkingOutputTokens &&
+    na.responseOutputTokens === nb.responseOutputTokens &&
+    na.cacheReadTokens === nb.cacheReadTokens &&
+    na.cacheCreationTokens === nb.cacheCreationTokens
+  );
+}
+
+/**
+ * 合併兩筆脈絡遙測，避免串流進行中的不完整步驟（例如只有 maxContextTokens、尚未回填 usage 或只有 outputTokens）洗掉既有數值。
  * @param {object|null} prev
  * @param {object|null} next
  * @returns {object|null}
@@ -156,7 +205,9 @@ export function mergeRuntimeTelemetry(prev, next) {
   const prevEst = Number(prev.estimatedTokensUsed || 0) || 0;
 
   let usage = prev.usage || null;
-  if (hasPositiveUsage(next.usage) || (!usage && next.usage)) {
+  if (hasPromptInputUsage(next.usage)) {
+    usage = next.usage;
+  } else if (!hasPromptInputUsage(prev.usage) && (hasPositiveUsage(next.usage) || (!usage && next.usage))) {
     usage = next.usage;
   }
 
@@ -187,6 +238,7 @@ export function extractDetailedRuntimeContext(genMetaResponse) {
   let model = '';
   let estimatedTokensUsed = 0;
   let usage = null;
+  let fallbackOutputUsage = null;
   let fallbackZeroUsage = null;
   let tokenBreakdown = [];
 
@@ -227,15 +279,11 @@ export function extractDetailedRuntimeContext(genMetaResponse) {
       }
 
       if (cm.usage && typeof cm.usage === 'object') {
-        const parsedUsage = {
-          inputTokens: Math.max(0, Number(cm.usage.inputTokens || 0) || 0),
-          outputTokens: Math.max(0, Number(cm.usage.outputTokens || 0) || 0),
-          thinkingOutputTokens: Math.max(0, Number(cm.usage.thinkingOutputTokens || 0) || 0),
-          responseOutputTokens: Math.max(0, Number(cm.usage.responseOutputTokens || 0) || 0),
-          cacheReadTokens: Math.max(0, Number(cm.usage.cacheReadTokens || 0) || 0)
-        };
-        if (hasPositiveUsage(parsedUsage)) {
+        const parsedUsage = normalizeRawUsageFields(cm.usage);
+        if (hasPromptInputUsage(parsedUsage)) {
           if (!usage) usage = parsedUsage;
+        } else if (hasPositiveUsage(parsedUsage)) {
+          if (!fallbackOutputUsage) fallbackOutputUsage = parsedUsage;
         } else if (!fallbackZeroUsage) {
           fallbackZeroUsage = parsedUsage;
         }
@@ -259,7 +307,7 @@ export function extractDetailedRuntimeContext(genMetaResponse) {
     estimatedTokensUsed,
     modelDisplayName,
     model,
-    usage: usage || fallbackZeroUsage,
+    usage: usage || fallbackOutputUsage || fallbackZeroUsage,
     tokenBreakdown,
     count: Array.isArray(list) ? list.length : 0
   };

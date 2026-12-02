@@ -3,7 +3,9 @@ import { dirname, join } from 'path';
 import os from 'os';
 import { DEFAULT_COMPACTION_THRESHOLD, STEP_UP_INTERMEDIATE_THRESHOLD } from '../core/constants.mjs';
 import { readJsonSafeAsync, writeFileAndVerifyNoBOM } from '../core/fs-utils.mjs';
-import { normalizeModelName } from '../core/normalize.mjs';
+import { normalizeModelName, sanitizeConversationId } from '../core/normalize.mjs';
+import { isSameUsageSnapshot, normalizeRawUsageFields } from './ls-rpc.mjs';
+import { readLatestTranscriptUsageAsync } from './runtime-model.mjs';
 
 let stateWriteQueue = Promise.resolve();
 let ctxWriteQueue = Promise.resolve();
@@ -261,6 +263,66 @@ export function resolveContextMetricsPure({
   };
 }
 
+/**
+ * 將 snake_case 或 camelCase 權杖用量物件正規化為統一結構；若無任何正值提示輸入則回傳 null。
+ * @param {unknown} raw
+ * @returns {{ inputTokens: number, outputTokens: number, thinkingOutputTokens: number, responseOutputTokens: number, cacheReadTokens: number, cacheCreationTokens: number }|null}
+ */
+export function normalizeUsageSnapshot(raw) {
+  const normalized = normalizeRawUsageFields(raw);
+  if (!normalized) return null;
+  if (normalized.inputTokens + normalized.cacheReadTokens + normalized.cacheCreationTokens <= 0) {
+    return null;
+  }
+  return normalized;
+}
+
+/**
+ * 自 Antigravity CLI meta 中繼資料擷取最新一輪提示權杖明細。
+ * @param {object} [meta]
+ * @returns {{ inputTokens: number, outputTokens: number, thinkingOutputTokens: number, responseOutputTokens: number, cacheReadTokens: number, cacheCreationTokens: number }|null}
+ */
+export function extractMetaCurrentUsage(meta) {
+  if (!meta || typeof meta !== 'object') return null;
+  return (
+    normalizeUsageSnapshot(meta.context_window?.current_usage) ||
+    normalizeUsageSnapshot(meta.current_usage) ||
+    normalizeUsageSnapshot(meta.context_window?.usage) ||
+    null
+  );
+}
+
+/**
+ * 純函式：依據最近一輪權杖明細計算提示快取命中率（互斥加總口徑）。
+ * @param {unknown} usage
+ * @returns {{ hasData: boolean, cacheHitRatePct: number|null, cacheReadTokens: number, uncachedInputTokens: number, cacheCreationTokens: number, totalPromptInput: number }}
+ */
+export function computeCacheHitRatePure(usage) {
+  const norm = normalizeUsageSnapshot(usage);
+  if (!norm) {
+    return {
+      hasData: false,
+      cacheHitRatePct: null,
+      cacheReadTokens: 0,
+      uncachedInputTokens: 0,
+      cacheCreationTokens: 0,
+      totalPromptInput: 0
+    };
+  }
+  const totalPromptInput = norm.inputTokens + norm.cacheReadTokens + norm.cacheCreationTokens;
+  const cacheHitRatePct = totalPromptInput > 0
+    ? Math.min(100, Math.max(0, (norm.cacheReadTokens / totalPromptInput) * 100))
+    : null;
+  return {
+    hasData: cacheHitRatePct !== null,
+    cacheHitRatePct,
+    cacheReadTokens: norm.cacheReadTokens,
+    uncachedInputTokens: norm.inputTokens,
+    cacheCreationTokens: norm.cacheCreationTokens,
+    totalPromptInput
+  };
+}
+
 function updateCtxCacheAsync(ctxCachePath, patch) {
   ctxWriteQueue = ctxWriteQueue.then(async () => {
     try {
@@ -280,16 +342,19 @@ function updateCtxCacheAsync(ctxCachePath, patch) {
 }
 
 /**
- * 計算目前對話的脈絡用量與有效權杖上限（依序套用 4 層解析與單一對話／模型步進自癒）。
+ * 計算目前對話的脈絡用量、有效權杖上限與快取命中率（依序套用 4 層解析與單一對話／模型步進自癒）。
  * @param {object} meta
  * @param {string} conversationId
  * @param {object} [settings={}]
  * @param {object|null} [cache=null]
- * @returns {Promise<{ totalInput: number, contextSize: number, effectiveTokenCeiling: number, usedPctNum: number }>}
+ * @param {object} [options={}]
+ * @returns {Promise<{ totalInput: number, contextSize: number, effectiveTokenCeiling: number, usedPctNum: number, cacheHitRatePct: number|null, cacheReadTokens: number, uncachedInputTokens: number, cacheCreationTokens: number, cacheTotalPromptTokens: number }>}
  */
-export async function calculateContextUsageAsync(meta, conversationId, settings = {}, cache = null) {
+export async function calculateContextUsageAsync(meta, conversationId, settings = {}, cache = null, options = {}) {
   const contextWindow = meta?.context_window || {};
-  const ctxCachePath = join(os.homedir(), '.gemini', 'tmp', `ctx_${conversationId}.json`);
+  const homeDir = options?.homeDir || os.homedir();
+  const safeConvId = sanitizeConversationId(conversationId) || 'default';
+  const ctxCachePath = join(homeDir, '.gemini', 'tmp', `ctx_${safeConvId}.json`);
   const cachedCtx = await readJsonSafeAsync(ctxCachePath);
 
   let totalInput = contextWindow.total_input_tokens || 0;
@@ -302,6 +367,9 @@ export async function calculateContextUsageAsync(meta, conversationId, settings 
     contextWindow.compact_threshold ??
     contextWindow.effective_context_window_size;
 
+  const metaCurrentUsage = extractMetaCurrentUsage(meta);
+  const ctxPatch = {};
+
   if (totalInput === 0 && totalOutput === 0) {
     if (cachedCtx) {
       totalInput = cachedCtx.total_input_tokens || 0;
@@ -313,18 +381,53 @@ export async function calculateContextUsageAsync(meta, conversationId, settings 
       }
     }
   } else {
-    const ctxPatch = {
-      total_input_tokens: totalInput,
-      total_output_tokens: totalOutput,
-      used_percentage: usedPctNum,
-      context_window_size: contextSize
-    };
+    ctxPatch.total_input_tokens = totalInput;
+    ctxPatch.total_output_tokens = totalOutput;
+    ctxPatch.used_percentage = usedPctNum;
+    ctxPatch.context_window_size = contextSize;
     const resolvedCompaction = nativeLimitSniffed !== undefined ? nativeLimitSniffed : contextWindow.compaction_threshold;
     if (resolvedCompaction !== undefined) {
       ctxPatch.compaction_threshold = resolvedCompaction;
     }
+  }
+
+  let resolvedUsage = metaCurrentUsage;
+  if (metaCurrentUsage && (!isSameUsageSnapshot(cachedCtx?.current_usage, metaCurrentUsage) || !cachedCtx?.current_usage_updated_at)) {
+    ctxPatch.current_usage = metaCurrentUsage;
+    ctxPatch.current_usage_updated_at = Date.now();
+  }
+
+  if (Object.keys(ctxPatch).length > 0) {
     await updateCtxCacheAsync(ctxCachePath, ctxPatch);
   }
+
+  if (!resolvedUsage) {
+    const cachedMetaUsage = normalizeUsageSnapshot(cachedCtx?.current_usage);
+    const cachedMetaTs = cachedMetaUsage ? (Number(cachedCtx?.current_usage_updated_at || 0) || 0) : 0;
+    const cachedRuntimeUsage = normalizeUsageSnapshot(cachedCtx?.runtime_usage);
+    const cachedRuntimeTs = cachedRuntimeUsage ? (Number(cachedCtx?.runtime_usage_updated_at || 0) || 0) : 0;
+
+    const hasExplicitTranscriptPath = typeof meta?.transcript_path === 'string' && meta.transcript_path.trim().length > 0;
+    let transcriptUsage = null;
+    if (options?.allowTranscriptFallback === true && (hasExplicitTranscriptPath || (safeConvId && safeConvId !== 'default'))) {
+      transcriptUsage = await readLatestTranscriptUsageAsync({
+        meta,
+        conversationId: safeConvId === 'default' ? '' : safeConvId,
+        homeDir
+      });
+    }
+
+    const latestCacheTs = Math.max(cachedMetaTs, cachedRuntimeTs);
+    if (transcriptUsage && (!cachedMetaUsage && !cachedRuntimeUsage || Number(transcriptUsage.timestampMs || 0) >= latestCacheTs)) {
+      resolvedUsage = transcriptUsage;
+    } else if (cachedMetaUsage && cachedRuntimeUsage) {
+      resolvedUsage = cachedRuntimeTs > cachedMetaTs ? cachedRuntimeUsage : cachedMetaUsage;
+    } else {
+      resolvedUsage = cachedMetaUsage || cachedRuntimeUsage || transcriptUsage || null;
+    }
+  }
+
+  const cacheHit = computeCacheHitRatePure(resolvedUsage);
 
   const currentModelKeys = extractModelCandidateKeys(meta);
   const catalogEntry = resolveCatalogEntry(currentModelKeys, cache?.modelLimits);
@@ -335,7 +438,7 @@ export async function calculateContextUsageAsync(meta, conversationId, settings 
 
   const primaryModelKey = currentModelKeys[0] || '';
   const convStepKey = primaryModelKey || '_default';
-  const statePath = join(os.homedir(), '.gemini', 'tmp', 'compaction_ceiling_state.json');
+  const statePath = join(homeDir, '.gemini', 'tmp', 'compaction_ceiling_state.json');
   const parsedState = await readJsonSafeAsync(statePath);
   const modelCeilings = (parsedState && typeof parsedState.modelCeilings === 'object' && parsedState.modelCeilings !== null && !Array.isArray(parsedState.modelCeilings))
     ? parsedState.modelCeilings
@@ -373,7 +476,7 @@ export async function calculateContextUsageAsync(meta, conversationId, settings 
     if (needModelSave && primaryModelKey) {
       stateWriteQueue = stateWriteQueue.then(async () => {
         try {
-          await fs.mkdir(join(os.homedir(), '.gemini', 'tmp'), { recursive: true });
+          await fs.mkdir(join(homeDir, '.gemini', 'tmp'), { recursive: true });
           const diskParsed = (await readJsonSafeAsync(statePath)) || {};
           const { unlockedVersions: _legacyVersions, ...restState } = diskParsed;
           const latestModels = (restState.modelCeilings && typeof restState.modelCeilings === 'object' && !Array.isArray(restState.modelCeilings))
@@ -394,6 +497,11 @@ export async function calculateContextUsageAsync(meta, conversationId, settings 
     totalInput: resolved.totalInput,
     contextSize: resolved.contextSize,
     effectiveTokenCeiling: resolved.effectiveTokenCeiling,
-    usedPctNum: resolved.usedPctNum
+    usedPctNum: resolved.usedPctNum,
+    cacheHitRatePct: cacheHit.cacheHitRatePct,
+    cacheReadTokens: cacheHit.cacheReadTokens,
+    uncachedInputTokens: cacheHit.uncachedInputTokens,
+    cacheCreationTokens: cacheHit.cacheCreationTokens,
+    cacheTotalPromptTokens: cacheHit.totalPromptInput
   };
 }

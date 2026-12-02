@@ -9,7 +9,10 @@ import { inferModelPoolsFromModels, mergeQuotaBuckets, parseModelPools } from '.
 import {
   extractDetailedRuntimeContext,
   fetchPaginatedTrajectoryMetadataAsync,
+  hasPromptInputUsage,
+  isSameUsageSnapshot,
   mergeQuotaCacheSnapshots,
+  normalizeRawUsageFields,
   parseHostPort,
   parseUserStatusModels
 } from './lib/collectors/ls-rpc.mjs';
@@ -333,28 +336,53 @@ export function persistRuntimeContextToCtxFile(ctxCachePath, runtimeContext) {
     (typeof runtimeContext.modelDisplayName === 'string' && runtimeContext.modelDisplayName.trim()) ||
     (typeof runtimeContext.model === 'string' && runtimeContext.model.trim())
   );
+  const hasRuntimeUsage = hasPromptInputUsage(runtimeContext.usage);
   const hasOffset = typeof runtimeContext.nextOffset === 'number' && runtimeContext.nextOffset > 0;
-  if (!hasMaxCtx && !hasRuntimeModel && !hasOffset) return;
+  if (!hasMaxCtx && !hasRuntimeModel && !hasRuntimeUsage && !hasOffset) return;
 
   const existing = readJsonSafeSync(ctxCachePath) || {};
   const merged = { ...existing };
-  if (hasMaxCtx) {
+  let changed = false;
+
+  if (hasMaxCtx && existing.runtime_max_context_tokens !== runtimeContext.maxContextTokens) {
     merged.runtime_max_context_tokens = runtimeContext.maxContextTokens;
+    changed = true;
   }
   if (hasMaxCtx || hasRuntimeModel) {
-    merged.runtime_model_display_name = runtimeContext.modelDisplayName || merged.runtime_model_display_name || '';
-    merged.runtime_model_enum = runtimeContext.model || merged.runtime_model_enum || '';
-    merged.runtime_model_key = normalizeModelName(runtimeContext.modelDisplayName || runtimeContext.model || '') || merged.runtime_model_key || '';
+    const nextDisplayName = runtimeContext.modelDisplayName || merged.runtime_model_display_name || '';
+    const nextModelEnum = runtimeContext.model || merged.runtime_model_enum || '';
+    const nextModelKey = normalizeModelName(runtimeContext.modelDisplayName || runtimeContext.model || '') || merged.runtime_model_key || '';
+    if (
+      nextDisplayName !== (existing.runtime_model_display_name || '') ||
+      nextModelEnum !== (existing.runtime_model_enum || '') ||
+      nextModelKey !== (existing.runtime_model_key || '')
+    ) {
+      merged.runtime_model_display_name = nextDisplayName;
+      merged.runtime_model_enum = nextModelEnum;
+      merged.runtime_model_key = nextModelKey;
+      changed = true;
+    }
   }
-  if (hasOffset && runtimeContext.nextOffset >= Number(existing.generator_metadata_offset || 0)) {
+  if (hasRuntimeUsage) {
+    const nextUsage = normalizeRawUsageFields(runtimeContext.usage);
+    if (nextUsage && (!isSameUsageSnapshot(existing.runtime_usage, nextUsage) || !existing.runtime_usage_updated_at)) {
+      merged.runtime_usage = nextUsage;
+      merged.runtime_usage_updated_at = Date.now();
+      changed = true;
+    }
+  }
+  if (hasOffset && runtimeContext.nextOffset > Number(existing.generator_metadata_offset || 0)) {
     merged.generator_metadata_offset = runtimeContext.nextOffset;
+    changed = true;
   }
+  if (!changed) return;
   writeFileSyncAndVerifyNoBOM(ctxCachePath, JSON.stringify(merged));
 }
 
 async function fetchTrajectoryGeneratorContextAsync(port, csrfToken, host, preferHttps, conversationId, ctxCachePath) {
   const existingCtx = readJsonSafeSync(ctxCachePath);
-  const startOffset = Math.max(0, Number(existingCtx?.generator_metadata_offset || 0) || 0);
+  const prevOffset = Math.max(0, Number(existingCtx?.generator_metadata_offset || 0) || 0);
+  const startOffset = prevOffset > 0 ? prevOffset - 1 : 0;
   const paged = await fetchPaginatedTrajectoryMetadataAsync({
     port,
     csrfToken,
@@ -365,14 +393,15 @@ async function fetchTrajectoryGeneratorContextAsync(port, csrfToken, host, prefe
     requestFn: requestTrajectoryGeneratorMetadata
   });
 
-  const best = paged.telemetry || { maxContextTokens: 0, modelDisplayName: '', model: '' };
-  if (best.maxContextTokens <= 0 && !best.modelDisplayName && !best.model && paged.nextOffset === startOffset) {
+  const best = paged.telemetry || { maxContextTokens: 0, modelDisplayName: '', model: '', usage: null };
+  if (best.maxContextTokens <= 0 && !best.modelDisplayName && !best.model && !hasPromptInputUsage(best.usage) && paged.nextOffset <= prevOffset) {
     return null;
   }
   return {
     maxContextTokens: best.maxContextTokens || 0,
     modelDisplayName: best.modelDisplayName || '',
     model: best.model || '',
+    usage: best.usage || null,
     nextOffset: paged.nextOffset
   };
 }

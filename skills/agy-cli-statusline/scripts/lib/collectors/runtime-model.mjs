@@ -3,6 +3,7 @@ import os from 'os';
 import { join } from 'path';
 import { readJsonSafeAsync } from '../core/fs-utils.mjs';
 import { normalizeModelName, sanitizeConversationId } from '../core/normalize.mjs';
+import { hasPromptInputUsage, normalizeRawUsageFields } from './ls-rpc.mjs';
 
 const TRANSCRIPT_TAIL_BYTES = 64 * 1024;
 const TRANSCRIPT_FALLBACK_TAIL_BYTES = 256 * 1024;
@@ -855,6 +856,7 @@ async function scanTranscriptTailAsync(fh, size, mtimeMs, tailBytes, cache = nul
   let nonWorkerModel = '';
   let nonWorkerTimestampMs = 0;
   let hasOrchestratorSignal = false;
+  let latestUsage = null;
 
   const lines = raw.split(/\r?\n/).filter(l => l.trim().length > 0);
   for (let i = lines.length - 1; i >= 0; i--) {
@@ -866,6 +868,16 @@ async function scanTranscriptTailAsync(fh, size, mtimeMs, tailBytes, cache = nul
     }
     if (!step || typeof step !== 'object') continue;
     if (step.type !== 'PLANNER_RESPONSE' && step.source !== 'MODEL') continue;
+
+    if (!latestUsage) {
+      const parsedUsage = normalizeRawUsageFields(step);
+      if (hasPromptInputUsage(parsedUsage)) {
+        latestUsage = {
+          ...parsedUsage,
+          timestampMs: parseTimestampMs(step.created_at) || Math.round(mtimeMs || 0)
+        };
+      }
+    }
 
     const calls = Array.isArray(step.tool_calls) ? step.tool_calls : [];
     const hasExitPlan = calls.some(tc => tc?.name === 'exit_plan_mode');
@@ -905,6 +917,7 @@ async function scanTranscriptTailAsync(fh, size, mtimeMs, tailBytes, cache = nul
     plannerModel: resolvedPlannerModel,
     plannerTimestampMs: resolvedPlannerTs,
     hasOrchestratorSignal,
+    lastUsage: latestUsage,
     fileMtimeMs: Math.round(mtimeMs || 0)
   };
 }
@@ -913,9 +926,10 @@ async function scanTranscriptTailAsync(fh, size, mtimeMs, tailBytes, cache = nul
  * 讀取 transcript.jsonl 尾端（預設 64 KB，未命中時擴大至 256 KB），取得最新非 Orchestrator 包裝的模型識別碼與思考旗標。
  * @param {string} transcriptPath
  * @param {object|null} [cache=null]
- * @returns {Promise<{ exists: boolean, model: string, hasThinking: boolean, timestampMs: number, plannerModel: string, plannerTimestampMs: number, hasOrchestratorSignal: boolean, fileMtimeMs: number }>}
+ * @param {{ requireUsage?: boolean }} [options={}]
+ * @returns {Promise<{ exists: boolean, model: string, hasThinking: boolean, timestampMs: number, plannerModel: string, plannerTimestampMs: number, hasOrchestratorSignal: boolean, lastUsage: object|null, fileMtimeMs: number }>}
  */
-export async function readLatestTranscriptModelAsync(transcriptPath, cache = null) {
+export async function readLatestTranscriptModelAsync(transcriptPath, cache = null, options = {}) {
   const empty = {
     exists: false,
     model: '',
@@ -924,6 +938,7 @@ export async function readLatestTranscriptModelAsync(transcriptPath, cache = nul
     plannerModel: '',
     plannerTimestampMs: 0,
     hasOrchestratorSignal: false,
+    lastUsage: null,
     fileMtimeMs: 0
   };
   if (!transcriptPath || typeof transcriptPath !== 'string') return empty;
@@ -936,7 +951,7 @@ export async function readLatestTranscriptModelAsync(transcriptPath, cache = nul
     fh = await fs.open(transcriptPath, 'r');
 
     let result = await scanTranscriptTailAsync(fh, size, stat.mtimeMs, TRANSCRIPT_TAIL_BYTES, cache);
-    if (!result.model && size > TRANSCRIPT_TAIL_BYTES) {
+    if ((!result.model || (options?.requireUsage === true && !result.lastUsage)) && size > TRANSCRIPT_TAIL_BYTES) {
       result = await scanTranscriptTailAsync(fh, size, stat.mtimeMs, TRANSCRIPT_FALLBACK_TAIL_BYTES, cache);
     }
 
@@ -1006,6 +1021,33 @@ function resolveTranscriptCandidatePaths({ meta, hookSession, conversationId, ho
 }
 
 /**
+ * 從對話逐字稿（transcript.jsonl）尾端讀取最近一輪有效的輸入／快取權杖用量。
+ * @param {{ meta?: object, hookSession?: object|null, conversationId?: string, homeDir?: string }} [options={}]
+ * @returns {Promise<{ inputTokens: number, outputTokens: number, thinkingOutputTokens: number, responseOutputTokens: number, cacheReadTokens: number, cacheCreationTokens: number, timestampMs: number }|null>}
+ */
+export async function readLatestTranscriptUsageAsync({
+  meta = {},
+  hookSession = null,
+  conversationId = '',
+  homeDir = os.homedir()
+} = {}) {
+  const convId = sanitizeConversationId(conversationId || meta?.conversation_id || meta?.session_id || hookSession?.conversationId || '');
+  const candidatePaths = resolveTranscriptCandidatePaths({
+    meta,
+    hookSession,
+    conversationId: convId,
+    homeDir
+  });
+  for (const p of candidatePaths) {
+    const tr = await readLatestTranscriptModelAsync(p, null, { requireUsage: true });
+    if (tr.exists && tr.lastUsage) {
+      return tr.lastUsage;
+    }
+  }
+  return null;
+}
+
+/**
  * 解析 Orchestrator 模式下當前實際執行的底層模型與思考／快速角色（多源退讓 + 嚴格非 Orchestrator 門控）。
  * @param {object} [params={}]
  * @returns {Promise<{ isOrchestrator: boolean, modelName: string, rawModel: string, role: 'planner'|'executor'|'pending'|'unknown'|'none', source: string }>}
@@ -1023,7 +1065,7 @@ export async function resolveActiveRuntimeModelAsync({
   transcriptSummary = null,
   appSelectedModel = ''
 } = {}) {
-  const convId = sanitizeConversationId(meta?.conversation_id || hookSession?.conversationId || '');
+  const convId = sanitizeConversationId(meta?.conversation_id || meta?.session_id || hookSession?.conversationId || '');
   const metaRefs = extractModelRefCandidates(meta?.model);
   const metaExplicitlyNonOrchestrator =
     !hookSession &&

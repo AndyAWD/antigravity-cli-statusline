@@ -31,6 +31,7 @@ import { manageAccountMetaCacheAsync } from './lib/collectors/account.mjs';
 import {
   calculateContextUsageAsync,
   computeSteppedCeiling,
+  extractMetaCurrentUsage,
   extractModelCandidateKeys,
   parseCeilingValue,
   resolveCatalogEntry
@@ -299,15 +300,21 @@ async function main() {
     const needsQuotaOrAccount = footerItems.some(
       item => typeof item === 'string' && (item.startsWith('quota') || item === 'plan-tier' || item === 'account-email')
     );
-    const needsContext = footerItems.some(
+    const needsCacheHitRate = footerItems.some(
+      item => typeof item === 'string' && item.startsWith('cache-hit-rate')
+    );
+    const needsContextCeiling = footerItems.some(
       item => typeof item === 'string' && (item.startsWith('context-used') || item.startsWith('token-count'))
     );
+    const needsContext = needsContextCeiling || needsCacheHitRate;
+    const hasMetaCurrentUsage = Boolean(extractMetaCurrentUsage(meta));
+    const needsLsCacheForContext = needsContextCeiling || (needsCacheHitRate && !hasMetaCurrentUsage);
     const wantsActiveModel = footerItemsSet.has('active-model');
-    const needsCache = needsQuotaOrAccount || needsContext || wantsActiveModel;
+    const needsCache = needsQuotaOrAccount || needsLsCacheForContext || wantsActiveModel;
     if (footerItemsSet.has('account-email') && !cachedAccount.email && !(meta?.email || meta?.account?.email)) {
       cachedAccount = await manageAccountMetaCacheAsync(meta);
     }
-    const conversationId = sanitizeConversationId(meta?.conversation_id) || 'default';
+    const conversationId = sanitizeConversationId(meta?.conversation_id || meta?.session_id) || 'default';
 
     // 讀取快取並優先整合 Antigravity CLI 原生 meta.quota
     const cachePath = join(os.homedir(), '.gemini', 'tmp', 'real_quota_cache.json');
@@ -400,7 +407,7 @@ async function main() {
     const modelJustChanged = Boolean(primaryModelKey && cache?.lastModelKey && cache.lastModelKey !== primaryModelKey);
     const modelLimitAttemptAgeMs = now - (cache?.lastModelLimitAttemptAt || cache?.lastPollAttemptAt || 0);
     const missingModelLimits = Boolean(
-      needsContext &&
+      needsContextCeiling &&
       currentModelKeys.length > 0 &&
       !hasCatalogCeiling &&
       (modelJustChanged || !cache?.modelLimitsUpdatedAt || modelLimitAttemptAgeMs >= 15000)
@@ -453,7 +460,9 @@ async function main() {
     const prevPollAttemptAt = cache?.lastPollAttemptAt || 0;
     const needsActiveModel = wantsActiveModel && isOrchestratorSession(effectiveMeta, settings, null, fallbackModel, { cache });
     const shouldUpdateForQuota = needsQuotaOrAccount && (!isMetaQuotaComplete || stateOrTokensChanged || isCacheStale || hasExpiredActiveQuota);
-    const shouldUpdateForContext = needsContext && (missingModelLimits || stateOrTokensChanged || isCacheStale);
+    const shouldUpdateForContext =
+      (needsContextCeiling && (missingModelLimits || stateOrTokensChanged || isCacheStale)) ||
+      (needsCacheHitRate && !hasMetaCurrentUsage && (stateOrTokensChanged || isCacheStale));
     const shouldUpdateForActiveModel = needsActiveModel && (stateOrTokensChanged || isCacheStale || (currentState !== '' && currentState !== 'idle'));
     if (needsCache && (shouldUpdateForQuota || shouldUpdateForContext || shouldUpdateForActiveModel)) {
       const updateRes = await triggerQuotaUpdateIfNeededAsync(cache, effectiveMeta, {
@@ -529,8 +538,8 @@ async function main() {
     const quotaInfo = resolveModelQuota(fallbackModel, effectiveCache, quotaMeta);
     const weeklyInfo = resolveWeeklyQuota(fallbackModel, effectiveCache, quotaMeta);
     const contextInfo = needsContext
-      ? await calculateContextUsageAsync(effectiveMeta, conversationId, settings, cache)
-      : { totalInput: 0, contextSize: 1048576, effectiveTokenCeiling: DEFAULT_COMPACTION_THRESHOLD, usedPctNum: 0 };
+      ? await calculateContextUsageAsync(effectiveMeta, conversationId, settings, cache, { allowTranscriptFallback: needsCacheHitRate })
+      : { totalInput: 0, contextSize: 1048576, effectiveTokenCeiling: DEFAULT_COMPACTION_THRESHOLD, usedPctNum: 0, cacheHitRatePct: null };
 
     const timeFormat = settings?.ui?.footer?.timeFormat || settings?.ui?.timeFormat || 'smart';
     const barLength = settings?.ui?.footer?.barLength || settings?.ui?.barLength || 10;
