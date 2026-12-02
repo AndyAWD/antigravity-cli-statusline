@@ -1371,6 +1371,37 @@ setTimeout(() => {
       assert.strictEqual(existsSync(migratedSharedPath), true, 'Legacy cache must migrate into shared update_cache.json');
       assert.strictEqual(readFileSync(legacyPath, 'utf8'), legacyRaw, 'Legacy cache file must remain read-only/unmodified');
 
+      // I4. 當會話追溯已消耗大多數前景預算（~820ms）時，detached worker 不得再強迫等待 250ms
+      const tightBudgetHome = join(sandboxR35, 'tight-budget-home');
+      const tightPluginDir = join(tightBudgetHome, '.gemini', 'config', 'plugins', 'antigravity-cli-statusline');
+      mkdirSync(tightPluginDir, { recursive: true });
+      writeFileSync(join(tightPluginDir, 'plugin.json'), JSON.stringify({ name: 'antigravity-cli-statusline', version: '2.1.0' }), 'utf8');
+      const slowWorkerPath = join(sandboxR35, 'slow-worker.mjs');
+      writeFileSync(slowWorkerPath, 'setTimeout(() => process.exit(0), 1500);\n', 'utf8');
+
+      const tightT0 = Date.now();
+      const tightRes = await checkPluginUpdateAsync({
+        enabled: true,
+        homeDir: tightBudgetHome,
+        platform: 'darwin',
+        ppid: 9501,
+        workerScriptPath: slowWorkerPath,
+        execFn: async (_cmd, opts) => {
+          const query = opts.execArgs[2];
+          if (query.startsWith('pid=')) {
+            await new Promise(r => setTimeout(r, 820));
+            return { ok: true, stdout: '9501 1 Wed Nov 18 09:00:00 2026 agy\n' };
+          }
+          if (query === 'args=') {
+            return { ok: true, stdout: 'agy\n' };
+          }
+          return { ok: false, stdout: '' };
+        }
+      });
+      const tightElapsed = Date.now() - tightT0;
+      assert.strictEqual(tightRes.checked, true);
+      assert.ok(tightElapsed < 1050, `checkPluginUpdateAsync must not tack on forced 250ms wait after ~820ms session walk, took ${tightElapsed}ms`);
+
       console.log("✅ Test R35 passed! (cli-version rename, plugin-version, process-tree tracking & GitHub update check verified)");
     } finally {
       if (releaseServer) {

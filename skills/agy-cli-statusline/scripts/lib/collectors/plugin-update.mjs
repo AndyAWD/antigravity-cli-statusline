@@ -764,7 +764,8 @@ async function runDetachedFetchAndWaitAsync({
       clearTimeout(timer);
       resolve({ spawned, timedOut });
     };
-    const timer = setTimeout(() => finish(true, true), Math.max(100, parentWaitMs));
+    const waitBudgetMs = Math.max(20, Number(parentWaitMs) || 0);
+    const timer = setTimeout(() => finish(true, true), waitBudgetMs);
     try {
       const proc = spawn(process.execPath, [workerScriptPath, '--worker'], {
         env: {
@@ -798,8 +799,8 @@ async function runDetachedFetchAndWaitAsync({
  */
 export async function checkPluginUpdateAsync(options = {}) {
   const checkStartedAt = Date.now();
-  const installed = await resolveInstalledPluginVersionAsync(options);
   if (options.enabled === false) {
+    const installed = await resolveInstalledPluginVersionAsync(options);
     return {
       installedVersion: installed.version,
       installedTag: installed.tag,
@@ -811,7 +812,10 @@ export async function checkPluginUpdateAsync(options = {}) {
     };
   }
 
-  const session = options.session !== undefined ? options.session : await resolveAgySessionAsync(options);
+  const [installed, session] = await Promise.all([
+    resolveInstalledPluginVersionAsync(options),
+    options.session !== undefined ? Promise.resolve(options.session) : resolveAgySessionAsync(options)
+  ]);
   if (session.found && session.nonInteractive) {
     return {
       installedVersion: installed.version,
@@ -908,7 +912,8 @@ export async function checkPluginUpdateAsync(options = {}) {
       let ranDetached = false;
       if (useDetachedWorker) {
         const workerScriptPath = options.workerScriptPath || fileURLToPath(import.meta.url);
-        const defaultParentWait = Math.min(850, Math.max(250, 950 - elapsedMs));
+        const remainingBudgetMs = Math.max(0, 950 - elapsedMs);
+        const defaultParentWait = remainingBudgetMs >= 100 ? Math.min(850, remainingBudgetMs) : 0;
         const parentWaitMs = typeof options.timeoutMs === 'number'
           ? options.timeoutMs
           : (!isNaN(envWait) && envWait > 0 ? envWait : defaultParentWait);

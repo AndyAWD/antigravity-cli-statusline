@@ -172,82 +172,26 @@ export async function getMetricValueAsync(meta, keys, countersCachePath, fallbac
 }
 
 /**
- * 彙整與探測所有狀態列指標，依 footerItems 門控非必要子行程與檔案系統探測。
- * 當 options.skipPluginVersionResolve !== true 且未傳入 options.pluginVersion 時，會自行解析外掛版本號。
+ * 預先併行啟動所有不依賴配額快取的獨立系統與檔案系統探測（含逾時防護），供主流程與配額刷新重疊執行。
  * @param {object} meta
  * @param {string} lang
- * @param {string} fallbackModel
- * @param {object|null} cache
- * @param {object} cachedAccount
- * @param {object} quotaInfo
- * @param {object} contextInfo
- * @param {object} [weeklyInfo]
  * @param {object} [options={}]
- * @returns {Promise<object>}
+ * @returns {Promise<{
+ *   gitBranch: string,
+ *   vcsDirtyFlag: boolean,
+ *   rssMem: number,
+ *   pendingInputCount: number,
+ *   backgroundTasksCount: number,
+ *   subagentsCount: number,
+ *   artifactsCount: number,
+ *   probedCliVersion: object,
+ *   probedAppVersion: object
+ * }>}
  */
-export async function extractMetricsAsync(meta, lang, fallbackModel, cache, cachedAccount, quotaInfo, contextInfo, weeklyInfo = { remaining_percentage: 100, refreshes_in: '' }, options = {}) {
-  const resolvedFallbackModel = ((options?.settings || meta?.orchestrator || options?.runtimePlannerModel) && isOrchestratorModelName(fallbackModel, cache))
-    ? (resolveOrchestratorWrapperDisplayName(fallbackModel, cache, {
-        settings: options?.settings,
-        meta,
-        runtimePlannerModel: options?.runtimePlannerModel
-      }) || fallbackModel)
-    : fallbackModel;
-  const timeFormat = options?.timeFormat || 'smart';
-  const barLength = options?.barLength || 10;
+export function startIndependentProbes(meta, lang, options = {}) {
   const normLang = normalizeLanguage(lang);
-  const unknownStr = (normLang === 'zh-tw' || normLang === 'zh-cn') ? '未知' : (normLang === 'jp' ? '不明' : 'Unknown');
-  const noneStr = normLang === 'zh-tw' ? '無' : (normLang === 'zh-cn' ? '无' : (normLang === 'jp' ? 'なし' : 'N/A'));
   const noVcFallback = normLang === 'zh-tw' ? '無版本控制' : (normLang === 'zh-cn' ? '无版本控制' : (normLang === 'jp' ? 'バージョン管理なし' : 'No VC'));
-
-  // Quota
-  const quotaPct = quotaInfo.remaining_percentage;
-  const quotaColor = getColorByPercentage(quotaPct);
-  const quotaVal = `${Math.round(quotaPct)}%`;
-  const countdownVal = (quotaInfo.reset_time ? formatResetTime(quotaInfo.reset_time) : '') || quotaInfo.refreshes_in || noneStr;
-  const formattedReset = quotaInfo.reset_time ? formatAbsoluteResetTime(quotaInfo.reset_time, timeFormat) : '';
-  const quotaResetTimeVal = formattedReset || noneStr;
-  const quotaBarVal = renderBarGraph(quotaPct, barLength, quotaColor);
-
-  // Weekly Quota
-  const weeklyPct = weeklyInfo.remaining_percentage;
-  const weeklyQuotaColor = getColorByPercentage(weeklyPct);
-  const weeklyQuotaVal = `${Math.round(weeklyPct)}%`;
-  const weeklyCountdownVal = (weeklyInfo.reset_time ? formatResetTime(weeklyInfo.reset_time) : '') || weeklyInfo.refreshes_in || noneStr;
-  const formattedWeeklyReset = weeklyInfo.reset_time ? formatAbsoluteResetTime(weeklyInfo.reset_time, timeFormat) : '';
-  const weeklyResetTimeVal = formattedWeeklyReset || noneStr;
-  const weeklyQuotaBarVal = renderBarGraph(weeklyPct, barLength, weeklyQuotaColor);
-
-  // Context
-  const remainCtx = Math.max(0, 100 - contextInfo.usedPctNum);
-  const contextColor = getColorByPercentage(remainCtx);
-  const usedPct = `${contextInfo.usedPctNum.toFixed(1)}%`;
-  const contextBarVal = renderBarGraph(contextInfo.usedPctNum, barLength, contextColor);
-
-  const effectiveTokenMax = (contextInfo.effectiveTokenCeiling && contextInfo.effectiveTokenCeiling > 0)
-    ? contextInfo.effectiveTokenCeiling
-    : (contextInfo.contextSize && contextInfo.contextSize > 0
-        ? Math.min(contextInfo.contextSize, DEFAULT_COMPACTION_THRESHOLD)
-        : DEFAULT_COMPACTION_THRESHOLD);
-  const rawTokenPct = effectiveTokenMax > 0 ? (contextInfo.totalInput / effectiveTokenMax) * 100 : contextInfo.usedPctNum;
-  const tokenPct = Math.min(100, Math.max(0, rawTokenPct));
-  const remainTokenPct = Math.max(0, 100 - tokenPct);
-  const tokenColor = getColorByPercentage(remainTokenPct); // 獨立顏色計算！
-  const tokenCount = `${tokenColor}${formatTokens(contextInfo.totalInput)}${RESET} / ${formatTokens(effectiveTokenMax)}`;
-  const tokenBarVal = renderBarGraph(tokenPct, barLength, tokenColor);
-
-  const projectPath = resolveProjectPath(meta);
-  const projectName = basename(projectPath) || projectPath;
-  const projectFullPath = projectPath;
-
-  // Account
-  const planTier = (cache && cache.planTier) ? cache.planTier : (meta?.plan_tier || meta?.account?.plan_tier || cachedAccount.planTier || unknownStr);
-  const accountEmail = (cache && cache.email) ? cache.email : (meta?.email || meta?.account?.email || cachedAccount.email || unknownStr);
-
-  // Agent State
-  const agentState = meta?.agent_state || 'idle';
-  const toolConfirmPending = !!meta?.tool_confirmation_pending;
-
+  const projectPath = options?.workspacePath || resolveProjectPath(meta);
   const countersCachePath = join(os.homedir(), '.gemini', 'tmp', 'statusline_counters.json');
   const rawFooterItems = options?.footerItems;
   const enabledFooterItems = rawFooterItems === undefined || rawFooterItems === null
@@ -285,64 +229,31 @@ export async function extractMetricsAsync(meta, lang, fallbackModel, cache, cach
   };
   const shouldProbeCliVersion = !options?.cliVersion && !rawMetaCliVersion && hasFooterItem('cli-version') && options?.skipVersionProbes !== true;
   const shouldProbeAppVersion = !options?.appVersion && !rawMetaAppVersion && hasFooterItem('app-version') && options?.skipVersionProbes !== true;
-  const shouldProbeActiveModel = hasFooterItem('active-model');
-  const activeModelPromise = !shouldProbeActiveModel
-    ? Promise.resolve({ isOrchestrator: false, modelName: '', rawModel: '', role: 'none', source: '' })
-    : (async () => {
-        const resolvedSettings = (options?.settings && typeof options.settings === 'object')
-          ? options.settings
-          : await getSettingsAsync(meta, { homeDir: options?.homeDir || os.homedir() }).catch(() => ({}));
-        return resolveActiveRuntimeModelAsync({
-          meta,
-          fallbackModel: resolvedFallbackModel,
-          settings: resolvedSettings,
-          cache,
-          homeDir: options?.homeDir || os.homedir(),
-          pluginDataDir: options?.pluginDataDir || '',
-          ...(options?.env !== undefined ? { env: options.env } : {}),
-          hookSession: options?.hookSession || null,
-          runtimeTelemetry: options?.runtimeTelemetry || null,
-          transcriptSummary: options?.transcriptSummary || null,
-          appSelectedModel: options?.appSelectedModel || ''
-        });
-      })();
 
-  // 併行執行非同步探測（含逾時保護避免系統休眠喚醒時被 CLI SIGKILL）
-  const [
-    gitBranch,
-    vcsDirtyFlag,
-    rssMem,
-    pendingInputCount,
-    backgroundTasksCount,
-    subagentsCount,
-    artifactsCount,
-    probedCliVersion,
-    probedAppVersion,
-    activeModelInfo
-  ] = await Promise.all([
+  return Promise.all([
     // 1. Git 分支
     !hasFooterItem('git-branch')
       ? Promise.resolve(noVcFallback)
       : ((typeof meta?.vcs?.branch === 'string' && meta.vcs.branch)
           ? Promise.resolve(meta.vcs.branch)
-          : withTimeout(getGitBranch(normLang, projectPath, execFn), 600, noVcFallback)),
+          : withTimeout(getGitBranch(normLang, projectPath, execFn), 500, noVcFallback)),
 
     // 2. Git Dirty
     !hasFooterItem('vcs-dirty')
       ? Promise.resolve(false)
       : ((typeof meta?.vcs?.dirty === 'boolean')
           ? Promise.resolve(meta.vcs.dirty)
-          : withTimeout(getGitDirty(projectPath, execFn), 600, false)),
+          : withTimeout(getGitDirty(projectPath, execFn), 500, false)),
 
     // 3. 記憶體用量
     !hasFooterItem('memory-usage')
       ? Promise.resolve(0)
-      : withTimeout(getCliMemoryMB(execFn), 600, Math.round(process.memoryUsage().rss / 1024 / 1024)),
+      : withTimeout(getCliMemoryMB(execFn), 500, Math.round(process.memoryUsage().rss / 1024 / 1024)),
 
     // 4. 待處理輸入
     !hasFooterItem('pending-input')
       ? Promise.resolve(0)
-      : getMetricValueAsync(
+      : withTimeout(getMetricValueAsync(
           meta,
           ['pending_input_count', 'pending_input', 'pending_inputs'],
           countersCachePath,
@@ -360,7 +271,7 @@ export async function extractMetricsAsync(meta, lang, fallbackModel, cache, cach
               return 0;
             }
           }
-        ),
+        ), 300, 0),
 
     // 5. 背景任務數
     !hasFooterItem('background-tasks')
@@ -450,19 +361,169 @@ export async function extractMetricsAsync(meta, lang, fallbackModel, cache, cach
           }
         ), 300, 0),
 
-    // 8. Antigravity CLI 版本號（僅在缺少 meta.version 且啟用 cli-version 時探測）
+    // 8. Antigravity CLI 版本號（保留 100ms 餘裕讓 --version 超時後仍能完成 cli.log 退讓讀取）
     !shouldProbeCliVersion
       ? Promise.resolve({ tag: '' })
-      : withTimeout(resolveInstalledCliVersionAsync(versionProbeOpts), 500, { tag: '' }),
+      : withTimeout(resolveInstalledCliVersionAsync(versionProbeOpts), 550, { tag: '' }),
 
     // 9. Antigravity 2.0 應用程式版本號（僅在啟用 app-version 時以純檔案探測）
     !shouldProbeAppVersion
       ? Promise.resolve({ tag: '' })
-      : withTimeout(resolveInstalledAppVersionAsync(versionProbeOpts), 400, { tag: '' }),
+      : withTimeout(resolveInstalledAppVersionAsync(versionProbeOpts), 400, { tag: '' })
+  ]).then(([
+    gitBranch,
+    vcsDirtyFlag,
+    rssMem,
+    pendingInputCount,
+    backgroundTasksCount,
+    subagentsCount,
+    artifactsCount,
+    probedCliVersion,
+    probedAppVersion
+  ]) => ({
+    gitBranch,
+    vcsDirtyFlag,
+    rssMem,
+    pendingInputCount,
+    backgroundTasksCount,
+    subagentsCount,
+    artifactsCount,
+    probedCliVersion,
+    probedAppVersion
+  }));
+}
 
-    // 10. Orchestrator 實際執行模型（僅在啟用 active-model 時探測）
+/**
+ * 彙整與探測所有狀態列指標，依 footerItems 門控非必要子行程與檔案系統探測。
+ * 當 options.skipPluginVersionResolve !== true 且未傳入 options.pluginVersion 時，會自行解析外掛版本號。
+ * @param {object} meta
+ * @param {string} lang
+ * @param {string} fallbackModel
+ * @param {object|null} cache
+ * @param {object} cachedAccount
+ * @param {object} quotaInfo
+ * @param {object} contextInfo
+ * @param {object} [weeklyInfo]
+ * @param {object} [options={}]
+ * @returns {Promise<object>}
+ */
+export async function extractMetricsAsync(meta, lang, fallbackModel, cache, cachedAccount, quotaInfo, contextInfo, weeklyInfo = { remaining_percentage: 100, refreshes_in: '' }, options = {}) {
+  const resolvedFallbackModel = ((options?.settings || meta?.orchestrator || options?.runtimePlannerModel) && isOrchestratorModelName(fallbackModel, cache))
+    ? (resolveOrchestratorWrapperDisplayName(fallbackModel, cache, {
+        settings: options?.settings,
+        meta,
+        runtimePlannerModel: options?.runtimePlannerModel
+      }) || fallbackModel)
+    : fallbackModel;
+  const timeFormat = options?.timeFormat || 'smart';
+  const barLength = options?.barLength || 10;
+  const normLang = normalizeLanguage(lang);
+  const unknownStr = (normLang === 'zh-tw' || normLang === 'zh-cn') ? '未知' : (normLang === 'jp' ? '不明' : 'Unknown');
+  const noneStr = normLang === 'zh-tw' ? '無' : (normLang === 'zh-cn' ? '无' : (normLang === 'jp' ? 'なし' : 'N/A'));
+
+  // Quota
+  const quotaPct = quotaInfo.remaining_percentage;
+  const quotaColor = getColorByPercentage(quotaPct);
+  const quotaVal = `${Math.round(quotaPct)}%`;
+  const countdownVal = (quotaInfo.reset_time ? formatResetTime(quotaInfo.reset_time) : '') || quotaInfo.refreshes_in || noneStr;
+  const formattedReset = quotaInfo.reset_time ? formatAbsoluteResetTime(quotaInfo.reset_time, timeFormat) : '';
+  const quotaResetTimeVal = formattedReset || noneStr;
+  const quotaBarVal = renderBarGraph(quotaPct, barLength, quotaColor);
+
+  // Weekly Quota
+  const weeklyPct = weeklyInfo.remaining_percentage;
+  const weeklyQuotaColor = getColorByPercentage(weeklyPct);
+  const weeklyQuotaVal = `${Math.round(weeklyPct)}%`;
+  const weeklyCountdownVal = (weeklyInfo.reset_time ? formatResetTime(weeklyInfo.reset_time) : '') || weeklyInfo.refreshes_in || noneStr;
+  const formattedWeeklyReset = weeklyInfo.reset_time ? formatAbsoluteResetTime(weeklyInfo.reset_time, timeFormat) : '';
+  const weeklyResetTimeVal = formattedWeeklyReset || noneStr;
+  const weeklyQuotaBarVal = renderBarGraph(weeklyPct, barLength, weeklyQuotaColor);
+
+  // Context
+  const remainCtx = Math.max(0, 100 - contextInfo.usedPctNum);
+  const contextColor = getColorByPercentage(remainCtx);
+  const usedPct = `${contextInfo.usedPctNum.toFixed(1)}%`;
+  const contextBarVal = renderBarGraph(contextInfo.usedPctNum, barLength, contextColor);
+
+  const effectiveTokenMax = (contextInfo.effectiveTokenCeiling && contextInfo.effectiveTokenCeiling > 0)
+    ? contextInfo.effectiveTokenCeiling
+    : (contextInfo.contextSize && contextInfo.contextSize > 0
+        ? Math.min(contextInfo.contextSize, DEFAULT_COMPACTION_THRESHOLD)
+        : DEFAULT_COMPACTION_THRESHOLD);
+  const rawTokenPct = effectiveTokenMax > 0 ? (contextInfo.totalInput / effectiveTokenMax) * 100 : contextInfo.usedPctNum;
+  const tokenPct = Math.min(100, Math.max(0, rawTokenPct));
+  const remainTokenPct = Math.max(0, 100 - tokenPct);
+  const tokenColor = getColorByPercentage(remainTokenPct); // 獨立顏色計算！
+  const tokenCount = `${tokenColor}${formatTokens(contextInfo.totalInput)}${RESET} / ${formatTokens(effectiveTokenMax)}`;
+  const tokenBarVal = renderBarGraph(tokenPct, barLength, tokenColor);
+
+  const projectPath = resolveProjectPath(meta);
+  const projectName = basename(projectPath) || projectPath;
+  const projectFullPath = projectPath;
+
+  // Account
+  const planTier = (cache && cache.planTier) ? cache.planTier : (meta?.plan_tier || meta?.account?.plan_tier || cachedAccount.planTier || unknownStr);
+  const accountEmail = (cache && cache.email) ? cache.email : (meta?.email || meta?.account?.email || cachedAccount.email || unknownStr);
+
+  // Agent State
+  const agentState = meta?.agent_state || 'idle';
+  const toolConfirmPending = !!meta?.tool_confirmation_pending;
+
+  const rawFooterItems = options?.footerItems;
+  const enabledFooterItems = rawFooterItems === undefined || rawFooterItems === null
+    ? null
+    : (rawFooterItems instanceof Set
+        ? rawFooterItems
+        : new Set(Array.isArray(rawFooterItems) ? rawFooterItems : []));
+  const hasFooterItem = (item) => enabledFooterItems === null || enabledFooterItems.has(item);
+
+  const rawMetaCliVersion = typeof meta?.version === 'string' ? meta.version.trim().replace(/^v/i, '') : (meta?.version ? String(meta.version).trim().replace(/^v/i, '') : '');
+  const rawMetaAppVersion = typeof meta?.app_version === 'string' ? meta.app_version.trim().replace(/^v/i, '') : (meta?.app_version ? String(meta.app_version).trim().replace(/^v/i, '') : '');
+  const shouldProbeActiveModel = hasFooterItem('active-model');
+  const activeModelPromise = !shouldProbeActiveModel
+    ? Promise.resolve({ isOrchestrator: false, modelName: '', rawModel: '', role: 'none', source: '' })
+    : (async () => {
+        const resolvedSettings = (options?.settings && typeof options.settings === 'object')
+          ? options.settings
+          : await getSettingsAsync(meta, { homeDir: options?.homeDir || os.homedir() }).catch(() => ({}));
+        return resolveActiveRuntimeModelAsync({
+          meta,
+          fallbackModel: resolvedFallbackModel,
+          settings: resolvedSettings,
+          cache,
+          homeDir: options?.homeDir || os.homedir(),
+          pluginDataDir: options?.pluginDataDir || '',
+          ...(options?.env !== undefined ? { env: options.env } : {}),
+          hookSession: options?.hookSession || null,
+          runtimeTelemetry: options?.runtimeTelemetry || null,
+          transcriptSummary: options?.transcriptSummary || null,
+          appSelectedModel: options?.appSelectedModel || ''
+        });
+      })();
+
+  const independentProbesPromise = options?.prestartedProbes
+    ? options.prestartedProbes
+    : startIndependentProbes(meta, lang, options);
+
+  // 併行執行或收斂預先啟動之非同步探測與協調器實際執行模型
+  const [
+    independentProbes,
+    activeModelInfo
+  ] = await Promise.all([
+    independentProbesPromise,
     withTimeout(activeModelPromise, 400, { isOrchestrator: false, modelName: '', rawModel: '', role: 'none', source: '' })
   ]);
+  const {
+    gitBranch,
+    vcsDirtyFlag,
+    rssMem,
+    pendingInputCount,
+    backgroundTasksCount,
+    subagentsCount,
+    artifactsCount,
+    probedCliVersion,
+    probedAppVersion
+  } = independentProbes;
 
   const memUsage = `${rssMem}MB`;
   const vcsDirtyGlyph = '';
