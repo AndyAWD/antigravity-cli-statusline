@@ -13,6 +13,7 @@ import {
   writeFileSyncAndVerifyNoBOM
 } from '../../skills/agy-cli-statusline/scripts/lib/core/fs-utils.mjs';
 import { sanitizeConversationId } from '../../skills/agy-cli-statusline/scripts/lib/core/normalize.mjs';
+import { sanitizeConversationTitle } from '../../skills/agy-cli-statusline/scripts/lib/renderers/ansi.mjs';
 
 const PLUGIN_ROOT_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 
@@ -159,9 +160,14 @@ async function main() {
         }
       }
 
+      const incomingTitle = sanitizeConversationTitle(payload.conversationTitle) ||
+        sanitizeConversationTitle(payload.conversation_title);
+      const nextConversationTitle = incomingTitle || sanitizeConversationTitle(prevEntry.conversationTitle);
+
       const updatedEntry = {
         ...prevEntry,
         conversationId: convId,
+        ...(nextConversationTitle ? { conversationTitle: nextConversationTitle } : {}),
         workspacePaths,
         cwd: (typeof payload.cwd === 'string' && payload.cwd.trim()) ? payload.cwd.trim() : (prevEntry.cwd || ''),
         transcriptPath: (typeof payload.transcriptPath === 'string' && payload.transcriptPath.trim())

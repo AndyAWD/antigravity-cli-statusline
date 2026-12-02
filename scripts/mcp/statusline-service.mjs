@@ -45,6 +45,7 @@ import {
   resolveWeeklyQuota
 } from '../../skills/agy-cli-statusline/scripts/lib/collectors/quota.mjs';
 import { buildI18nDict } from '../../skills/agy-cli-statusline/scripts/lib/metrics/i18n.mjs';
+import { sanitizeConversationTitle } from '../../skills/agy-cli-statusline/scripts/lib/renderers/ansi.mjs';
 import {
   ADJACENT_PAIRS,
   ALL_STANDARD_METRIC_IDS,
@@ -287,8 +288,11 @@ export class StatuslineService {
     );
     const shouldLoadCliSessions = path.resolve(cliSessionsPath) !== path.resolve(appSessionsPath);
 
+    const settingsSentinelDir = path.join(this.homeDir, '.gemini', '__no_workspace_sentinel__');
+
     const [
       panelPrefs,
+      baseCliSettings,
       hookSessionsData,
       cliHookSessionsData,
       brainSessions,
@@ -297,6 +301,7 @@ export class StatuslineService {
       appModelState
     ] = await Promise.all([
       this._readPanelPreferencesAsync(),
+      getSettingsAsync({ cwd: settingsSentinelDir }, { homeDir: this.homeDir }),
       readJsonSafeAsync(appSessionsPath),
       shouldLoadCliSessions ? readJsonSafeAsync(cliSessionsPath) : Promise.resolve(null),
       discoverRecentBrainSessionsAsync(this.homeDir, 15),
@@ -407,11 +412,18 @@ export class StatuslineService {
       ? (sessionMap.get(explicitId) || makeFallbackSession(explicitId))
       : (autoCandidates[0] || (latestId ? makeFallbackSession(latestId) : makeFallbackSession('')));
 
+    const prelimItems = (panelPrefs.hasCustomLayout && panelPrefs.layout && Array.isArray(panelPrefs.layout.items))
+      ? panelPrefs.layout.items
+      : (Array.isArray(baseCliSettings?.ui?.footer?.items) ? baseCliSettings.ui.footer.items : DEFAULT_APP_ITEMS);
+    const prelimHasTitle = prelimItems.includes('conversation-title');
+
     const probeSessionAsync = (sess) => Promise.all([
       this.collectLsTelemetryFn({
         homeDir: this.homeDir,
         pluginDataDir: this.pluginDataDir,
-        conversationId: sess.conversationId || ''
+        conversationId: sess.conversationId || '',
+        includeConversationTitle: prelimHasTitle,
+        sessionProduct: sess.product || 'antigravity'
       }),
       readTranscriptSummaryAsync(sess.transcriptPath),
       countArtifactsInDirAsync(sess.artifactDirectoryPath)
@@ -460,11 +472,9 @@ export class StatuslineService {
     const resolvedRoot = path.resolve(this.pluginRootDir);
     const hasWorkspace = Boolean(rawWorkspace && path.resolve(rawWorkspace) !== resolvedRoot);
     const projectPath = hasWorkspace ? rawWorkspace : '';
-    const settingsSentinelDir = path.join(this.homeDir, '.gemini', '__no_workspace_sentinel__');
-    const cliSettings = await getSettingsAsync(
-      { cwd: hasWorkspace ? projectPath : settingsSentinelDir },
-      { homeDir: this.homeDir }
-    );
+    const cliSettings = hasWorkspace
+      ? await getSettingsAsync({ cwd: projectPath }, { homeDir: this.homeDir })
+      : baseCliSettings;
 
     // 決定有效排版與語系（首次智慧繼承 CLI settings.json，嚴格遵守 CLI R27 itemStyles 語意）
     const cliHasFooter = Array.isArray(cliSettings?.ui?.footer?.items) && cliSettings.ui.footer.items.length > 0;
@@ -485,6 +495,25 @@ export class StatuslineService {
     const activeLayout = (panelPrefs.hasCustomLayout && panelPrefs.layout)
       ? validateCliLayoutInput(panelPrefs.layout)
       : cliLayout;
+
+    if (
+      activeLayout.items.includes('conversation-title') &&
+      !prelimHasTitle &&
+      activeSession.conversationId &&
+      !(typeof lsResult?.conversationTitle === 'string' && lsResult.conversationTitle.trim())
+    ) {
+      const titleProbe = await this.collectLsTelemetryFn({
+        homeDir: this.homeDir,
+        pluginDataDir: this.pluginDataDir,
+        conversationId: activeSession.conversationId,
+        includeConversationTitle: true,
+        titleOnly: true,
+        sessionProduct: activeSession.product || 'antigravity'
+      }).catch(() => null);
+      if (typeof titleProbe?.conversationTitle === 'string' && titleProbe.conversationTitle.trim()) {
+        lsResult = { ...lsResult, conversationTitle: titleProbe.conversationTitle.trim() };
+      }
+    }
 
     const isAppProduct = (activeSession.product || 'antigravity') === 'antigravity';
     const isCurrentAppSession = isAppProduct && (
@@ -584,8 +613,13 @@ export class StatuslineService {
     ) || runtimePlannerModel;
     const plannerCatalogRef = didOverrideWrapper ? resolvePlannerCatalogModelRef(activePlannerRef, cache) : '';
 
+    const resolvedConversationTitle =
+      sanitizeConversationTitle(lsResult?.conversationTitle) ||
+      sanitizeConversationTitle(activeSession.conversationTitle);
+
     const meta = {
       conversation_id: activeSession.conversationId || '',
+      ...(resolvedConversationTitle ? { conversation_title: resolvedConversationTitle } : {}),
       model: didOverrideWrapper
         ? {
             id: fallbackModel,
@@ -649,6 +683,7 @@ export class StatuslineService {
         appSelectedModel: effectiveAppSelectedModel,
         timeFormat: activeLayout.timeFormat,
         barLength: activeLayout.barLength,
+        maxTitleWidth: 60,
         footerItems: probeItemsSet,
         workspacePath: projectPath,
         cliVersion: installedVersions.cliVersion,
@@ -711,6 +746,7 @@ export class StatuslineService {
       },
       session: {
         conversationId: activeSession.conversationId || '',
+        conversationTitle: resolvedConversationTitle,
         isAutoFollow,
         product: activeSession.product || 'antigravity',
         hasWorkspace,

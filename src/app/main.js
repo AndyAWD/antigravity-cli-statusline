@@ -844,7 +844,9 @@ function renderMonitorView(root, snap, t) {
 
         rowGrid.appendChild(card);
       }
-      container.appendChild(rowGrid);
+      if (rowGrid.childNodes.length > 0) {
+        container.appendChild(rowGrid);
+      }
     }
   }
 
