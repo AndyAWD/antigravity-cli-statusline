@@ -19,10 +19,12 @@ import {
 import { resolveInstalledPluginVersionAsync } from '../../skills/agy-cli-statusline/scripts/lib/core/plugin-manifest.mjs';
 import { getSettingsAsync } from '../../skills/agy-cli-statusline/scripts/lib/core/settings.mjs';
 import {
+  computeCacheHitRatePure,
   extractModelCandidateKeys,
   resolveCatalogEntry,
   resolveContextMetricsPure
 } from '../../skills/agy-cli-statusline/scripts/lib/collectors/context.mjs';
+import { normalizeRawUsageFields } from '../../skills/agy-cli-statusline/scripts/lib/collectors/ls-rpc.mjs';
 import {
   fetchLatestPluginReleaseAsync,
   resolvePluginUpdateByTtlAsync
@@ -121,6 +123,8 @@ async function pathExistsAsync(targetPath) {
 
 async function computePureContextInfoAsync({
   runtimeTelemetry,
+  transcriptSummary = null,
+  isLiveTelemetry = false,
   cache,
   fallbackModel,
   meta,
@@ -137,11 +141,39 @@ async function computePureContextInfoAsync({
 
   const usageObj = runtimeTelemetry?.usage;
   const usageTotalInput = usageObj
-    ? (Number(usageObj.inputTokens || 0) || 0) + (Number(usageObj.cacheReadTokens || 0) || 0)
+    ? (Number(usageObj.inputTokens || 0) || 0) +
+      (Number(usageObj.cacheReadTokens || 0) || 0) +
+      (Number(usageObj.cacheCreationTokens || 0) || 0)
     : 0;
   const totalInput = Number(runtimeTelemetry?.estimatedTokensUsed || 0) > 0
     ? Number(runtimeTelemetry.estimatedTokensUsed)
     : usageTotalInput;
+
+  const lsHasCacheBreakdown = Boolean(usageObj && runtimeTelemetry?.hasCacheBreakdown !== false);
+  const lsCacheHit = lsHasCacheBreakdown ? computeCacheHitRatePure(usageObj) : computeCacheHitRatePure(null);
+  const transcriptUsage = transcriptSummary?.lastUsage || null;
+  const transcriptHit = transcriptUsage ? computeCacheHitRatePure(transcriptUsage) : computeCacheHitRatePure(null);
+
+  let useTranscript = false;
+  if (isLiveTelemetry && lsCacheHit.hasData) {
+    useTranscript = false;
+  } else if (lsCacheHit.hasData && transcriptHit.hasData) {
+    const transcriptTs = Number(transcriptSummary?.lastUsageTimestampMs || transcriptSummary?.mtimeMs || 0) || 0;
+    const cacheTs = Number(runtimeTelemetry?.usageUpdatedAt || runtimeTelemetry?.updatedAt || 0) || 0;
+    if (transcriptTs > cacheTs) {
+      useTranscript = true;
+    }
+  } else if (!lsCacheHit.hasData && transcriptHit.hasData) {
+    useTranscript = true;
+  }
+
+  const resolvedCacheHit = useTranscript
+    ? transcriptHit
+    : (lsCacheHit.hasData ? lsCacheHit : computeCacheHitRatePure(null));
+  const selectedUsage = useTranscript
+    ? transcriptUsage
+    : (lsCacheHit.hasData ? usageObj : (usageObj || null));
+  const effectiveUsage = selectedUsage ? normalizeRawUsageFields(selectedUsage) : null;
 
   const primaryModelKey = modelKeys[0] || '';
   const convStepKey = primaryModelKey || '_default';
@@ -193,7 +225,12 @@ async function computePureContextInfoAsync({
     contextSize: resolved.contextSize,
     effectiveTokenCeiling: resolved.effectiveTokenCeiling,
     usedPctNum: resolved.usedPctNum,
-    tokenPctNum: resolved.tokenPctNum
+    tokenPctNum: resolved.tokenPctNum,
+    cacheHitRatePct: resolvedCacheHit.cacheHitRatePct,
+    cacheReadTokens: resolvedCacheHit.cacheReadTokens,
+    uncachedInputTokens: resolvedCacheHit.uncachedInputTokens,
+    cacheCreationTokens: resolvedCacheHit.cacheCreationTokens,
+    effectiveUsage
   };
 }
 
@@ -539,7 +576,7 @@ export class StatuslineService {
       }
     }
 
-    const { cache, runtimeTelemetry, telemetryStatus } = lsResult;
+    const { cache, runtimeTelemetry, runtimeTelemetrySource, telemetryStatus } = lsResult;
     let cliSettingsMtimeMs = 0;
     if (!isAppProduct) {
       const cliCfgCandidates = [
@@ -642,6 +679,10 @@ export class StatuslineService {
     const weeklyInfo = resolveWeeklyQuota(fallbackModel, cache, quotaMeta);
     const contextInfo = await computePureContextInfoAsync({
       runtimeTelemetry,
+      transcriptSummary,
+      isLiveTelemetry: runtimeTelemetrySource !== undefined
+        ? runtimeTelemetrySource === 'live'
+        : telemetryStatus?.source === 'live',
       cache,
       fallbackModel,
       meta,
@@ -786,7 +827,13 @@ export class StatuslineService {
         totalInput: contextInfo.totalInput,
         effectiveCeiling: contextInfo.effectiveTokenCeiling,
         contextSize: contextInfo.contextSize,
-        usage: runtimeTelemetry?.usage || null,
+        cacheHitRate: (typeof contextInfo.cacheHitRatePct === 'number' && Number.isFinite(contextInfo.cacheHitRatePct))
+          ? Number(contextInfo.cacheHitRatePct.toFixed(1))
+          : null,
+        cacheReadTokens: contextInfo.cacheReadTokens,
+        uncachedInputTokens: contextInfo.uncachedInputTokens,
+        cacheCreationTokens: contextInfo.cacheCreationTokens,
+        usage: contextInfo.effectiveUsage || null,
         tokenBreakdown: runtimeTelemetry?.tokenBreakdown || []
       },
       renderedItems,
@@ -819,10 +866,11 @@ export class StatuslineService {
     const c = snapshot.context;
     const model = snapshot.renderedItems?.text?.['model-name']?.valueText || 'Unknown';
     const branch = snapshot.renderedItems?.text?.['git-branch']?.valueText || 'N/A';
+    const cacheHitLine = typeof c.cacheHitRate === 'number' ? ` | Cache Hit: ${c.cacheHitRate.toFixed(1)}%` : '';
     return [
       `Model: ${model}`,
       `Quota (5h / 7d): ${q.shortTerm.remainingPct}% / ${q.weekly.remainingPct}%`,
-      `Context: ${c.usedPct}% (${c.totalInput} / ${c.effectiveCeiling})`,
+      `Context: ${c.usedPct}% (${c.totalInput} / ${c.effectiveCeiling})${cacheHitLine}`,
       `Workspace: ${s.hasWorkspace ? s.projectPath : 'None'} (Git: ${branch})`,
       `Agent State: ${s.agentState} | Steps: ${s.stepCount} | Plugin: v${snapshot.updateInfo.installedVersion}`,
       `Telemetry Source: ${snapshot.telemetryStatus.source}`

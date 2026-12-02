@@ -110,7 +110,7 @@ async function main() {
 
     fs.mkdirSync(dataDir, { recursive: true });
 
-    const convId = sanitizeConversationId(payload.conversationId || '');
+    const convId = sanitizeConversationId(payload.conversationId || payload.conversation_id || payload.sessionId || payload.session_id || '');
     if (convId) {
       const sessionsPath = path.join(dataDir, 'sessions.json');
       const existing = readJsonSafeSync(sessionsPath) || {};

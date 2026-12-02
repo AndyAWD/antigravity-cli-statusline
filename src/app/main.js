@@ -831,6 +831,9 @@ function renderMonitorView(root, snap, t) {
         else if (g.key === 'quota' || g.key === 'quota-bar' || g.key === 'quota+bar') barPct = snap.quotas.shortTerm.remainingPct;
         else if (g.key.startsWith('context-used')) barPct = snap.context.usedPct;
         else if (g.key.startsWith('token-count')) barPct = snap.context.tokenPct ?? snap.context.usedPct;
+        else if (g.key.startsWith('cache-hit-rate') && typeof snap.context?.cacheHitRate === 'number') {
+          barPct = snap.context.cacheHitRate;
+        }
 
         if (barPct !== null) {
           const fillPct = Math.max(0, Math.min(100, barPct));
@@ -873,10 +876,13 @@ function renderMonitorView(root, snap, t) {
       });
     }
 
+    const cacheHitSuffix = typeof snap.context?.cacheHitRate === 'number'
+      ? ` (${snap.context.cacheHitRate.toFixed(1)}%)`
+      : '';
     const usageEl = hasUsage
       ? el('div', {
           className: 'usage-summary-row',
-          textContent: `${t.usageSummary}: ${t.usageInput} ${snap.context.usage.inputTokens.toLocaleString()} · ${t.usageOutput} ${snap.context.usage.outputTokens.toLocaleString()} · ${t.usageThinking} ${snap.context.usage.thinkingOutputTokens.toLocaleString()} · ${t.usageCache} ${snap.context.usage.cacheReadTokens.toLocaleString()}`
+          textContent: `${t.usageSummary}: ${t.usageInput} ${(Number(snap.context.usage.inputTokens || 0) || 0).toLocaleString()} · ${t.usageOutput} ${(Number(snap.context.usage.outputTokens || 0) || 0).toLocaleString()} · ${t.usageThinking} ${(Number(snap.context.usage.thinkingOutputTokens || 0) || 0).toLocaleString()} · ${t.usageCache} ${(Number(snap.context.usage.cacheReadTokens || 0) || 0).toLocaleString()}${cacheHitSuffix}`
         })
       : null;
 

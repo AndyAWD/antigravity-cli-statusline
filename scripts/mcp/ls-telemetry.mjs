@@ -17,13 +17,21 @@ import {
   extractDetailedRuntimeContext,
   fetchPaginatedTrajectoryMetadataAsync,
   hasPositiveUsage,
+  hasPromptInputUsage,
   inferModelPoolsFromModels,
+  isSameUsageSnapshot,
   mergeQuotaCacheSnapshots,
   mergeRuntimeTelemetry,
   parseHostPort,
   parseModelPools,
   parseUserStatusModels
 } from '../../skills/agy-cli-statusline/scripts/lib/collectors/ls-rpc.mjs';
+import {
+  normalizeUsageSnapshot
+} from '../../skills/agy-cli-statusline/scripts/lib/collectors/context.mjs';
+import {
+  sanitizeConversationId
+} from '../../skills/agy-cli-statusline/scripts/lib/core/normalize.mjs';
 import {
   readJsonSafeAsync,
   writeFileAndVerifyNoBOM
@@ -178,12 +186,23 @@ async function persistContextCacheEntryAsync(
       ? prevEntry.conversationTitle
       : (typeof prevTitleRaw === 'string' ? prevTitleRaw : '');
     const resolvedTitle = clearConversationTitle ? '' : (cleanTitle || prevTitle);
+    const prevUsageUpdatedAt = Number(prevEntry?.usageUpdatedAt || 0) || 0;
+    let usageUpdatedAt = 0;
+    if (hasUsefulTelemetry && hasPromptInputUsage(telemetry?.usage)) {
+      usageUpdatedAt = (!isSameUsageSnapshot(prevEntry?.usage, telemetry.usage) || !prevUsageUpdatedAt)
+        ? Date.now()
+        : prevUsageUpdatedAt;
+    } else if (hasPromptInputUsage(baseEntry.usage)) {
+      usageUpdatedAt = prevUsageUpdatedAt || Number(prevEntry?.updatedAt || 0) || Date.now();
+    }
 
     if (!hasUsefulRuntimeTelemetry(baseEntry) && !resolvedTitle) {
       delete contexts[conversationId];
     } else {
+      const { usageUpdatedAt: _ignoredPrevUsageTs, ...cleanBaseEntry } = baseEntry;
       contexts[conversationId] = {
-        ...baseEntry,
+        ...cleanBaseEntry,
+        ...(usageUpdatedAt > 0 ? { usageUpdatedAt } : {}),
         ...(resolvedTitle ? { conversationTitle: resolvedTitle } : {}),
         updatedAt: Date.now()
       };
@@ -224,30 +243,44 @@ async function buildLsEndpointCandidatesAsync({ env, pluginLsEnvPath, cliLsEnvPa
 }
 
 async function readCliCtxTelemetryFallbackAsync(homeDir, conversationId) {
-  if (!homeDir || !conversationId) return null;
-  const cliCtxPath = path.join(homeDir, '.gemini', 'tmp', `ctx_${conversationId}.json`);
+  const safeConvId = sanitizeConversationId(conversationId);
+  if (!homeDir || !safeConvId) return null;
+  const cliCtxPath = path.join(homeDir, '.gemini', 'tmp', `ctx_${safeConvId}.json`);
   const cliCtx = await readJsonSafeAsync(cliCtxPath);
   if (!cliCtx || typeof cliCtx !== 'object') return null;
 
   const totalIn = Number(cliCtx.total_input_tokens || 0) || 0;
   const totalOut = Number(cliCtx.total_output_tokens || 0) || 0;
   const maxCtx = Number(cliCtx.runtime_max_context_tokens || 0) || 0;
-  if (totalIn <= 0 && maxCtx <= 0) return null;
+  const currentUsage = normalizeUsageSnapshot(cliCtx.current_usage);
+  const currentUsageTs = currentUsage ? (Number(cliCtx.current_usage_updated_at || 0) || 0) : 0;
+  const runtimeUsage = normalizeUsageSnapshot(cliCtx.runtime_usage);
+  const runtimeUsageTs = runtimeUsage ? (Number(cliCtx.runtime_usage_updated_at || 0) || 0) : 0;
+  const useRuntimeUsage = Boolean(runtimeUsage && (!currentUsage || runtimeUsageTs > currentUsageTs));
+  const detailedUsage = useRuntimeUsage ? runtimeUsage : currentUsage;
+  const detailedUsageTs = useRuntimeUsage ? runtimeUsageTs : currentUsageTs;
+  const detailedInputTotal = detailedUsage
+    ? (detailedUsage.inputTokens + detailedUsage.cacheReadTokens + detailedUsage.cacheCreationTokens)
+    : 0;
+  if (totalIn <= 0 && maxCtx <= 0 && detailedInputTotal <= 0) return null;
 
   return {
     maxContextTokens: maxCtx,
-    estimatedTokensUsed: totalIn,
+    estimatedTokensUsed: totalIn > 0 ? totalIn : detailedInputTotal,
     modelDisplayName: typeof cliCtx.runtime_model_display_name === 'string' ? cliCtx.runtime_model_display_name : '',
     model: typeof cliCtx.runtime_model_enum === 'string' ? cliCtx.runtime_model_enum : '',
-    usage: (totalIn > 0 || totalOut > 0)
+    usage: detailedUsage || ((totalIn > 0 || totalOut > 0)
       ? {
           inputTokens: totalIn,
           outputTokens: totalOut,
           thinkingOutputTokens: 0,
           responseOutputTokens: 0,
-          cacheReadTokens: 0
+          cacheReadTokens: 0,
+          cacheCreationTokens: 0
         }
-      : null,
+      : null),
+    hasCacheBreakdown: Boolean(detailedUsage),
+    usageUpdatedAt: detailedUsage ? detailedUsageTs : 0,
     tokenBreakdown: [],
     contextWindowSize: Number(cliCtx.context_window_size || 0) || 0
   };
@@ -444,12 +477,27 @@ export async function collectLsTelemetryAsync({
     cachedContextEntry = await readContextCacheEntryAsync(pluginDataDir, conversationId);
   }
 
+  let runtimeTelemetrySource = runtimeTelemetry ? 'live' : 'none';
   if (!runtimeTelemetry && conversationId) {
     if (hasUsefulRuntimeTelemetry(cachedContextEntry) && !conversationNotFound) {
       runtimeTelemetry = cachedContextEntry;
+      runtimeTelemetrySource = 'plugin_cache';
     }
     if (!runtimeTelemetry) {
       runtimeTelemetry = await readCliCtxTelemetryFallbackAsync(homeDir, conversationId);
+      if (runtimeTelemetry) {
+        runtimeTelemetrySource = 'cli_ctx';
+      }
+    } else if (!hasPromptInputUsage(runtimeTelemetry.usage)) {
+      const cliFallback = await readCliCtxTelemetryFallbackAsync(homeDir, conversationId);
+      if (cliFallback?.hasCacheBreakdown && hasPromptInputUsage(cliFallback.usage)) {
+        runtimeTelemetry = {
+          ...runtimeTelemetry,
+          usage: cliFallback.usage,
+          hasCacheBreakdown: true,
+          usageUpdatedAt: cliFallback.usageUpdatedAt || 0
+        };
+      }
     }
   }
 
@@ -472,6 +520,7 @@ export async function collectLsTelemetryAsync({
     return {
       cache: liveData,
       runtimeTelemetry,
+      runtimeTelemetrySource,
       conversationTitle: resolvedConversationTitle,
       conversationNotFound,
       telemetryStatus: {
@@ -495,6 +544,7 @@ export async function collectLsTelemetryAsync({
       return {
         cache: cliCache,
         runtimeTelemetry,
+        runtimeTelemetrySource,
         conversationTitle: resolvedConversationTitle,
         conversationNotFound,
         telemetryStatus: {
@@ -508,6 +558,7 @@ export async function collectLsTelemetryAsync({
     return {
       cache: pluginCache,
       runtimeTelemetry,
+      runtimeTelemetrySource,
       conversationTitle: resolvedConversationTitle,
       conversationNotFound,
       telemetryStatus: {
@@ -523,6 +574,7 @@ export async function collectLsTelemetryAsync({
     return {
       cache: pluginCache,
       runtimeTelemetry,
+      runtimeTelemetrySource,
       conversationTitle: resolvedConversationTitle,
       conversationNotFound,
       telemetryStatus: {
@@ -538,6 +590,7 @@ export async function collectLsTelemetryAsync({
     return {
       cache: cliCache,
       runtimeTelemetry,
+      runtimeTelemetrySource,
       conversationTitle: resolvedConversationTitle,
       conversationNotFound,
       telemetryStatus: {
@@ -552,6 +605,7 @@ export async function collectLsTelemetryAsync({
   return {
     cache: null,
     runtimeTelemetry,
+    runtimeTelemetrySource,
     conversationTitle: resolvedConversationTitle,
     conversationNotFound,
     telemetryStatus: {
