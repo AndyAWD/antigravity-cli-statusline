@@ -1,7 +1,7 @@
 /**
  * 單一真實來源（Single Source of Truth）：
- * 統一定義 4 種支援語系、5 大分類頁籤、36 項標準狀態列指標、4 組相鄰合併長條圖、
- * 40 個 Emoji 圖示對應表，以及安裝精靈各步驟之跨語系靜態提示範本。
+ * 統一定義 4 種支援語系、5 大分類頁籤、37 項標準狀態列指標、4 組相鄰合併長條圖、
+ * 41 個 Emoji 圖示對應表，以及安裝精靈各步驟之跨語系靜態提示範本。
  */
 
 export const SUPPORTED_LOCALES = ['zh-tw', 'zh-cn', 'us', 'jp'];
@@ -327,7 +327,7 @@ export const METRICS = [
     }
   },
 
-  // 5. 系統狀態與背景任務（12 項）
+  // 5. 系統狀態與背景任務（13 項）
   {
     id: 'memory-usage',
     category: 'system-and-tasks',
@@ -359,6 +359,17 @@ export const METRICS = [
       'zh-cn': '当前对话标识码',
       'us': 'Current conversation ID',
       'jp': '現在の会話ID'
+    }
+  },
+  {
+    id: 'conversation-title',
+    category: 'system-and-tasks',
+    emoji: '📝',
+    descriptions: {
+      'zh-tw': '目前對話標題',
+      'zh-cn': '当前对话标题',
+      'us': 'Current conversation title',
+      'jp': '現在の会話タイトル'
     }
   },
   {

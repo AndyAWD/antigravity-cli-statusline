@@ -552,6 +552,7 @@ async function main() {
         {
           timeFormat,
           barLength,
+          termWidth,
           footerItems: footerItemsSet,
           workspacePath: projectPath,
           settings,

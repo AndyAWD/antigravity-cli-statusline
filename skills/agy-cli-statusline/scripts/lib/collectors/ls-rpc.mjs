@@ -1,4 +1,5 @@
 import { normalizeModelName } from '../core/normalize.mjs';
+import { sanitizeConversationTitle } from '../renderers/ansi.mjs';
 import { inferModelPoolsFromModels, mergeQuotaBuckets, parseModelPools } from './quota.mjs';
 import { formatResetTime } from './time-format.mjs';
 
@@ -318,6 +319,23 @@ export async function fetchPaginatedTrajectoryMetadataAsync({
   }
 
   return { telemetry: latestTelemetry, nextOffset: offset, notFound, rpcOk };
+}
+
+/**
+ * 自 GetConversation 回應擷取並清理對話標題（優先取 annotations.title，為空時退讓至 state.summary）。
+ * @param {object|null|undefined} convResponse
+ * @returns {string}
+ */
+export function extractConversationTitle(convResponse) {
+  if (!convResponse || typeof convResponse !== 'object') return '';
+  const conv = (convResponse.conversation && typeof convResponse.conversation === 'object' && !Array.isArray(convResponse.conversation))
+    ? convResponse.conversation
+    : convResponse;
+  if (!conv || typeof conv !== 'object') return '';
+
+  const customTitle = sanitizeConversationTitle(conv.annotations?.title);
+  if (customTitle) return customTitle;
+  return sanitizeConversationTitle(conv.state?.summary);
 }
 
 export { inferModelPoolsFromModels, parseModelPools };

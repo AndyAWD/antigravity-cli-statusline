@@ -205,3 +205,65 @@ export function renderBarGraph(pct, length = 10, color = '', inverted = false) {
   const filledColored = appliedColor ? `${appliedColor}${filledStr}${RESET}` : filledStr;
   return `[${filledColored}${emptyStr}]`;
 }
+
+const graphemeSegmenter = typeof Intl !== 'undefined' && typeof Intl.Segmenter === 'function'
+  ? new Intl.Segmenter('en', { granularity: 'grapheme' })
+  : null;
+
+/**
+ * 清理對話標題：移除 ANSI 控制碼、取首個非空白行、剝除控制字元並摺疊連續空白。
+ * @param {unknown} raw
+ * @returns {string}
+ */
+export function sanitizeConversationTitle(raw) {
+  if (typeof raw !== 'string') return '';
+  const stripped = stripAnsi(raw).replace(/\r\n?/g, '\n');
+  const firstLine = stripped.split('\n').map(l => l.trim()).find(Boolean) || '';
+  if (!firstLine) return '';
+  return firstLine
+    .replace(/[\u0000-\u001f\u007f-\u009f]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+/**
+ * 依終端顯示寬度安全截斷字串（區分 CJK 全形與字形叢集），不切斷 UTF-16 代理對或 ZWJ Emoji。
+ * @param {unknown} str
+ * @param {number} maxWidth
+ * @param {string} [ellipsis='…']
+ * @returns {string}
+ */
+export function truncateToDisplayWidth(str, maxWidth, ellipsis = '…') {
+  const input = String(str ?? '');
+  if (!input || !Number.isFinite(maxWidth) || maxWidth <= 0) return '';
+  if (getDisplayWidth(input) <= maxWidth) return input;
+
+  const ell = String(ellipsis ?? '…');
+  const ellWidth = getDisplayWidth(ell);
+  const clusters = graphemeSegmenter
+    ? Array.from(graphemeSegmenter.segment(input), s => s.segment)
+    : Array.from(input);
+
+  if (maxWidth <= ellWidth) {
+    let out = '';
+    let w = 0;
+    for (const c of clusters) {
+      const cw = getDisplayWidth(c);
+      if (w + cw > maxWidth) break;
+      out += c;
+      w += cw;
+    }
+    return out;
+  }
+
+  const limit = maxWidth - ellWidth;
+  let prefix = '';
+  let w = 0;
+  for (const c of clusters) {
+    const cw = getDisplayWidth(c);
+    if (w + cw > limit) break;
+    prefix += c;
+    w += cw;
+  }
+  return `${prefix.trimEnd()}${ell}`;
+}

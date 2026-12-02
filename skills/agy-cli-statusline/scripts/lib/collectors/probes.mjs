@@ -8,7 +8,13 @@ import { resolveInstalledPluginVersionAsync } from '../core/plugin-manifest.mjs'
 import { runCmdDetailedAsync, withTimeout } from '../core/process-utils.mjs';
 import { formatVersionTag } from '../core/semver.mjs';
 import { getSettingsAsync, resolveProjectPath } from '../core/settings.mjs';
-import { RESET, getColorByPercentage, renderBarGraph } from '../renderers/ansi.mjs';
+import {
+  RESET,
+  getColorByPercentage,
+  renderBarGraph,
+  sanitizeConversationTitle,
+  truncateToDisplayWidth
+} from '../renderers/ansi.mjs';
 import { isOrchestratorModelName, resolveActiveRuntimeModelAsync, resolveOrchestratorWrapperDisplayName } from './runtime-model.mjs';
 import { formatAbsoluteResetTime, formatResetTime } from './time-format.mjs';
 import { resolveInstalledAppVersionAsync, resolveInstalledCliVersionAsync } from './versions.mjs';
@@ -569,6 +575,16 @@ export async function extractMetricsAsync(meta, lang, fallbackModel, cache, cach
   }
   const rawConvId = typeof meta?.conversation_id === 'string' ? meta.conversation_id : '';
   const conversationIdShort = rawConvId ? rawConvId.replace(/-/g, '').slice(0, 8) : unknownStr;
+  const rawConvTitle = typeof meta?.conversation_title === 'string' ? meta.conversation_title : '';
+  const cleanedConvTitle = sanitizeConversationTitle(rawConvTitle);
+  const explicitMaxTitleWidth = Number(options?.maxTitleWidth);
+  const termWidthOpt = Number(options?.termWidth);
+  const maxTitleWidth = (Number.isFinite(explicitMaxTitleWidth) && explicitMaxTitleWidth > 0)
+    ? Math.max(8, Math.floor(explicitMaxTitleWidth))
+    : ((Number.isFinite(termWidthOpt) && termWidthOpt > 0)
+        ? Math.max(12, Math.min(36, Math.floor(termWidthOpt) - 16))
+        : 36);
+  const conversationTitle = cleanedConvTitle ? truncateToDisplayWidth(cleanedConvTitle, maxTitleWidth) : '';
   let modeVal = (typeof meta?.cycle_mode === 'string' && meta.cycle_mode.trim())
     ? meta.cycle_mode.trim()
     : ((typeof meta?.mode === 'string' && meta.mode.trim()) ? meta.mode.trim() : 'default');
@@ -582,7 +598,7 @@ export async function extractMetricsAsync(meta, lang, fallbackModel, cache, cach
     countdownVal, gitBranch, projectName, projectFullPath, planTier, accountEmail,
     agentState, toolConfirmPending, pendingInputCount, backgroundTasksCount, subagentsCount,
     artifactsCount, vcsDirtyFlag, vcsDirtyGlyph, vcsDirtyLabel, vcsType, sandboxEnabled,
-    sandboxAllowNet, sandboxStatusVal, cliVersion, appVersion, pluginVersion, conversationIdShort, agentProfileName,
+    sandboxAllowNet, sandboxStatusVal, cliVersion, appVersion, pluginVersion, conversationIdShort, conversationTitle, agentProfileName,
     weeklyQuotaColor, weeklyQuotaVal, weeklyCountdownVal, mode,
     quotaResetTimeVal, weeklyResetTimeVal, quotaBarVal, weeklyQuotaBarVal, contextBarVal, tokenBarVal,
     tokenColor,
