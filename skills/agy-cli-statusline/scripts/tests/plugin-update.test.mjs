@@ -942,7 +942,10 @@ async function main() {
           SCRIPT_PATH,
           {
             STATUSLINE_AGY_SESSION_JSON: JSON.stringify({ pid: 2003, startTime: 's3', nonInteractive: false }),
-            ...(serverPort ? { STATUSLINE_PLUGIN_RELEASE_URL: `http://127.0.0.1:${serverPort}/latest` } : {})
+            ...(serverPort ? {
+              STATUSLINE_PLUGIN_RELEASE_URL: `http://127.0.0.1:${serverPort}/latest`,
+              STATUSLINE_PLUGIN_UPDATE_WAIT_MS: '3000'
+            } : {})
           }
         );
         assert.strictEqual(resLoc.code, 0);
@@ -1198,13 +1201,19 @@ setTimeout(() => {
           { model: { displayName: 'Gemini 3.8 Flash' }, version: '1.5.10' },
           realTreeHome,
           SCRIPT_PATH,
-          { STATUSLINE_PLUGIN_RELEASE_URL: `http://127.0.0.1:${serverPort}/latest` }
+          {
+            STATUSLINE_PLUGIN_RELEASE_URL: `http://127.0.0.1:${serverPort}/latest`,
+            STATUSLINE_PLUGIN_UPDATE_WAIT_MS: '3000'
+          }
         );
         const realRun2 = await runStatusline(
           { model: { displayName: 'Gemini 3.8 Flash' }, version: '1.5.10' },
           realTreeHome,
           SCRIPT_PATH,
-          { STATUSLINE_PLUGIN_RELEASE_URL: `http://127.0.0.1:${serverPort}/latest` }
+          {
+            STATUSLINE_PLUGIN_RELEASE_URL: `http://127.0.0.1:${serverPort}/latest`,
+            STATUSLINE_PLUGIN_UPDATE_WAIT_MS: '3000'
+          }
         );
         assert.strictEqual(realRun1.code, 0);
         assert.strictEqual(realRun2.code, 0);
