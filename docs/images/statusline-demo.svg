@@ -257,8 +257,10 @@
   <text x="44" y="244" fill="#39c5cf">[✓] 🧠 Context used bar graph (context-used-bar)</text>
   <text x="44" y="262" fill="#39c5cf">[✓] 💰 Exact token count for current session (token-count)</text>
   <text x="44" y="280" fill="#39c5cf">[✓] 💰 Token count bar graph (token-count-bar)</text>
-  <text x="44" y="318" fill="#8b949e">⎿ Wizard pager: [ Page 3 / 5 ] · 19 metrics selected cumulatively</text>
-  <text x="24" y="340" fill="#6e7681">Space Toggle · Enter Next category (4/5 Workspace) · Eliminates scroll truncation</text>
+  <text x="44" y="298" fill="#39c5cf">[✓] 🎯 Prompt cache hit rate for latest turn (cache-hit-rate)</text>
+  <text x="44" y="316" fill="#39c5cf">[✓] 🎯 Cache hit rate bar graph (cache-hit-rate-bar)</text>
+  <text x="44" y="354" fill="#8b949e">⎿ Wizard pager: [ Page 3 / 5 ] · 21 metrics selected cumulatively</text>
+  <text x="24" y="376" fill="#6e7681">Space Toggle · Enter Next category (4/5 Workspace) · Eliminates scroll truncation</text>
 
   <!-- Default CLI Single-Line Footer (prior to Statusline deployment) -->
   <line x1="24" y1="535" x2="936" y2="535" stroke="#383e5a" stroke-width="1"/>
@@ -266,7 +268,7 @@
   <text x="936" y="554" fill="#6e7681" text-anchor="end">Gemini 3.8 Flash (Low)</text>
 
   <!-- Caption -->
-  <text class="cap" x="480" y="608" fill="#e6edf3" text-anchor="middle">④ Indicator Selection (3/5 Context &amp; Tokens) · Select context used %, context bar, token count &amp; bar</text>
+  <text class="cap" x="480" y="608" fill="#e6edf3" text-anchor="middle">④ Indicator Selection (3/5 Context &amp; Tokens) · Select context, token count, cache hit rate &amp; bars (6 items)</text>
 </g>
 
 <!-- ============================================================== -->
@@ -286,7 +288,7 @@
   <text x="44" y="262" fill="#39c5cf">[✓] 🔀 Current Git branch (git-branch)</text>
   <text x="44" y="280" fill="#39c5cf">[✓] 🔍 Workspace dirty status (vcs-dirty)</text>
   <text x="44" y="298" fill="#39c5cf">[✓] 🗃️ VCS type (vcs-type)</text>
-  <text x="44" y="336" fill="#8b949e">⎿ Wizard pager: [ Page 4 / 5 ] · 24 metrics selected cumulatively</text>
+  <text x="44" y="336" fill="#8b949e">⎿ Wizard pager: [ Page 4 / 5 ] · 26 metrics selected cumulatively</text>
   <text x="24" y="358" fill="#6e7681">Space Toggle · Enter Next category (5/5 System) · Eliminates scroll truncation</text>
 
   <!-- Default CLI Single-Line Footer (prior to Statusline deployment) -->
@@ -323,7 +325,7 @@
   <text x="44" y="406" fill="#39c5cf">[✓] 🧩 Statusline version (plugin-version)</text>
   <text x="44" y="424" fill="#39c5cf">[✓] 🆕 Statusline update reminder (plugin-update)</text>
   <text x="44" y="442" fill="#39c5cf">[✓] 💻 Antigravity 2.0 App version (app-version)</text>
-  <text x="44" y="480" fill="#5cdb6d">★ All 37 indicators across 5 categories successfully selected!</text>
+  <text x="44" y="480" fill="#5cdb6d">★ All 39 indicators across 5 categories successfully selected!</text>
   <text x="24" y="502" fill="#6e7681">Space Toggle · Enter Confirm &amp; proceed to custom order (Write-in)</text>
 
   <!-- Default CLI Single-Line Footer (prior to Statusline deployment) -->
@@ -341,14 +343,14 @@
 <g class="f f6">
   <!-- 3-Column Reference Table & Question 3: Manual Order & Styles Write-in -->
   <text x="24" y="156" fill="#8b949e">📋</text>
-  <text x="44" y="156" fill="#c9d1d9" font-weight="700">Currently Selected Metrics (Total 37)</text>
+  <text x="44" y="156" fill="#c9d1d9" font-weight="700">Currently Selected Metrics (Total 39)</text>
   <text x="330" y="156" fill="#8b949e">— Enter custom order below (e: for Emoji, n for newline):</text>
   
   <text x="24" y="174" fill="#383e5a">┌────┬────────────────────────┬────┬────────────────────────┬────┬────────────────────────┐</text>
-  <text x="24" y="192" fill="#c9d1d9">│ <tspan fill="#57caff" font-weight="700"> 1</tspan> │ 🤖 Model (model-name)  │ <tspan fill="#57caff" font-weight="700">13</tspan> │ 🗓️ Weekly Time (time)  │ <tspan fill="#57caff" font-weight="700">25</tspan> │ 💾 Memory (memory)     │</text>
-  <text x="24" y="210" fill="#c9d1d9">│ <tspan fill="#57caff" font-weight="700"> 2</tspan> │ 🪪 Profile (profile)   │ <tspan fill="#57caff" font-weight="700">14</tspan> │ 💎 Plan Tier (plan)    │ <tspan fill="#57caff" font-weight="700">26</tspan> │ 🚀 Agy CLI (cli-ver)   │</text>
-  <text x="24" y="228" fill="#c9d1d9">│ <tspan fill="#57caff" font-weight="700"> 3</tspan> │ ⚡ State (agent-state) │ <tspan fill="#57caff" font-weight="700">15</tspan> │ 📧 Email (email)       │ <tspan fill="#57caff" font-weight="700">27</tspan> │ 💬 Conv ID (conv-id)   │</text>
-  <text x="24" y="246" fill="#c9d1d9">│ <tspan fill="#57caff" font-weight="700"> 4</tspan> │ ⚙️ Mode (mode)         │ <tspan fill="#57caff" font-weight="700">16</tspan> │ 🧠 Context (ctx)       │ <tspan fill="#57caff" font-weight="700">28</tspan> │ 📝 Session (title)     │</text>
+  <text x="24" y="192" fill="#c9d1d9">│ <tspan fill="#57caff" font-weight="700"> 1</tspan> │ 🤖 Model (model-name)  │ <tspan fill="#57caff" font-weight="700">14</tspan> │ 💎 Plan Tier (plan)    │ <tspan fill="#57caff" font-weight="700">27</tspan> │ 💾 Memory (memory)     │</text>
+  <text x="24" y="210" fill="#c9d1d9">│ <tspan fill="#57caff" font-weight="700"> 2</tspan> │ 🪪 Profile (profile)   │ <tspan fill="#57caff" font-weight="700">15</tspan> │ 📧 Email (email)       │ <tspan fill="#57caff" font-weight="700">28</tspan> │ 🚀 Agy CLI (cli-ver)   │</text>
+  <text x="24" y="228" fill="#c9d1d9">│ <tspan fill="#57caff" font-weight="700"> 3</tspan> │ ⚡ State (agent-state) │ <tspan fill="#57caff" font-weight="700">16</tspan> │ 🧠 Context (ctx)       │ <tspan fill="#57caff" font-weight="700">29</tspan> │ 💬 Conv ID (conv-id)   │</text>
+  <text x="24" y="246" fill="#c9d1d9">│ <tspan fill="#57caff" font-weight="700"> 4</tspan> │ ⚙️ Mode (mode)         │ <tspan fill="#57caff" font-weight="700">17</tspan> │ 🧠 Ctx Bar (ctx-bar)   │ <tspan fill="#57caff" font-weight="700">30</tspan> │ 📝 Session (title)     │</text>
   <text x="24" y="264" fill="#383e5a">└────┴────────────────────────┴────┴────────────────────────┴────┴────────────────────────┘</text>
 
   <text x="24" y="290" fill="#57caff" font-weight="700">?</text>
