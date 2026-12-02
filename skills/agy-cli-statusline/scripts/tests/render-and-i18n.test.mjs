@@ -14,6 +14,10 @@ import {
   PLUGIN_REPO_URL
 } from '../statusline-quota.mjs';
 import {
+  sanitizeConversationTitle,
+  truncateToDisplayWidth
+} from '../lib/renderers/ansi.mjs';
+import {
   runStatusline,
   makeTempHome,
   BLUE_BOLD,
@@ -328,6 +332,7 @@ async function main() {
       pluginUpdateCurrentTag: 'v1.11.0',
       pluginUpdateLatestTag: 'v1.12.0',
       conversationIdShort: 'c4a861dd',
+      conversationTitle: 'statusline-setup',
       agentProfileName: 'Default',
       mode: 'Interactive',
       isOrchestrator: true,
@@ -338,7 +343,7 @@ async function main() {
     for (const lang of ['zh-tw', 'zh-cn', 'us', 'jp']) {
       const emojiDict = buildI18nDict(lang, mockMetricsR21, 'emoji');
       const allKeys = Object.keys(EMOJI_MAP);
-      assert.strictEqual(allKeys.length, 40, 'EMOJI_MAP must contain 36 metrics + 4 merged bar keys (40 total)');
+      assert.strictEqual(allKeys.length, 41, 'EMOJI_MAP must contain 37 metrics + 4 merged bar keys (41 total)');
 
       for (const key of allKeys) {
         const rendered = stripAnsi(emojiDict[key]);
@@ -402,7 +407,7 @@ async function main() {
     assert.strictEqual(fallbackEmojiLines.length, 1);
     assert.ok(stripAnsi(fallbackEmojiLines[0]).includes('Gemini 3.1 Pro'));
     assert.ok(!stripAnsi(fallbackEmojiLines[0]).includes('🤖'), 'Fallback shortcuts line should strip 🤖 prefix from model-name');
-    console.log("✅ R21 passed! (All 40 emoji mappings across 36 metrics + 4 merged bars and localized status values verified)");
+    console.log("✅ R21 passed! (All 41 emoji mappings across 37 metrics + 4 merged bars and localized status values verified)");
 
     // ----------------------------------------------------
     // Test Case R22: E2E test with ui.footer.labelStyle = "emoji"
@@ -873,6 +878,118 @@ async function main() {
       console.log("✅ Legacy emoji backward compatibility passed!");
     } finally {
       try { rmSync(homeLegacy, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); } catch(e) {}
+    }
+
+    // ----------------------------------------------------
+    // Test Case R28: conversation-title metric (#46) i18n, sanitization, truncation & CLI E2E
+    // ----------------------------------------------------
+    console.log("\n[Test R28] Verifying conversation-title rendering, hiding, sanitization, truncation, and CLI E2E...");
+    const expectedTextByLocale = {
+      'zh-tw': '對話標題: statusline-setup',
+      'zh-cn': '对话标题: statusline-setup',
+      'us': 'Session: statusline-setup',
+      'jp': '会話タイトル: statusline-setup'
+    };
+    for (const lang of ['zh-tw', 'zh-cn', 'us', 'jp']) {
+      const textDict = buildI18nDict(lang, mockMetricsR21, 'text');
+      const emojiDict = buildI18nDict(lang, mockMetricsR21, 'emoji');
+      assert.strictEqual(stripAnsi(textDict['conversation-title']), expectedTextByLocale[lang], `${lang} text label mismatch`);
+      assert.strictEqual(stripAnsi(emojiDict['conversation-title']), '📝 statusline-setup', `${lang} emoji label mismatch`);
+
+      const emptyMetrics = { ...mockMetricsR21, conversationTitle: '' };
+      assert.strictEqual(buildI18nDict(lang, emptyMetrics, 'text')['conversation-title'], '', `${lang} empty title must return empty string in text mode`);
+      assert.strictEqual(buildI18nDict(lang, emptyMetrics, 'emoji')['conversation-title'], '', `${lang} empty title must return empty string in emoji mode`);
+    }
+
+    const colonMetrics = { ...mockMetricsR21, conversationTitle: 'fix: auth bug' };
+    assert.strictEqual(
+      stripAnsi(buildI18nDict('us', colonMetrics, 'emoji')['conversation-title']),
+      '📝 fix: auth bug',
+      'Emoji conversation-title must remain intact when title contains a colon'
+    );
+
+    // Empty title omission without dangling separator
+    const dictWithEmptyTitle = buildI18nDict('us', { ...mockMetricsR21, conversationTitle: '' }, 'emoji');
+    const renderedOmitted = stripAnsi(renderStatusLine(['model-name', 'conversation-title', 'git-branch'], dictWithEmptyTitle));
+    assert.ok(renderedOmitted.includes('🤖'), 'Must still render model-name');
+    assert.ok(!renderedOmitted.includes('📝'), 'Must hide unset conversation-title');
+    assert.ok(!renderedOmitted.includes('│  │'), 'Must not leave empty separator when conversation-title is omitted');
+
+    // Middle row containing only unset conversation-title collapses cleanly without blank line
+    const collapsedLines = renderStatusLine(['model-name', 'n', 'conversation-title', 'n', 'git-branch'], dictWithEmptyTitle);
+    assert.strictEqual(collapsedLines.length, 2, 'Empty middle row containing only unset conversation-title must collapse cleanly');
+    assert.ok(stripAnsi(collapsedLines[0]).includes('🤖'));
+    assert.ok(stripAnsi(collapsedLines[1]).includes('🔀'));
+
+    // Explicit double-newline (n, n) preserves an intentional blank separator line
+    const explicitBlankLines = renderStatusLine(['model-name', 'n', 'n', 'git-branch'], dictWithEmptyTitle);
+    assert.strictEqual(explicitBlankLines.length, 3, 'Explicit n,n must preserve blank separator line');
+    assert.strictEqual(stripAnsi(explicitBlankLines[1]).trim(), '');
+
+    // Sanitization & width truncation
+    assert.strictEqual(
+      sanitizeConversationTitle('\x1b[31m\n  \r\nFirst\x07\tTitle  \nSecond Line'),
+      'First Title',
+      'sanitizeConversationTitle must strip ANSI, pick first non-empty line, and replace control chars'
+    );
+    assert.strictEqual(
+      sanitizeConversationTitle('   \n\t  '),
+      '',
+      'sanitizeConversationTitle must return empty string for whitespace-only input'
+    );
+    assert.strictEqual(
+      truncateToDisplayWidth('abcdef', 6),
+      'abcdef',
+      'truncateToDisplayWidth must keep strings fitting within maxWidth'
+    );
+    assert.strictEqual(
+      truncateToDisplayWidth('abcdefgh', 6),
+      'abcd…',
+      'truncateToDisplayWidth must truncate ASCII cleanly respecting display width of ellipsis'
+    );
+    assert.ok(getDisplayWidth(truncateToDisplayWidth('abcdefgh', 6)) <= 6);
+    const cjkTruncated = truncateToDisplayWidth('繁體中文標題測試', 7);
+    assert.strictEqual(cjkTruncated, '繁體…', 'truncateToDisplayWidth must respect CJK double-width chars');
+    assert.ok(getDisplayWidth(cjkTruncated) <= 7);
+    const emojiTruncated = truncateToDisplayWidth('🚀🔥開發紀錄', 7);
+    assert.ok(getDisplayWidth(emojiTruncated) <= 7, 'truncateToDisplayWidth must not exceed maxWidth with emoji clusters');
+    assert.ok(emojiTruncated.endsWith('…'));
+    assert.ok(!/[\uD800-\uDBFF]$/.test(emojiTruncated.slice(0, -1)), 'Must not split surrogate pairs');
+
+    // CLI E2E with meta.conversation_title present and absent
+    const settingsR28 = {
+      ui: {
+        language: 'us',
+        footer: {
+          labelStyle: 'text',
+          itemStyles: { 'conversation-title': 'emoji' },
+          items: ['model-name', 'conversation-title', 'git-branch']
+        }
+      }
+    };
+    const homeR28 = makeTempHome(cacheR27, settingsR28);
+    try {
+      const resWithTitle = await runStatusline({
+        model: { display_name: 'Gemini 3.1 Pro' },
+        vcs: { type: 'git', branch: 'main', dirty: false },
+        conversation_title: 'fix: statusline title 🚀',
+        terminal_width: 140
+      }, homeR28);
+      const plainWithTitle = stripAnsi(resWithTitle.stdout).trim();
+      assert.strictEqual(resWithTitle.code, 0);
+      assert.ok(plainWithTitle.includes('📝 fix: statusline title 🚀'), `Expected conversation-title in CLI output, got: ${plainWithTitle}`);
+
+      const resWithoutTitle = await runStatusline({
+        model: { display_name: 'Gemini 3.1 Pro' },
+        vcs: { type: 'git', branch: 'main', dirty: false },
+        terminal_width: 140
+      }, homeR28);
+      const plainWithoutTitle = stripAnsi(resWithoutTitle.stdout).trim();
+      assert.strictEqual(resWithoutTitle.code, 0);
+      assert.ok(!plainWithoutTitle.includes('📝') && !plainWithoutTitle.includes('Session:'), 'Unset conversation_title must be cleanly hidden in CLI E2E');
+      console.log("✅ R28 conversation-title tests passed!");
+    } finally {
+      try { rmSync(homeR28, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); } catch(e) {}
     }
   } catch (err) {
     console.error("Test execution failed:", err);

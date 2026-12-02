@@ -183,3 +183,47 @@ test('record-session.mjs preserves lastPlannerModel across worker turns and auto
     fs.rmSync(tmpHome, { recursive: true, force: true });
   }
 });
+
+test('record-session.mjs sanitizes incoming conversationTitle / conversation_title and preserves it across subsequent hooks', () => {
+  const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-hook-title-test-'));
+  const pluginData = path.join(tmpHome, 'plugin_data');
+  try {
+    const r1 = runHook('SessionStart', {
+      conversationId: 'conv-title-hook-1',
+      conversationTitle: '\x1b[33m  Sanitized\tHook Title  \nIgnored Second Line'
+    }, {
+      HOME: tmpHome,
+      USERPROFILE: tmpHome,
+      PLUGIN_DATA: pluginData
+    });
+    assert.equal(r1.status, 0);
+
+    // Subsequent hook event without conversationTitle must preserve existing sanitized title
+    const r2 = runHook('Stop', {
+      conversationId: 'conv-title-hook-1',
+      fullyIdle: true
+    }, {
+      HOME: tmpHome,
+      USERPROFILE: tmpHome,
+      PLUGIN_DATA: pluginData
+    });
+    assert.equal(r2.status, 0);
+
+    // Snake_case conversation_title overrides cleanly when provided
+    const r3 = runHook('SessionStart', {
+      conversationId: 'conv-title-hook-2',
+      conversation_title: '\x1b[32mSnake Case Title\r\nExtra Line'
+    }, {
+      HOME: tmpHome,
+      USERPROFILE: tmpHome,
+      PLUGIN_DATA: pluginData
+    });
+    assert.equal(r3.status, 0);
+
+    const sessionsDoc = JSON.parse(fs.readFileSync(path.join(pluginData, 'sessions.json'), 'utf8'));
+    assert.equal(sessionsDoc.sessions['conv-title-hook-1'].conversationTitle, 'Sanitized Hook Title');
+    assert.equal(sessionsDoc.sessions['conv-title-hook-2'].conversationTitle, 'Snake Case Title');
+  } finally {
+    fs.rmSync(tmpHome, { recursive: true, force: true });
+  }
+});

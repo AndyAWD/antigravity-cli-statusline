@@ -5,6 +5,7 @@ import { spawn, execFileSync } from 'child_process';
 import assert from 'assert';
 import {
   stripAnsi,
+  getDisplayWidth,
   extractMetricsAsync
 } from '../statusline-quota.mjs';
 import {
@@ -268,6 +269,41 @@ async function main() {
       assert.strictEqual(prestartExecCount, 2, 'startIndependentProbes must invoke git branch & status once');
       assert.strictEqual(prestartResolved.gitBranch, 'pre-branch');
       assert.strictEqual(prestartResolved.vcsDirtyFlag, true);
+
+      // Verify conversation-title extraction & truncation without spawning subprocesses
+      const longTitle = 'refactor: implement cross-platform conversation-title metric cleanly';
+      const titleMeta = {
+        ...metaR34,
+        conversation_title: `\x1b[36m${longTitle}\nignored-second-line`
+      };
+      const clampedCliTitle = await extractMetricsAsync(
+        titleMeta, 'us', 'Gemini 3.5 Flash', null, {}, quotaInfoR34, ctxInfoR34, quotaInfoR34,
+        {
+          footerItems: ['conversation-title'],
+          termWidth: 40, // 40 - 16 = 24
+          execFn: async () => {
+            throw new Error('execFn must not be called for conversation-title');
+          }
+        }
+      );
+      assert.strictEqual(getDisplayWidth(clampedCliTitle.conversationTitle), 24);
+      assert.strictEqual(clampedCliTitle.conversationTitle.length, 23);
+      assert.ok(clampedCliTitle.conversationTitle.endsWith('…'));
+
+      const minClampedTitle = await extractMetricsAsync(
+        titleMeta, 'us', 'Gemini 3.5 Flash', null, {}, quotaInfoR34, ctxInfoR34, quotaInfoR34,
+        { footerItems: ['conversation-title'], termWidth: 20 } // max(12, 20-16) = 12
+      );
+      assert.strictEqual(minClampedTitle.conversationTitle, 'refactor:…');
+      assert.ok(getDisplayWidth(minClampedTitle.conversationTitle) <= 12);
+
+      const appTitle = await extractMetricsAsync(
+        titleMeta, 'us', 'Gemini 3.5 Flash', null, {}, quotaInfoR34, ctxInfoR34, quotaInfoR34,
+        { footerItems: ['conversation-title'], maxTitleWidth: 60 }
+      );
+      assert.strictEqual(getDisplayWidth(appTitle.conversationTitle), 60);
+      assert.strictEqual(appTitle.conversationTitle.length, 59);
+      assert.ok(appTitle.conversationTitle.endsWith('…'));
 
       console.log("✅ Test R34 passed! (Subprocess and filesystem probes are gated on configured footer items)");
     } finally {

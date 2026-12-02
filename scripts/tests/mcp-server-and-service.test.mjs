@@ -1,13 +1,15 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { hasBOM } from '../../skills/agy-cli-statusline/scripts/lib/core/fs-utils.mjs';
+import { extractConversationTitle } from '../../skills/agy-cli-statusline/scripts/lib/collectors/ls-rpc.mjs';
 import { parseMetricRenderPayload } from '../mcp/ansi-segments.mjs';
-import { collectLsTelemetryAsync, resetLsTelemetryMemoryCache } from '../mcp/ls-telemetry.mjs';
+import { collectLsTelemetryAsync, requestConversation, resetLsTelemetryMemoryCache } from '../mcp/ls-telemetry.mjs';
 import { StatuslineMcpHandler } from '../mcp/server.mjs';
 import { isOutdatedCliHookSync, StatuslineService } from '../mcp/statusline-service.mjs';
 
@@ -1320,6 +1322,401 @@ test('StatuslineService resolves 2.0 orchestrator_model (Carbon/Argon) from anti
     }), 'utf8');
     const resAppConfigJson = await svc.getDashboardSnapshot({ conversationId: appConvId, hostLocale: 'zh-tw', forceRefresh: true });
     assert.equal(resAppConfigJson.snapshot.renderedItems.text['model-name'].plainText, '模型: Orchestrator (Carbon)');
+  } finally {
+    fs.rmSync(tmpHome, { recursive: true, force: true });
+  }
+});
+
+test('extractConversationTitle prefers annotations.title and falls back to sanitized state.summary', () => {
+  assert.equal(
+    extractConversationTitle({
+      annotations: { title: '  Explicit Title  ' },
+      state: { summary: 'Fallback Summary' }
+    }),
+    'Explicit Title'
+  );
+  assert.equal(
+    extractConversationTitle({
+      annotations: { title: '   \n  ' },
+      state: { summary: '\x1b[32mFallback\nSummary\tLine' }
+    }),
+    'Fallback'
+  );
+  assert.equal(extractConversationTitle({}), '');
+  assert.equal(extractConversationTitle(null), '');
+});
+
+test('collectLsTelemetryAsync fetches conversationTitle when enabled, caches in pluginDataDir only, and gates correctly', async () => {
+  const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-ls-title-test-'));
+  const pluginData = path.join(tmpHome, 'plugin_data');
+  resetLsTelemetryMemoryCache();
+  try {
+    const convId = 'conv-title-ls-001';
+    fs.mkdirSync(pluginData, { recursive: true });
+    fs.writeFileSync(path.join(pluginData, 'ls_env.json'), JSON.stringify({
+      ls_address: '127.0.0.1:44444',
+      csrf_token: 'csrf-title-token'
+    }), 'utf8');
+
+    let getConvCalls = 0;
+
+    // 1. Disabled -> must not call requestConversationFn
+    const resDisabled = await collectLsTelemetryAsync({
+      homeDir: tmpHome,
+      pluginDataDir: pluginData,
+      conversationId: convId,
+      env: {},
+      includeConversationTitle: false,
+      requestTrajectoryGeneratorMetadataFn: async () => ({ generatorMetadata: [] }),
+      requestConversationFn: async () => {
+        getConvCalls += 1;
+        return { annotations: { title: 'Should Not Fetch' } };
+      }
+    });
+    assert.equal(getConvCalls, 0);
+    assert.equal(resDisabled.conversationTitle, '');
+
+    // 2. Enabled -> calls GetConversation, picks state.summary fallback, writes context_cache.json in pluginDataDir only
+    const resTitle = await collectLsTelemetryAsync({
+      homeDir: tmpHome,
+      pluginDataDir: pluginData,
+      conversationId: convId,
+      env: {},
+      includeConversationTitle: true,
+      sessionProduct: 'antigravity',
+      requestTrajectoryGeneratorMetadataFn: async () => ({ generatorMetadata: [] }),
+      requestConversationFn: async (_port, csrf, id) => {
+        getConvCalls += 1;
+        assert.equal(csrf, 'csrf-title-token');
+        assert.equal(id, convId);
+        return {
+          annotations: { title: '' },
+          state: { summary: 'Fallback Summary Title' }
+        };
+      }
+    });
+    assert.equal(getConvCalls, 1);
+    assert.equal(resTitle.conversationTitle, 'Fallback Summary Title');
+    assert.equal(fs.existsSync(path.join(tmpHome, '.gemini', 'tmp')), false, 'Must never create ~/.gemini/tmp');
+    const cachedRaw = JSON.parse(fs.readFileSync(path.join(pluginData, 'context_cache.json'), 'utf8'));
+    assert.equal(cachedRaw.contexts[convId].conversationTitle, 'Fallback Summary Title');
+
+    // 3. GetConversation 404 preserves cached title and must NOT flip conversationNotFound
+    const res404 = await collectLsTelemetryAsync({
+      homeDir: tmpHome,
+      pluginDataDir: pluginData,
+      conversationId: convId,
+      env: {},
+      includeConversationTitle: true,
+      sessionProduct: 'antigravity',
+      requestTrajectoryGeneratorMetadataFn: async () => ({ generatorMetadata: [] }),
+      requestConversationFn: async () => { throw new Error('HTTP 404'); }
+    });
+    assert.equal(res404.conversationNotFound, false);
+    assert.equal(res404.conversationTitle, 'Fallback Summary Title');
+
+    // 3b. GetConversation HTTP 200 with empty title/summary clears stale cached title
+    const resCleared = await collectLsTelemetryAsync({
+      homeDir: tmpHome,
+      pluginDataDir: pluginData,
+      conversationId: convId,
+      env: {},
+      includeConversationTitle: true,
+      sessionProduct: 'antigravity',
+      requestTrajectoryGeneratorMetadataFn: async () => ({ generatorMetadata: [] }),
+      requestConversationFn: async () => ({ annotations: { title: '' }, state: { summary: '' } })
+    });
+    assert.equal(resCleared.conversationTitle, '');
+    const cacheAfterClear = JSON.parse(fs.readFileSync(path.join(pluginData, 'context_cache.json'), 'utf8'));
+    assert.equal(cacheAfterClear.contexts?.[convId]?.conversationTitle || '', '');
+
+    // 3c. titleOnly: true only calls requestConversationFn, skips trajectory/quota RPC, and never writes quota_cache.json
+    let titleOnlyCalls = 0;
+    const resTitleOnly = await collectLsTelemetryAsync({
+      homeDir: tmpHome,
+      pluginDataDir: pluginData,
+      conversationId: convId,
+      env: {},
+      includeConversationTitle: true,
+      titleOnly: true,
+      sessionProduct: 'antigravity',
+      requestTrajectoryGeneratorMetadataFn: async () => {
+        throw new Error('requestTrajectoryGeneratorMetadataFn must not run in titleOnly mode');
+      },
+      requestConversationFn: async () => {
+        titleOnlyCalls += 1;
+        return { annotations: { title: 'Title Only Fast Path' } };
+      }
+    });
+    assert.equal(titleOnlyCalls, 1);
+    assert.equal(resTitleOnly.conversationTitle, 'Title Only Fast Path');
+    assert.equal(fs.existsSync(path.join(pluginData, 'quota_cache.json')), false, 'titleOnly mode must not touch quota_cache.json');
+
+    // 4. sessionProduct === 'antigravity' gates out cli_ls_env for GetConversation
+    fs.rmSync(path.join(pluginData, 'ls_env.json'), { force: true });
+    fs.mkdirSync(path.join(tmpHome, '.gemini', 'tmp'), { recursive: true });
+    fs.writeFileSync(path.join(tmpHome, '.gemini', 'tmp', 'antigravity_ls_env.json'), JSON.stringify({
+      ls_address: '127.0.0.1:44445',
+      csrf_token: 'cli-csrf-token'
+    }), 'utf8');
+    let cliCandConvCalls = 0;
+    await collectLsTelemetryAsync({
+      homeDir: tmpHome,
+      pluginDataDir: pluginData,
+      conversationId: convId,
+      env: {},
+      includeConversationTitle: true,
+      sessionProduct: 'antigravity',
+      requestTrajectoryGeneratorMetadataFn: async () => ({ generatorMetadata: [] }),
+      requestConversationFn: async () => {
+        cliCandConvCalls += 1;
+        return { annotations: { title: 'Should Not Call CLI LS' } };
+      }
+    });
+    assert.equal(cliCandConvCalls, 0);
+
+    // 5. Title-only context_cache entry must NOT block readCliCtxTelemetryFallbackAsync
+    fs.writeFileSync(path.join(tmpHome, '.gemini', 'tmp', `ctx_${convId}.json`), JSON.stringify({
+      total_input_tokens: 12345,
+      runtime_max_context_tokens: 256000,
+      runtime_model_display_name: 'Gemini 4 Flash'
+    }), 'utf8');
+    const resCliFallback = await collectLsTelemetryAsync({
+      homeDir: tmpHome,
+      pluginDataDir: pluginData,
+      conversationId: convId,
+      env: {},
+      includeConversationTitle: true,
+      sessionProduct: 'cli',
+      requestTrajectoryGeneratorMetadataFn: async () => ({ generatorMetadata: [] }),
+      requestConversationFn: async () => { throw new Error('HTTP 404'); }
+    });
+    assert.equal(resCliFallback.conversationTitle, 'Title Only Fast Path');
+    assert.equal(resCliFallback.runtimeTelemetry?.estimatedTokensUsed, 12345);
+    assert.equal(resCliFallback.runtimeTelemetry?.maxContextTokens, 256000);
+  } finally {
+    resetLsTelemetryMemoryCache();
+    fs.rmSync(tmpHome, { recursive: true, force: true });
+  }
+});
+
+test('requestConversation sends x-antigravity-csrf-token header and POSTs GetConversation', async () => {
+  let receivedMethod = null;
+  let receivedUrl = null;
+  let receivedHeaders = null;
+  let receivedBody = '';
+
+  const server = http.createServer((req, res) => {
+    receivedMethod = req.method;
+    receivedUrl = req.url;
+    receivedHeaders = req.headers;
+    req.on('data', (chunk) => { receivedBody += chunk.toString('utf8'); });
+    req.on('end', () => {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ annotations: { title: 'Loopback Title' } }));
+    });
+  });
+
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  try {
+    const addr = server.address();
+    const res = await requestConversation(addr.port, 'csrf-abc-123', 'conv-loop-1', '127.0.0.1', false);
+    assert.equal(receivedMethod, 'POST');
+    assert.equal(receivedUrl, '/product.v1.ConversationService/GetConversation');
+    assert.equal(receivedHeaders['x-antigravity-csrf-token'], 'csrf-abc-123');
+    assert.equal(receivedHeaders['x-codeium-csrf-token'], 'csrf-abc-123');
+    assert.deepEqual(JSON.parse(receivedBody), { conversationId: 'conv-loop-1' });
+    assert.equal(res.annotations.title, 'Loopback Title');
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+  }
+});
+
+test('StatuslineService gates conversation-title, renders Session/📝 cleanly, and StatuslineMcpHandler reads root_conversation_id', async () => {
+  const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-svc-title-test-'));
+  const pluginData = path.join(tmpHome, 'plugin_data');
+  try {
+    const cliSettingsPath = path.join(tmpHome, '.gemini', 'antigravity-cli', 'settings.json');
+    fs.mkdirSync(path.dirname(cliSettingsPath), { recursive: true });
+    fs.writeFileSync(cliSettingsPath, JSON.stringify({
+      ui: {
+        language: 'us',
+        footer: {
+          labelStyle: 'text',
+          items: ['model-name', 'conversation-title'],
+          itemStyles: {}
+        }
+      }
+    }), 'utf8');
+
+    const observedFlags = [];
+    const svc = new StatuslineService({
+      homeDir: tmpHome,
+      pluginRootDir: ROOT,
+      pluginDataDir: pluginData,
+      fetchReleaseFn: async () => ({ ok: true, latestVersion: '2.1.4', latestTag: 'v2.1.4' }),
+      collectLsTelemetryFn: async (opts) => {
+        observedFlags.push(Boolean(opts.includeConversationTitle));
+        return {
+          cache: {
+            shortTerm: { gemini: { remaining_percentage: 85, reset_time: '2026-12-01T00:00:00Z' } },
+            weekly: { gemini: { remaining_percentage: 90, reset_time: '2026-12-07T00:00:00Z' } },
+            email: 'dev@example.com',
+            planTier: 'Pro'
+          },
+          runtimeTelemetry: { modelDisplayName: 'Gemini 4 Carbon' },
+          conversationTitle: 'fix: auth bug',
+          lsReachable: true,
+          conversationNotFound: false,
+          telemetryStatus: { lsConnected: true, lsEnvSource: 'plugin_data', source: 'live', warning: '' }
+        };
+      }
+    });
+
+    const snap = await svc.getDashboardSnapshot({ conversationId: 'conv-svc-1', hostLocale: 'en', forceRefresh: true });
+    assert.equal(observedFlags[0], true);
+    assert.equal(snap.snapshot.session.conversationTitle, 'fix: auth bug');
+    assert.equal(snap.snapshot.renderedItems.text['conversation-title'].plainText, 'Session: fix: auth bug');
+    assert.equal(snap.snapshot.renderedItems.text['conversation-title'].label, 'Session');
+    assert.equal(snap.snapshot.renderedItems.emoji['conversation-title'].plainText, '📝 fix: auth bug');
+
+    // Empty title hides cleanly
+    const svcEmpty = new StatuslineService({
+      homeDir: tmpHome,
+      pluginRootDir: ROOT,
+      pluginDataDir: pluginData,
+      fetchReleaseFn: async () => ({ ok: true, latestVersion: '2.1.4', latestTag: 'v2.1.4' }),
+      collectLsTelemetryFn: async () => ({
+        cache: { shortTerm: {}, weekly: {}, email: 'dev@example.com', planTier: 'Pro' },
+        runtimeTelemetry: { modelDisplayName: 'Gemini 4 Carbon' },
+        conversationTitle: '',
+        lsReachable: true,
+        conversationNotFound: false,
+        telemetryStatus: { lsConnected: true, lsEnvSource: 'plugin_data', source: 'live', warning: '' }
+      })
+    });
+    const snapEmpty = await svcEmpty.getDashboardSnapshot({ conversationId: 'conv-svc-empty', hostLocale: 'en', forceRefresh: true });
+    assert.equal(snapEmpty.snapshot.renderedItems.text['conversation-title'].plainText, '');
+    assert.deepEqual(snapEmpty.snapshot.renderedItems.text['conversation-title'].segments, []);
+
+    // Disabled metric in footer -> includeConversationTitle: false
+    fs.writeFileSync(cliSettingsPath, JSON.stringify({
+      ui: { language: 'us', footer: { labelStyle: 'text', items: ['model-name'] } }
+    }), 'utf8');
+    const gatedFlags = [];
+    const svcGated = new StatuslineService({
+      homeDir: tmpHome,
+      pluginRootDir: ROOT,
+      pluginDataDir: pluginData,
+      fetchReleaseFn: async () => ({ ok: true, latestVersion: '2.1.4', latestTag: 'v2.1.4' }),
+      collectLsTelemetryFn: async (opts) => {
+        gatedFlags.push(Boolean(opts.includeConversationTitle));
+        return {
+          cache: { shortTerm: {}, weekly: {} },
+          runtimeTelemetry: {},
+          conversationTitle: '',
+          lsReachable: true,
+          telemetryStatus: { lsConnected: true, lsEnvSource: 'plugin_data', source: 'live', warning: '' }
+        };
+      }
+    });
+    await svcGated.getDashboardSnapshot({ conversationId: 'conv-svc-gated', hostLocale: 'en', forceRefresh: true });
+    assert.equal(gatedFlags[0], false);
+
+    // Workspace-level settings enabling conversation-title triggers lightweight titleOnly follow-up probe,
+    // and hook conversationTitle fallback is sanitized in snapshot.session.conversationTitle
+    const wsDir = path.join(tmpHome, 'workspace-proj');
+    fs.mkdirSync(path.join(wsDir, '.gemini'), { recursive: true });
+    fs.writeFileSync(path.join(wsDir, '.gemini', 'settings.json'), JSON.stringify({
+      ui: { language: 'us', footer: { labelStyle: 'text', items: ['model-name', 'conversation-title'] } }
+    }), 'utf8');
+    fs.writeFileSync(path.join(pluginData, 'sessions.json'), JSON.stringify({
+      version: 1,
+      sessions: {
+        'conv-ws-title': {
+          conversationId: 'conv-ws-title',
+          product: 'antigravity',
+          workspacePaths: [wsDir],
+          conversationTitle: '\x1b[31mHook\tRaw\nSecondLine',
+          agentState: 'idle',
+          updatedAt: Date.now()
+        }
+      }
+    }), 'utf8');
+
+    const wsCalls = [];
+    const svcWs = new StatuslineService({
+      homeDir: tmpHome,
+      pluginRootDir: ROOT,
+      pluginDataDir: pluginData,
+      fetchReleaseFn: async () => ({ ok: true, latestVersion: '2.1.4', latestTag: 'v2.1.4' }),
+      collectLsTelemetryFn: async (opts) => {
+        wsCalls.push({ includeConversationTitle: Boolean(opts.includeConversationTitle), titleOnly: Boolean(opts.titleOnly) });
+        if (opts.titleOnly) {
+          return { conversationTitle: 'Workspace Fallback Title' };
+        }
+        return {
+          cache: { shortTerm: {}, weekly: {} },
+          runtimeTelemetry: {},
+          conversationTitle: '',
+          lsReachable: true,
+          telemetryStatus: { lsConnected: true, lsEnvSource: 'plugin_data', source: 'live', warning: '' }
+        };
+      }
+    });
+    const snapWs = await svcWs.getDashboardSnapshot({ conversationId: 'conv-ws-title', hostLocale: 'en', forceRefresh: true });
+    assert.deepEqual(wsCalls, [
+      { includeConversationTitle: false, titleOnly: false },
+      { includeConversationTitle: true, titleOnly: true }
+    ]);
+    assert.equal(snapWs.snapshot.session.conversationTitle, 'Workspace Fallback Title');
+    assert.equal(snapWs.snapshot.renderedItems.text['conversation-title'].plainText, 'Session: Workspace Fallback Title');
+
+    const svcHookFallback = new StatuslineService({
+      homeDir: tmpHome,
+      pluginRootDir: ROOT,
+      pluginDataDir: pluginData,
+      fetchReleaseFn: async () => ({ ok: true, latestVersion: '2.1.4', latestTag: 'v2.1.4' }),
+      collectLsTelemetryFn: async () => ({
+        cache: { shortTerm: {}, weekly: {} },
+        runtimeTelemetry: {},
+        conversationTitle: '',
+        lsReachable: true,
+        telemetryStatus: { lsConnected: true, lsEnvSource: 'plugin_data', source: 'live', warning: '' }
+      })
+    });
+    const snapHook = await svcHookFallback.getDashboardSnapshot({ conversationId: 'conv-ws-title', hostLocale: 'en', forceRefresh: true });
+    assert.equal(snapHook.snapshot.session.conversationTitle, 'Hook Raw');
+
+    // MCP _meta['antigravity.google/root_conversation_id'] fallback
+    let seenMetaConvId = null;
+    const handler = new StatuslineMcpHandler({
+      service: {
+        getDashboardSnapshot: async (opts) => {
+          seenMetaConvId = opts.metaConversationId;
+          return { snapshot: { activeWorkspace: null, config: { language: 'us' }, session: {} }, uiSessionToken: 'tok' };
+        },
+        getCachedSnapshot: async () => null
+      },
+      uiHtml: '<html></html>'
+    });
+    await handler.handleMessage({
+      jsonrpc: '2.0',
+      id: 99,
+      method: 'tools/call',
+      params: {
+        name: 'statusline_dashboard',
+        arguments: {},
+        _meta: { 'antigravity.google/root_conversation_id': 'root-conv-xyz' }
+      }
+    });
+    assert.equal(seenMetaConvId, 'root-conv-xyz');
+
+    // Verify parseMetricRenderPayload + src/app/main.js empty rowGrid guard
+    const parsedEmojiColon = parseMetricRenderPayload('\x1b[37m📝 \x1b[1mfix: auth bug\x1b[0m');
+    assert.equal(parsedEmojiColon.plainText, '📝 fix: auth bug');
+    const mainJsSrc = fs.readFileSync(path.join(ROOT, 'src', 'app', 'main.js'), 'utf8');
+    assert.match(mainJsSrc, /if\s*\(\s*rowGrid\.childNodes\.length\s*>\s*0\s*\)\s*\{\s*container\.appendChild\(rowGrid\);\s*\}/);
   } finally {
     fs.rmSync(tmpHome, { recursive: true, force: true });
   }
