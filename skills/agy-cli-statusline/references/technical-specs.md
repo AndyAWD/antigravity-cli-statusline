@@ -42,7 +42,7 @@
 | `quota-weekly` | `quota-weekly-bar` | `quota-weekly+bar` |
 | `context-used` | `context-used-bar` | `context-used+bar` |
 | `token-count` | `token-count-bar` | `token-count+bar` |
-| `cache-hit-rate` | `cache-hit-rate-bar` | `cache-hit-rate+bar` |
+| `cache-hit` | `cache-hit-bar` | `cache-hit+bar` |
 
 - **合併規則**：當數值與對應長條圖**相鄰排列**（順序不拘）且**標籤樣式一致**時，自動合併為單一標籤（文字模式如 `五小時可用: 88% [████████░░]`，Emoji 模式如 `🔋 88% [████████░░]`）。
 - **樣式衝突拆分**：若一為 `text`、一為 `emoji`，或兩者之間隔有其他指標或換行 `n`，則不合併，拆開為兩個獨立區塊顯示。

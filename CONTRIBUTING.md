@@ -29,7 +29,7 @@ This project uses a 4-layer modular architecture (`core/`, `collectors/`, `metri
 - **Find `normalizeLanguage(lang)`**: Add matching rules to normalize `[LANG_CODE]` and related locale aliases to `'[LANG_CODE]'` (shared by both `statusline-quota.mjs` and `configure-statusline.mjs`).
 
 ### 3. Modify `skills/agy-cli-statusline/scripts/lib/metrics/i18n.mjs`
-- **Find `buildI18nDict(lang, m, labelStyle = 'text')`**: Add a new `[LANG_CODE]` object translating all **44 keys** (**39 status indicators** + **5 merged bar graph keys**: `quota+bar`, `context-used+bar`, `quota-weekly+bar`, `token-count+bar`, `cache-hit-rate+bar`) into [Target Language], preserving all ANSI color variables (`${BOLD}`, `${WHITE}`, `${RESET}`, etc.) and `${m.*}` template expressions.
+- **Find `buildI18nDict(lang, m, labelStyle = 'text')`**: Add a new `[LANG_CODE]` object translating all **44 keys** (**39 status indicators** + **5 merged bar graph keys**: `quota+bar`, `context-used+bar`, `quota-weekly+bar`, `token-count+bar`, `cache-hit+bar`) into [Target Language], preserving all ANSI color variables (`${BOLD}`, `${WHITE}`, `${RESET}`, etc.) and `${m.*}` template expressions.
 - Add `'[LANG_CODE]'` translations inside `formatAgentState(state, normLang)` (its internal `map` in `lib/metrics/i18n.mjs`) and `formatPluginUpdateNoticeLines()`.
 
 ### 4. Modify `skills/agy-cli-statusline/scripts/lib/collectors/probes.mjs` (and metric collectors)
@@ -111,7 +111,7 @@ We welcome contributions! If you have ideas for new features, bug fixes, or impr
 - **尋找 `normalizeLanguage(lang)` 函式**：新增判斷規則，將 `[LANG_CODE]` 及相關語系別名標準化為 `'[LANG_CODE]'`（`statusline-quota.mjs` 與 `configure-statusline.mjs` 共用此模組）。
 
 ### 3. 修改 `skills/agy-cli-statusline/scripts/lib/metrics/i18n.mjs`
-- **尋找 `buildI18nDict(lang, m, labelStyle = 'text')` 函式**：新增 `'[LANG_CODE]'` 字典，將全部 **44 個鍵值**（**39 個狀態列指標** ＋ **5 個長條圖合併鍵值**：`quota+bar`、`context-used+bar`、`quota-weekly+bar`、`token-count+bar`、`cache-hit-rate+bar`）翻譯為【目標語言】，保留原有的美國國家標準協會（American National Standards Institute）色彩變數（如 `${BOLD}`、`${WHITE}`、`${RESET}`）與 `${m.*}` 變數插值。
+- **尋找 `buildI18nDict(lang, m, labelStyle = 'text')` 函式**：新增 `'[LANG_CODE]'` 字典，將全部 **44 個鍵值**（**39 個狀態列指標** ＋ **5 個長條圖合併鍵值**：`quota+bar`、`context-used+bar`、`quota-weekly+bar`、`token-count+bar`、`cache-hit+bar`）翻譯為【目標語言】，保留原有的美國國家標準協會（American National Standards Institute）色彩變數（如 `${BOLD}`、`${WHITE}`、`${RESET}`）與 `${m.*}` 變數插值。
 - 同步於 `formatAgentState(state, normLang)` 內部 `map`（位於 `lib/metrics/i18n.mjs`）與 `formatPluginUpdateNoticeLines()` 補上 `'[LANG_CODE]'` 翻譯。
 
 ### 4. 修改 `skills/agy-cli-statusline/scripts/lib/collectors/probes.mjs`（及資料採集模組）
@@ -193,7 +193,7 @@ node skills/agy-cli-statusline/scripts/diagnose-statusline.mjs
 - **寻找 `normalizeLanguage(lang)` 函数**：新增判断规则，将 `[LANG_CODE]` 及相关语系别名标准化为 `'[LANG_CODE]'`（`statusline-quota.mjs` 与 `configure-statusline.mjs` 共用此模块）。
 
 ### 3. 修改 `skills/agy-cli-statusline/scripts/lib/metrics/i18n.mjs`
-- **寻找 `buildI18nDict(lang, m, labelStyle = 'text')` 函数**：新增 `'[LANG_CODE]'` 字典，将全部 **44 个键值**（**39 个状态栏指标** + **5 个长条图合并键值**：`quota+bar`、`context-used+bar`、`quota-weekly+bar`、`token-count+bar`、`cache-hit-rate+bar`）翻译成【目标语言】，保留原有的 ANSI 色彩变量（如 `${BOLD}`、`${WHITE}`、`${RESET}`）与 `${m.*}` 变量插值。
+- **寻找 `buildI18nDict(lang, m, labelStyle = 'text')` 函数**：新增 `'[LANG_CODE]'` 字典，将全部 **44 个键值**（**39 个状态栏指标** + **5 个长条图合并键值**：`quota+bar`、`context-used+bar`、`quota-weekly+bar`、`token-count+bar`、`cache-hit+bar`）翻译成【目标语言】，保留原有的 ANSI 色彩变量（如 `${BOLD}`、`${WHITE}`、`${RESET}`）与 `${m.*}` 变量插值。
 - 同步在 `formatAgentState(state, normLang)` 内部 `map`（位于 `lib/metrics/i18n.mjs`）与 `formatPluginUpdateNoticeLines()` 补上 `'[LANG_CODE]'` 翻译。
 
 ### 4. 修改 `skills/agy-cli-statusline/scripts/lib/collectors/probes.mjs`（及数据采集模块）

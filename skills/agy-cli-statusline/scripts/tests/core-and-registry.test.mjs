@@ -165,8 +165,8 @@ async function main() {
       ALL_STANDARD_METRIC_IDS,
       'METRICS IDs must match ALL_STANDARD_METRIC_IDS in exact order'
     );
-    assert.strictEqual(ALL_STANDARD_METRIC_IDS[19], 'cache-hit-rate', 'Index 19 (#20) must be cache-hit-rate');
-    assert.strictEqual(ALL_STANDARD_METRIC_IDS[20], 'cache-hit-rate-bar', 'Index 20 (#21) must be cache-hit-rate-bar');
+    assert.strictEqual(ALL_STANDARD_METRIC_IDS[19], 'cache-hit', 'Index 19 (#20) must be cache-hit');
+    assert.strictEqual(ALL_STANDARD_METRIC_IDS[20], 'cache-hit-bar', 'Index 20 (#21) must be cache-hit-bar');
     assert.strictEqual(ALL_STANDARD_METRIC_IDS[28], 'conversation-id', 'Index 28 (#29) must be conversation-id');
     assert.strictEqual(ALL_STANDARD_METRIC_IDS[29], 'conversation-title', 'Index 29 (#30) must be conversation-title');
     assert.strictEqual(METRIC_CATEGORIES.length, 5, 'METRIC_CATEGORIES must contain 5 categories');

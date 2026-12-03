@@ -257,8 +257,8 @@
   <text x="44" y="244" fill="#39c5cf">[✓] 🧠 脈絡用量長條圖（context-used-bar）</text>
   <text x="44" y="262" fill="#39c5cf">[✓] 💰 目前工作階段消耗的精確權杖數量（token-count）</text>
   <text x="44" y="280" fill="#39c5cf">[✓] 💰 權杖數長條圖（token-count-bar）</text>
-  <text x="44" y="298" fill="#39c5cf">[✓] 🎯 目前對話最近一輪的提示快取命中率（cache-hit-rate）</text>
-  <text x="44" y="316" fill="#39c5cf">[✓] 🎯 快取命中率長條圖（cache-hit-rate-bar）</text>
+  <text x="44" y="298" fill="#39c5cf">[✓] 🎯 目前對話最近一輪的提示快取命中率（cache-hit）</text>
+  <text x="44" y="316" fill="#39c5cf">[✓] 🎯 快取命中率長條圖（cache-hit-bar）</text>
   <text x="44" y="354" fill="#8b949e">⎿ 分頁進度：[ 第 3 / 5 頁 ] · 累計選取 21 項指標</text>
   <text x="24" y="376" fill="#6e7681">Space 勾選/取消 · Enter 進入下一分頁 (4/5 工作區) · 終端機分頁免滾動零截斷</text>
 

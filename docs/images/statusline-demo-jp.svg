@@ -257,8 +257,8 @@
   <text x="44" y="244" fill="#39c5cf">[✓] 🧠 コンテキスト使用バーグラフ（context-used-bar）</text>
   <text x="44" y="262" fill="#39c5cf">[✓] 💰 現在のセッションの正確なトークン数（token-count）</text>
   <text x="44" y="280" fill="#39c5cf">[✓] 💰 トークン数バーグラフ（token-count-bar）</text>
-  <text x="44" y="298" fill="#39c5cf">[✓] 🎯 直近ターンのプロンプトキャッシュ命中率（cache-hit-rate）</text>
-  <text x="44" y="316" fill="#39c5cf">[✓] 🎯 キャッシュ命中率バーグラフ（cache-hit-rate-bar）</text>
+  <text x="44" y="298" fill="#39c5cf">[✓] 🎯 直近ターンのプロンプトキャッシュ命中率（cache-hit）</text>
+  <text x="44" y="316" fill="#39c5cf">[✓] 🎯 キャッシュ命中率バーグラフ（cache-hit-bar）</text>
   <text x="44" y="354" fill="#8b949e">⎿ ページ進捗：[ 第 3 / 5 ページ ] · 累計 21 項目を選択中</text>
   <text x="24" y="376" fill="#6e7681">Space 選択/解除 · Enter 次のカテゴリ (4/5 ワークスペース) · スクロール不要</text>
 

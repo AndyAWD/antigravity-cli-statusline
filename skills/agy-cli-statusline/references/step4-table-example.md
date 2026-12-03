@@ -19,8 +19,8 @@
 | **4** | ⚙️ 運行模式 (`mode`) | **17** | 🧠 脈絡長條圖 (`context-used-bar`) | **30** | 📝 對話標題 (`conversation-title`) |
 | **5** | 🪄 協調器 (`active-model`) | **18** | 💰 權杖數量 (`token-count`) | **31** | 🛡️ 沙盒狀態 (`sandbox-status`) |
 | **6** | 🔋 五小時額度 (`quota`) | **19** | 💰 權杖長條圖 (`token-count-bar`) | **32** | 🔔 工具確認框 (`tool-confirmation`) |
-| **7** | 🔋 五小時長條圖 (`quota-bar`) | **20** | 🎯 快取命中率 (`cache-hit-rate`) | **33** | 📥 待處理輸入 (`pending-input`) |
-| **8** | ⏳ 五小時倒數 (`quota-reset-countdown`) | **21** | 🎯 快取命中圖 (`cache-hit-rate-bar`) | **34** | 🔄 背景任務數 (`background-tasks`) |
+| **7** | 🔋 五小時長條圖 (`quota-bar`) | **20** | 🎯 快取命中率 (`cache-hit`) | **33** | 📥 待處理輸入 (`pending-input`) |
+| **8** | ⏳ 五小時倒數 (`quota-reset-countdown`) | **21** | 🎯 快取命中長條圖 (`cache-hit-bar`) | **34** | 🔄 背景任務數 (`background-tasks`) |
 | **9** | 🕒 五小時時間 (`quota-reset-time`) | **22** | 📁 專案短路徑 (`project-path`) | **35** | 👥 活躍子代理 (`subagents`) |
 | **10** | 📅 每週額度 (`quota-weekly`) | **23** | 📍 專案完整路徑 (`project-full-path`) | **36** | 📄 產出檔案數 (`artifacts`) |
 | **11** | 📅 每週長條圖 (`quota-weekly-bar`) | **24** | 🔀 Git 分支 (`git-branch`) | **37** | 🧩 狀態列版本 (`plugin-version`) |

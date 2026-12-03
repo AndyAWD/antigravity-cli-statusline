@@ -270,7 +270,7 @@ export const METRICS = [
     }
   },
   {
-    id: 'cache-hit-rate',
+    id: 'cache-hit',
     category: 'context-and-tokens',
     emoji: '🎯',
     descriptions: {
@@ -281,7 +281,7 @@ export const METRICS = [
     }
   },
   {
-    id: 'cache-hit-rate-bar',
+    id: 'cache-hit-bar',
     category: 'context-and-tokens',
     emoji: '🎯',
     descriptions: {
@@ -502,7 +502,7 @@ export const ADJACENT_PAIRS = [
   { val: 'context-used', bar: 'context-used-bar', merged: 'context-used+bar' },
   { val: 'quota-weekly', bar: 'quota-weekly-bar', merged: 'quota-weekly+bar' },
   { val: 'token-count', bar: 'token-count-bar', merged: 'token-count+bar' },
-  { val: 'cache-hit-rate', bar: 'cache-hit-rate-bar', merged: 'cache-hit-rate+bar' }
+  { val: 'cache-hit', bar: 'cache-hit-bar', merged: 'cache-hit+bar' }
 ];
 
 export const EMOJI_MAP = (() => {

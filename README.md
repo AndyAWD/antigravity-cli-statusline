@@ -170,8 +170,8 @@ The numbers below correspond to the 1-based option indices across the 5 categori
 - `17.` 🧠 **Context used bar graph (`context-used-bar`)** — 10-block context consumed bar (`[█░░░░░░░░░]`)
 - `18.` 💰 **Exact token count (`token-count`)** — token usage in the current session
 - `19.` 💰 **Token count bar graph (`token-count-bar`)** — 10-block token consumed bar (`[█░░░░░░░░░]`)
-- `20.` 🎯 **Prompt cache hit rate (`cache-hit-rate`)** — latest-turn prompt cache hit rate percentage (`cacheRead / (input + cacheRead + cacheCreation)`), four-tier color-coded (`--` in gray when unavailable)
-- `21.` 🎯 **Prompt cache hit rate bar graph (`cache-hit-rate-bar`)** — 10-block prompt cache hit rate bar (`[█████████░]`)
+- `20.` 🎯 **Prompt cache hit rate (`cache-hit`)** — latest-turn prompt cache hit rate percentage (`cacheRead / (input + cacheRead + cacheCreation)`), four-tier color-coded (`--` in gray when unavailable)
+- `21.` 🎯 **Prompt cache hit rate bar graph (`cache-hit-bar`)** — 10-block prompt cache hit rate bar (`[█████████░]`)
 
 **4. Workspace & VCS (5 items)**
 - `22.` 📁 **Workspace short path (`project-path`)** — current workspace directory basename
@@ -204,7 +204,7 @@ In Step 4 of the CLI wizard (or via the order import/export box in Antigravity 2
   - **Emoji icon style (`emoji`)**: Use an `e` prefix (e.g., `e1`, `e:quota`, case-insensitive) to replace text labels with the indicator's Emoji icon and a single space (e.g., `🔋 88%`), while keeping status values localized.
   - **Mix & Match**: Items can be styled independently (e.g., `e1, 15, e14, 30`); unformatted items default to text style.
 - **Percentage Bar Graph Merging & Separation**:
-  - For the five indicator pairs (`quota` `6`+`7`, `quota-weekly` `10`+`11`, `context-used` `16`+`17`, `token-count` `18`+`19`, `cache-hit-rate` `20`+`21`), placing a numeric indicator **adjacent** to its corresponding bar graph (e.g., `6,7`) with matching styles automatically merges them under a single label and progress bar.
+  - For the five indicator pairs (`quota` `6`+`7`, `quota-weekly` `10`+`11`, `context-used` `16`+`17`, `token-count` `18`+`19`, `cache-hit` `20`+`21`), placing a numeric indicator **adjacent** to its corresponding bar graph (e.g., `6,7`) with matching styles automatically merges them under a single label and progress bar.
   - When **separated** (by other indicators or newlines) or when styles conflict (one `text`, one `emoji`), each renders individually with its own label.
   - Default bar length is 10 blocks (`[████████░░]`, configurable via `ui.footer.barLength`), and reset time format is configurable via `ui.footer.timeFormat`.
 - **Line Wrapping & Spacing**:
