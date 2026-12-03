@@ -4,6 +4,7 @@ import os from 'os';
 import { DEFAULT_COMPACTION_THRESHOLD, STEP_UP_INTERMEDIATE_THRESHOLD } from '../core/constants.mjs';
 import { readJsonSafeAsync, writeFileAndVerifyNoBOM } from '../core/fs-utils.mjs';
 import { normalizeModelName, sanitizeConversationId } from '../core/normalize.mjs';
+import { withTimeout } from '../core/process-utils.mjs';
 import { isSameUsageSnapshot, normalizeRawUsageFields } from './ls-rpc.mjs';
 import { readLatestTranscriptUsageAsync } from './runtime-model.mjs';
 
@@ -410,11 +411,15 @@ export async function calculateContextUsageAsync(meta, conversationId, settings 
     const hasExplicitTranscriptPath = typeof meta?.transcript_path === 'string' && meta.transcript_path.trim().length > 0;
     let transcriptUsage = null;
     if (options?.allowTranscriptFallback === true && (hasExplicitTranscriptPath || (safeConvId && safeConvId !== 'default'))) {
-      transcriptUsage = await readLatestTranscriptUsageAsync({
-        meta,
-        conversationId: safeConvId === 'default' ? '' : safeConvId,
-        homeDir
-      });
+      transcriptUsage = await withTimeout(
+        readLatestTranscriptUsageAsync({
+          meta,
+          conversationId: safeConvId === 'default' ? '' : safeConvId,
+          homeDir
+        }),
+        180,
+        null
+      );
     }
 
     const latestCacheTs = Math.max(cachedMetaTs, cachedRuntimeTs);

@@ -1,6 +1,6 @@
 import { promises as fs } from 'fs';
 import os from 'os';
-import { join } from 'path';
+import { dirname, join } from 'path';
 import { readJsonSafeAsync } from '../core/fs-utils.mjs';
 import { normalizeModelName, sanitizeConversationId } from '../core/normalize.mjs';
 import { hasPromptInputUsage, normalizeRawUsageFields } from './ls-rpc.mjs';
@@ -1038,10 +1038,18 @@ export async function readLatestTranscriptUsageAsync({
     conversationId: convId,
     homeDir
   });
+  const explicitTranscriptPath = typeof meta?.transcript_path === 'string' ? meta.transcript_path.trim() : '';
+  const skipFullDirs = new Set();
   for (const p of candidatePaths) {
+    if (/(?:^|[\\/])transcript_full\.jsonl$/i.test(p) && p !== explicitTranscriptPath && skipFullDirs.has(dirname(p))) {
+      continue;
+    }
     const tr = await readLatestTranscriptModelAsync(p, null, { requireUsage: true });
     if (tr.exists && tr.lastUsage) {
       return tr.lastUsage;
+    }
+    if (tr.exists && /(?:^|[\\/])transcript\.jsonl$/i.test(p)) {
+      skipFullDirs.add(dirname(p));
     }
   }
   return null;

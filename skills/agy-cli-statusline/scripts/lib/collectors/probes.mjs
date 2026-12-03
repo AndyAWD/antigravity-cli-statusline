@@ -54,6 +54,18 @@ export async function getGitBranch(lang, projectPath, execFn = runCmdDetailedAsy
   const normLang = normalizeLanguage(lang);
   const noVcStr = normLang === 'zh-tw' ? '無版本控制' : (normLang === 'zh-cn' ? '无版本控制' : (normLang === 'jp' ? 'バージョン管理なし' : 'No VC'));
   try {
+    if (execFn === runCmdDetailedAsync) {
+      const cwd = (typeof projectPath === 'string' && projectPath) ? projectPath : process.cwd();
+      try {
+        const headRaw = await fs.readFile(join(cwd, '.git', 'HEAD'), 'utf8');
+        const headLine = headRaw.split(/\r?\n/)[0].trim();
+        if (headLine.startsWith('ref: refs/heads/')) {
+          const fastBranch = headLine.slice('ref: refs/heads/'.length).trim();
+          if (fastBranch) return fastBranch;
+        }
+      } catch (_) {}
+    }
+
     const res = await runGitAsync(execFn, 'git', ['branch', '--show-current'], projectPath);
     if (res.ok) {
       if (res.stdout) return res.stdout;
@@ -526,7 +538,11 @@ export async function extractMetricsAsync(meta, lang, fallbackModel, cache, cach
     activeModelInfo
   ] = await Promise.all([
     independentProbesPromise,
-    withTimeout(activeModelPromise, 400, { isOrchestrator: false, modelName: '', rawModel: '', role: 'none', source: '' })
+    withTimeout(
+      activeModelPromise,
+      options?.activeModelTimeoutMs ?? 400,
+      { isOrchestrator: false, modelName: '', rawModel: '', role: 'none', source: '' }
+    )
   ]);
   const {
     gitBranch,

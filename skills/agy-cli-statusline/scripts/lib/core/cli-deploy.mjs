@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {
+  isDirectExecution,
   listMjsFilesRecursiveSync,
   readJsonSafeSync,
   readJsonWithBOMDefenseSync,
@@ -392,4 +393,20 @@ export function updateSingleSettingsAtomicSync(settingsPath, config, options = {
 
   writeFileAtomicRetrySync(settingsPath, JSON.stringify(settings, null, 2));
   return { path: settingsPath, updated: true };
+}
+
+if (
+  process.argv.includes('--auto-sync') &&
+  isDirectExecution(import.meta.url, { treatEmptyArgv1AsDirect: false })
+) {
+  try {
+    const homeDir = process.env.STATUSLINE_AUTO_SYNC_HOME || process.env.HOME || process.env.USERPROFILE || os.homedir();
+    const workspacePath = process.env.STATUSLINE_AUTO_SYNC_WORKSPACE || process.cwd();
+    maybeAutoSyncCliHooksSync({
+      homeDir,
+      workspacePath,
+      verifyContentHashes: false
+    });
+  } catch (_) {}
+  process.exit(0);
 }

@@ -8,7 +8,9 @@ import {
   updateSingleSettingsAtomicSync
 } from './lib/core/cli-deploy.mjs';
 import {
-  isDirectExecution as coreIsDirectExecution
+  isDirectExecution as coreIsDirectExecution,
+  readJsonSafeSync,
+  writeFileSyncAndVerifyNoBOM
 } from './lib/core/fs-utils.mjs';
 import {
   isInGitProject,
@@ -424,6 +426,38 @@ function updateSettingsFile(settingsPath, config, statusLineCommand) {
   }
 }
 
+/**
+ * 若 Antigravity 2.0 面板偏好檔已存在且曾鎖定自訂排版，重設為跟隨 CLI 設定（保留檢視密度、自動刷新頻率與電子郵件遮罩偏好）；
+ * 若該偏好檔不存在則不主動建立，保持純 CLI 環境隔離。
+ * @param {string} homeDir
+ * @returns {boolean}
+ */
+function syncPanelPreferencesWithCli(homeDir) {
+  const prefsPath = path.join(
+    homeDir,
+    '.gemini',
+    'antigravity',
+    'plugin_data',
+    PLUGIN_PACKAGE_NAME,
+    'panel-preferences.json'
+  );
+  if (!fs.existsSync(prefsPath)) return false;
+  const saved = readJsonSafeSync(prefsPath);
+  if (!saved || typeof saved !== 'object' || Array.isArray(saved)) return false;
+  const hasLockedLayout = Boolean(saved.hasCustomLayout) || Boolean(saved.layout) || Boolean(saved.layoutSource) || Boolean(saved.langOverride);
+  if (!hasLockedLayout) return false;
+  const nextPrefs = {
+    ...saved,
+    version: saved.version || 1,
+    hasCustomLayout: false,
+    layout: null,
+    layoutSource: '',
+    langOverride: ''
+  };
+  writeFileSyncAndVerifyNoBOM(prefsPath, JSON.stringify(nextPrefs, null, 2));
+  return true;
+}
+
 // ==========================================
 // 主執行流程 (Main Execution)
 // ==========================================
@@ -461,6 +495,10 @@ export function main() {
       updateSettingsFile(projectSettingsPath, config, statusLineCommand);
     }
   }
+
+  try {
+    syncPanelPreferencesWithCli(homeDir);
+  } catch (_) {}
 
   console.log(`狀態列執行指令：/statusline ${statusLineCommand}`);
 

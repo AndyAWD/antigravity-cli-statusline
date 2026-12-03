@@ -16,6 +16,7 @@ export function withTimeout(promise, ms, fallbackVal) {
   let timer;
   const timeoutPromise = new Promise((resolve) => {
     timer = setTimeout(() => resolve(fallbackVal), ms);
+    if (typeof timer.unref === 'function') timer.unref();
   });
   return Promise.race([
     promise
@@ -45,6 +46,7 @@ export async function runCmdDetailedAsync(cmd, options = {}) {
     encoding: 'utf8',
     windowsHide: true,
     timeout: 500,
+    killSignal: 'SIGKILL',
     ...execOpts
   };
   try {

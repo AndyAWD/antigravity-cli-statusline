@@ -1,3 +1,5 @@
+import http from 'node:http';
+import https from 'node:https';
 import { normalizeModelName } from '../core/normalize.mjs';
 import { sanitizeConversationTitle } from '../renderers/ansi.mjs';
 import { inferModelPoolsFromModels, mergeQuotaBuckets, parseModelPools } from './quota.mjs';
@@ -384,6 +386,67 @@ export function extractConversationTitle(convResponse) {
   const customTitle = sanitizeConversationTitle(conv.annotations?.title);
   if (customTitle) return customTitle;
   return sanitizeConversationTitle(conv.state?.summary);
+}
+
+function sendConversationRpcOnce(host, port, csrfToken, conversationId, useHttps = false) {
+  return new Promise((resolve, reject) => {
+    const client = useHttps ? https : http;
+    const postData = JSON.stringify({ conversationId });
+    const options = {
+      hostname: host || '127.0.0.1',
+      port,
+      path: '/product.v1.ConversationService/GetConversation',
+      method: 'POST',
+      rejectUnauthorized: false,
+      timeout: 2000,
+      headers: {
+        'Accept': 'application/json',
+        'Content-Type': 'application/json',
+        'Connect-Protocol-Version': '1',
+        'x-antigravity-csrf-token': csrfToken || '',
+        'X-Codeium-Csrf-Token': csrfToken || '',
+        'Content-Length': Buffer.byteLength(postData)
+      }
+    };
+
+    const req = client.request(options, (res) => {
+      let data = '';
+      res.on('data', (chunk) => { data += chunk; });
+      res.on('end', () => {
+        if (res.statusCode >= 200 && res.statusCode < 300) {
+          try {
+            resolve(JSON.parse(data));
+          } catch (e) {
+            reject(e);
+          }
+        } else {
+          reject(new Error(`HTTP ${res.statusCode}`));
+        }
+      });
+    });
+    req.on('error', (e) => reject(e));
+    req.on('timeout', () => { req.destroy(); reject(new Error('timeout')); });
+    req.write(postData);
+    req.end();
+  });
+}
+
+/**
+ * 向本機 Language Server 請求單一對話的中繼資料與標題（帶 x-antigravity-csrf-token）。
+ * @param {number} port
+ * @param {string} csrfToken
+ * @param {string} conversationId
+ * @param {string} [host='127.0.0.1']
+ * @param {boolean} [preferHttps=true]
+ * @returns {Promise<object>}
+ */
+export function requestConversation(port, csrfToken, conversationId, host = '127.0.0.1', preferHttps = true) {
+  return sendConversationRpcOnce(host, port, csrfToken, conversationId, preferHttps).catch((err) => {
+    if (err?.message && err.message.startsWith('HTTP ')) {
+      throw err;
+    }
+    return sendConversationRpcOnce(host, port, csrfToken, conversationId, !preferHttps);
+  });
 }
 
 export { inferModelPoolsFromModels, parseModelPools };

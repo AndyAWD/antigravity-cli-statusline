@@ -7,6 +7,7 @@ import { isDirectExecution, readJsonSafeSync, writeFileSyncAndVerifyNoBOM } from
 import { normalizeModelName, sanitizeConversationId } from './lib/core/normalize.mjs';
 import { inferModelPoolsFromModels, mergeQuotaBuckets, parseModelPools } from './lib/collectors/quota.mjs';
 import {
+  extractConversationTitle,
   extractDetailedRuntimeContext,
   fetchPaginatedTrajectoryMetadataAsync,
   hasPromptInputUsage,
@@ -14,9 +15,11 @@ import {
   mergeQuotaCacheSnapshots,
   normalizeRawUsageFields,
   parseHostPort,
-  parseUserStatusModels
+  parseUserStatusModels,
+  requestConversation
 } from './lib/collectors/ls-rpc.mjs';
 import { formatResetTime } from './lib/collectors/time-format.mjs';
+import { sanitizeConversationTitle } from './lib/renderers/ansi.mjs';
 
 export { sanitizeConversationId, formatResetTime, mergeQuotaBuckets };
 
@@ -338,7 +341,8 @@ export function persistRuntimeContextToCtxFile(ctxCachePath, runtimeContext) {
   );
   const hasRuntimeUsage = hasPromptInputUsage(runtimeContext.usage);
   const hasOffset = typeof runtimeContext.nextOffset === 'number' && runtimeContext.nextOffset > 0;
-  if (!hasMaxCtx && !hasRuntimeModel && !hasRuntimeUsage && !hasOffset) return;
+  const hasTitleUpdate = runtimeContext.conversationTitleFetched === true;
+  if (!hasMaxCtx && !hasRuntimeModel && !hasRuntimeUsage && !hasOffset && !hasTitleUpdate) return;
 
   const existing = readJsonSafeSync(ctxCachePath) || {};
   const merged = { ...existing };
@@ -374,6 +378,20 @@ export function persistRuntimeContextToCtxFile(ctxCachePath, runtimeContext) {
   if (hasOffset && runtimeContext.nextOffset > Number(existing.generator_metadata_offset || 0)) {
     merged.generator_metadata_offset = runtimeContext.nextOffset;
     changed = true;
+  }
+  if (hasTitleUpdate) {
+    const cleanTitle = sanitizeConversationTitle(runtimeContext.conversationTitle);
+    if (cleanTitle) {
+      if (cleanTitle !== (existing.conversation_title || '') || !existing.conversation_title_updated_at) {
+        merged.conversation_title = cleanTitle;
+        merged.conversation_title_updated_at = Date.now();
+        changed = true;
+      }
+    } else if (existing.conversation_title) {
+      delete merged.conversation_title;
+      merged.conversation_title_updated_at = Date.now();
+      changed = true;
+    }
   }
   if (!changed) return;
   writeFileSyncAndVerifyNoBOM(ctxCachePath, JSON.stringify(merged));
@@ -457,22 +475,47 @@ export async function fetchLiveQuotaCache(options = {}) {
   };
 
   // 1. 優先使用 Antigravity CLI 注入的環境變數 (極速直連，零進程開銷)
+  const homeDir = process.env.HOME || process.env.USERPROFILE || os.homedir();
   let envLsAddr = process.env.ANTIGRAVITY_LS_ADDRESS;
   let envCsrfToken = process.env.ANTIGRAVITY_CSRF_TOKEN || '';
   let envPreferHttps = false;
-  let envLoadedFromDisk = false;
+  let envLoadedFromTmpCache = false;
   const envCachePath = join(getTmpDir(), 'antigravity_ls_env.json');
 
-  // 若 statusLine.command 等子進程環境未繼承環境變數，從最新會話快取中載入
+  // 若 statusLine.command 等子進程環境未繼承環境變數，從最新會話快取與唯讀 plugin_data 快取中載入
   if (!envLsAddr || !envCsrfToken) {
     const savedEnv = readJsonSafeSync(envCachePath);
     if (savedEnv) {
       if (!envLsAddr && savedEnv.ls_address) {
         envLsAddr = savedEnv.ls_address;
-        envLoadedFromDisk = true;
+        envLoadedFromTmpCache = true;
       }
       if (!envCsrfToken && savedEnv.csrf_token) envCsrfToken = savedEnv.csrf_token;
       if (savedEnv.prefer_https !== undefined) envPreferHttps = Boolean(savedEnv.prefer_https);
+    }
+    if (!envLsAddr || !envCsrfToken) {
+      const pluginLsEnvPaths = [
+        join(homeDir, '.gemini', 'antigravity-cli', 'plugin_data', 'antigravity-cli-statusline', 'ls_env.json'),
+        join(homeDir, '.gemini', 'antigravity', 'plugin_data', 'antigravity-cli-statusline', 'ls_env.json')
+      ];
+      for (const fallbackEnvPath of pluginLsEnvPaths) {
+        const pluginSaved = readJsonSafeSync(fallbackEnvPath);
+        if (!pluginSaved || typeof pluginSaved !== 'object') continue;
+        const candAddr = typeof pluginSaved.ls_address === 'string' ? pluginSaved.ls_address.trim() : '';
+        const candToken = typeof pluginSaved.csrf_token === 'string' ? pluginSaved.csrf_token.trim() : '';
+        if (!envLsAddr && candAddr && (candToken || envCsrfToken)) {
+          envLsAddr = candAddr;
+          envLoadedFromTmpCache = false;
+          if (!envCsrfToken && candToken) envCsrfToken = candToken;
+          if (pluginSaved.prefer_https !== undefined) envPreferHttps = Boolean(pluginSaved.prefer_https);
+          break;
+        }
+        if (envLsAddr && !envCsrfToken && candToken) {
+          envCsrfToken = candToken;
+          if (pluginSaved.prefer_https !== undefined) envPreferHttps = Boolean(pluginSaved.prefer_https);
+          break;
+        }
+      }
     }
   } else {
     // 將有效的直連位址與 Token 持久化，供後續未獲取環境變數的 Hook 子進程共用
@@ -488,34 +531,55 @@ export async function fetchLiveQuotaCache(options = {}) {
 
   const convId = sanitizeConversationId(options?.conversationId || process.env.STATUSLINE_CONVERSATION_ID || '');
   const ctxCachePath = (convId && convId !== 'default') ? join(getTmpDir(), `ctx_${convId}.json`) : '';
+  const includeConversationTitle = options?.includeConversationTitle ?? (process.env.STATUSLINE_FETCH_CONV_TITLE === '1');
 
   if (envLsAddr) {
     try {
       const { host, port } = parseHostPort(envLsAddr);
       if (!isNaN(port) && port > 0 && host) {
-        // 併行請求 GetUserStatus、RetrieveUserQuotaSummary、GetAvailableModels 與對話執行期 metadata 以縮短延遲
-        const [response, summaryResponse, availableModelsResponse, genCtx] = await Promise.all([
-          requestUserStatus(port, envCsrfToken, host, envPreferHttps),
+        // 併行請求 GetUserStatus、RetrieveUserQuotaSummary、GetAvailableModels、對話執行期 metadata 與對話標題以縮短延遲
+        const [response, summaryResponse, availableModelsResponse, genCtx, convRes] = await Promise.all([
+          requestUserStatus(port, envCsrfToken, host, envPreferHttps).catch(() => null),
           requestQuotaSummary(port, envCsrfToken, host, envPreferHttps).catch(() => null),
           requestAvailableModels(port, envCsrfToken, host, envPreferHttps).catch(() => null),
           ctxCachePath
             ? fetchTrajectoryGeneratorContextAsync(port, envCsrfToken, host, envPreferHttps, convId, ctxCachePath).catch(() => null)
+            : Promise.resolve(null),
+          (includeConversationTitle && convId && convId !== 'default')
+            ? requestConversation(port, envCsrfToken, convId, host, envPreferHttps).catch(() => null)
             : Promise.resolve(null)
         ]);
-        processStatusAndSummary(response, summaryResponse);
-        if (availableModelsResponse) {
-          modelLimits = parseModelLimits(availableModelsResponse);
-          if (Object.keys(modelLimits).length > 0) {
-            modelLimitsUpdatedAt = Date.now();
+        if (!response && !summaryResponse && !availableModelsResponse && !genCtx && !convRes) {
+          // 僅在五個請求全數失敗且端點來自 tmp 快取檔時，才清除過期的 antigravity_ls_env.json
+          if (envLoadedFromTmpCache) {
+            envCsrfToken = process.env.ANTIGRAVITY_CSRF_TOKEN || '';
+            try { unlinkSync(envCachePath); } catch (_) {}
           }
-        }
-        if (genCtx) {
-          runtimeContext = genCtx;
+        } else {
+          if (response || summaryResponse) {
+            processStatusAndSummary(response, summaryResponse);
+          }
+          if (availableModelsResponse) {
+            modelLimits = parseModelLimits(availableModelsResponse);
+            if (Object.keys(modelLimits).length > 0) {
+              modelLimitsUpdatedAt = Date.now();
+            }
+          }
+          if (genCtx) {
+            runtimeContext = genCtx;
+          }
+          if (convRes) {
+            runtimeContext = {
+              ...(runtimeContext || {}),
+              conversationTitleFetched: true,
+              conversationTitle: extractConversationTitle(convRes)
+            };
+          }
         }
       }
     } catch (_) {
       // 若從磁碟快取載入的連線位址失效（舊會話已終止），清除過期的 token 與快取檔案
-      if (envLoadedFromDisk) {
+      if (envLoadedFromTmpCache) {
         envCsrfToken = process.env.ANTIGRAVITY_CSRF_TOKEN || '';
         try { unlinkSync(envCachePath); } catch (_) {}
       }

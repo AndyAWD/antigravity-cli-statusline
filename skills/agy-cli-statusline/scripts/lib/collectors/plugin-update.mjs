@@ -912,8 +912,13 @@ export async function checkPluginUpdateAsync(options = {}) {
       let ranDetached = false;
       if (useDetachedWorker) {
         const workerScriptPath = options.workerScriptPath || fileURLToPath(import.meta.url);
-        const remainingBudgetMs = Math.max(0, 950 - elapsedMs);
-        const defaultParentWait = remainingBudgetMs >= 100 ? Math.min(850, remainingBudgetMs) : 0;
+        const fgBudget = (typeof options.foregroundBudgetMs === 'number' && options.foregroundBudgetMs > 0)
+          ? options.foregroundBudgetMs
+          : 950;
+        const remainingBudgetMs = Math.max(0, fgBudget - elapsedMs);
+        const defaultParentWait = remainingBudgetMs >= 80
+          ? Math.min(Math.max(80, fgBudget - 100), remainingBudgetMs)
+          : 0;
         const parentWaitMs = typeof options.timeoutMs === 'number'
           ? options.timeoutMs
           : (!isNaN(envWait) && envWait > 0 ? envWait : defaultParentWait);

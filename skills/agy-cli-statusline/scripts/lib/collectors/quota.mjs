@@ -521,6 +521,9 @@ export async function triggerQuotaUpdateIfNeededAsync(cacheInfo, meta = {}, opti
         if (options?.conversationId && options.conversationId !== 'default') {
           spawnEnv.STATUSLINE_CONVERSATION_ID = options.conversationId;
         }
+        if (options?.includeConversationTitle === true) {
+          spawnEnv.STATUSLINE_FETCH_CONV_TITLE = '1';
+        }
         const proc = spawn(process.execPath, [updaterScript], {
           env: spawnEnv,
           stdio: 'ignore',
