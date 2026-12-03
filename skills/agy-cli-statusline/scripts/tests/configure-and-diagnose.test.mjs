@@ -618,8 +618,8 @@ async function testCase8QuestionsJsonMetricIds() {
     'quota-weekly-bar',
     'context-used-bar',
     'token-count-bar',
-    'cache-hit-rate',
-    'cache-hit-rate-bar',
+    'cache-hit',
+    'cache-hit-bar',
     'conversation-title',
     'plugin-version',
     'plugin-update',
@@ -1852,6 +1852,66 @@ async function testCase18CheckPluginHookSyncAudit5() {
 }
 
 // ==========================================
+// 測試情境 19：configure-statusline.mjs 同步重設已存在的 panel-preferences.json，且不憑空建立
+// ==========================================
+async function testCase19PanelPreferencesCliSync() {
+  console.log('\n--- 執行測試情境 19：configure-statusline.mjs 同步重設 panel-preferences.json ---');
+  const sandbox = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-test-case19-'));
+
+  try {
+    const runDir = path.join(sandbox, 'run');
+    copyScriptsWithLib(originalScriptsDir, runDir);
+    const targetScript = path.join(runDir, 'configure-statusline.mjs');
+
+    // 1. 尚無 panel-preferences.json 的純 CLI 環境：執行 configure-statusline 不得建立該檔
+    const cliOnlyHome = path.join(sandbox, 'cli-only-home');
+    fs.mkdirSync(cliOnlyHome, { recursive: true });
+    const res1 = await runScript(
+      targetScript,
+      ['--lang', 'zh-tw', '--selected', '["model-name","cache-hit"]', '--order', '1,2', '--workspace', sandbox],
+      { HOME: cliOnlyHome, USERPROFILE: cliOnlyHome }
+    );
+    assert.strictEqual(res1.code, 0);
+    const cliOnlyPrefsPath = path.join(cliOnlyHome, '.gemini', 'antigravity', 'plugin_data', 'antigravity-cli-statusline', 'panel-preferences.json');
+    assert.strictEqual(fs.existsSync(cliOnlyPrefsPath), false, '純 CLI 環境不得建立 panel-preferences.json');
+
+    // 2. 已存在鎖定自訂排版的 panel-preferences.json：執行 configure-statusline 應重設為跟隨 CLI 並保留其他偏好
+    const sharedHome = path.join(sandbox, 'shared-home');
+    const sharedPrefsPath = path.join(sharedHome, '.gemini', 'antigravity', 'plugin_data', 'antigravity-cli-statusline', 'panel-preferences.json');
+    fs.mkdirSync(path.dirname(sharedPrefsPath), { recursive: true });
+    fs.writeFileSync(sharedPrefsPath, JSON.stringify({
+      version: 1,
+      hasCustomLayout: true,
+      layout: { lang: 'us', items: ['model-name'] },
+      layoutSource: 'panel-only',
+      langOverride: 'jp',
+      viewDensity: 'strip',
+      autoRefreshSec: 5,
+      maskEmail: true
+    }, null, 2), 'utf8');
+
+    const res2 = await runScript(
+      targetScript,
+      ['--lang', 'zh-tw', '--selected', '["model-name","cache-hit","conversation-title"]', '--order', '1,2,3', '--workspace', sandbox],
+      { HOME: sharedHome, USERPROFILE: sharedHome }
+    );
+    assert.strictEqual(res2.code, 0);
+    const updatedPrefs = JSON.parse(fs.readFileSync(sharedPrefsPath, 'utf8'));
+    assert.strictEqual(updatedPrefs.hasCustomLayout, false);
+    assert.strictEqual(updatedPrefs.layout, null);
+    assert.strictEqual(updatedPrefs.layoutSource, '');
+    assert.strictEqual(updatedPrefs.langOverride, '');
+    assert.strictEqual(updatedPrefs.viewDensity, 'strip');
+    assert.strictEqual(updatedPrefs.autoRefreshSec, 5);
+    assert.strictEqual(updatedPrefs.maskEmail, true);
+
+    console.log('✅ 測試情境 19 通過！');
+  } finally {
+    rmRfSync(sandbox);
+  }
+}
+
+// ==========================================
 // 執行所有測試
 // ==========================================
 async function runAllTests() {
@@ -1874,6 +1934,7 @@ async function runAllTests() {
     await testCase16RecursiveHookLibDeployment();
     await testCase17IsDirectExecutionAndDiagnoseCli();
     await testCase18CheckPluginHookSyncAudit5();
+    await testCase19PanelPreferencesCliSync();
     console.log('\n🎉 所有跨平台整合測試皆已成功通過！');
     process.exit(0);
   } catch (error) {

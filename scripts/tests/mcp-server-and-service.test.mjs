@@ -1832,9 +1832,9 @@ test('StatuslineService computes cacheHitRate via 3-tier fallback, timestamp arb
       cacheReadTokens: 900,
       cacheCreationTokens: 60
     });
-    assert.ok(resLs.snapshot.renderedItems.text['cache-hit-rate']?.plainText.includes('90.0%'));
-    assert.ok(resLs.snapshot.renderedItems.text['cache-hit-rate-bar']?.plainText.includes('█'));
-    assert.ok(resLs.snapshot.renderedItems.text['cache-hit-rate+bar']?.plainText.includes('90.0%'));
+    assert.ok(resLs.snapshot.renderedItems.text['cache-hit']?.plainText.includes('90.0%'));
+    assert.ok(resLs.snapshot.renderedItems.text['cache-hit-bar']?.plainText.includes('█'));
+    assert.ok(resLs.snapshot.renderedItems.text['cache-hit+bar']?.plainText.includes('90.0%'));
     assert.ok(resLs.plainText.includes(' | Cache Hit: 90.0%'), `Expected Cache Hit in plainText, got:\n${resLs.plainText}`);
 
     // Tier 2: cli-ctx legacy (hasCacheBreakdown: false) falls back to transcript.jsonl lastUsage (850 / 1000 = 85.0%)
@@ -1869,7 +1869,7 @@ test('StatuslineService computes cacheHitRate via 3-tier fallback, timestamp arb
     telemetryMode = 'cli-ctx-without-breakdown';
     const resLegacyNull = await svc.getDashboardSnapshot({ conversationId: convId, forceRefresh: true });
     assert.equal(resLegacyNull.snapshot.context.cacheHitRate, null);
-    assert.ok(resLegacyNull.snapshot.renderedItems.text['cache-hit-rate']?.plainText.endsWith('--'));
+    assert.ok(resLegacyNull.snapshot.renderedItems.text['cache-hit']?.plainText.endsWith('--'));
     assert.ok(!resLegacyNull.plainText.includes('Cache Hit:'), `Expected no Cache Hit when null, got:\n${resLegacyNull.plainText}`);
   } finally {
     fs.rmSync(tmpHome, { recursive: true, force: true });
@@ -2001,6 +2001,162 @@ test('collectLsTelemetryAsync enriches empty-usage plugin_cache from cli_ctx and
     assert.equal(resCliCtx.runtimeTelemetrySource, 'cli_ctx');
     assert.equal(resCliCtx.runtimeTelemetry?.hasCacheBreakdown, true);
     assert.equal(resCliCtx.runtimeTelemetry?.usage?.cacheReadTokens, 900);
+  } finally {
+    resetLsTelemetryMemoryCache();
+    fs.rmSync(tmpHome, { recursive: true, force: true });
+  }
+});
+
+test('save-both unlocks follow-CLI mode, save-lang does not lock items, and legacy custom layout auto-syncs when CLI settings are newer', async () => {
+  const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-sync-layout-'));
+  const pluginData = path.join(tmpHome, '.gemini', 'antigravity', 'plugin_data', 'antigravity-cli-statusline');
+  try {
+    const cliSettingsPath = path.join(tmpHome, '.gemini', 'antigravity-cli', 'settings.json');
+    fs.mkdirSync(path.dirname(cliSettingsPath), { recursive: true });
+    fs.mkdirSync(pluginData, { recursive: true });
+    fs.writeFileSync(cliSettingsPath, JSON.stringify({
+      ui: { language: 'zh-tw', footer: { items: ['model-name', 'quota'], labelStyle: 'text' } }
+    }), 'utf8');
+
+    const svc = new StatuslineService({
+      homeDir: tmpHome,
+      pluginRootDir: ROOT,
+      pluginDataDir: pluginData,
+      fetchReleaseFn: async () => ({ ok: false }),
+      resolveCliVersionFn: async () => ({ tag: 'v2.1.4' }),
+      resolveAppVersionFn: async () => ({ tag: 'v2.34.0' }),
+      collectLsTelemetryFn: async () => ({
+        cache: { shortTerm: { gemini: { remaining_percentage: 88 } }, weekly: { gemini: { remaining_percentage: 95 } } },
+        runtimeTelemetry: { modelDisplayName: 'Gemini 4 Neon', usage: { inputTokens: 100, cacheReadTokens: 900 } },
+        conversationTitle: 'Sync Verification Title',
+        telemetryStatus: { lsConnected: true, lsEnvSource: 'plugin_data', source: 'live', warning: '' }
+      })
+    });
+
+    // 1. save-both keeps hasCustomLayout: false so subsequent CLI changes sync automatically
+    await svc.saveConfig({
+      action: 'save-both',
+      layout: { lang: 'zh-tw', items: ['model-name', 'quota'], itemStyles: {}, labelStyle: 'text' }
+    });
+    const prefsAfterBoth = JSON.parse(fs.readFileSync(path.join(pluginData, 'panel-preferences.json'), 'utf8'));
+    assert.equal(prefsAfterBoth.hasCustomLayout, false);
+
+    // 2. save-lang in follow-CLI mode overrides lang without locking items
+    await svc.saveConfig({ action: 'save-lang', layout: { lang: 'us' } });
+    fs.writeFileSync(cliSettingsPath, JSON.stringify({
+      ui: { language: 'zh-tw', footer: { items: ['model-name', 'cache-hit', 'conversation-title'], labelStyle: 'text' } }
+    }), 'utf8');
+    const snapAfterCliAdd = await svc.getDashboardSnapshot({ conversationId: 'conv-sync-1', forceRefresh: true });
+    assert.equal(snapAfterCliAdd.snapshot.hasCustomLayout, false);
+    assert.equal(snapAfterCliAdd.snapshot.layout.lang, 'us');
+    assert.deepEqual(snapAfterCliAdd.snapshot.layout.items, ['model-name', 'cache-hit', 'conversation-title']);
+    assert.equal(snapAfterCliAdd.snapshot.renderedItems.text['cache-hit'].valueText, '90.0%');
+    assert.equal(snapAfterCliAdd.snapshot.renderedItems.text['conversation-title'].valueText, 'Sync Verification Title');
+
+    // 3. Legacy panel-preferences.json (without layoutSource: 'panel-only') unlocks when CLI settings.json is newer
+    const prefsPath = path.join(pluginData, 'panel-preferences.json');
+    fs.writeFileSync(prefsPath, JSON.stringify({
+      version: 1,
+      hasCustomLayout: true,
+      layout: { lang: 'zh-tw', items: ['model-name'], labelStyle: 'text' }
+    }), 'utf8');
+    const pastTime = new Date(Date.now() - 10000);
+    fs.utimesSync(prefsPath, pastTime, pastTime);
+    const futureTime = new Date(Date.now() + 2000);
+    fs.writeFileSync(cliSettingsPath, JSON.stringify({
+      ui: { language: 'zh-tw', footer: { items: ['model-name', 'cache-hit'], labelStyle: 'text' } }
+    }), 'utf8');
+    fs.utimesSync(cliSettingsPath, futureTime, futureTime);
+
+    const snapUnlocked = await svc.getDashboardSnapshot({ conversationId: 'conv-sync-1', forceRefresh: true });
+    assert.equal(snapUnlocked.snapshot.hasCustomLayout, false);
+    assert.deepEqual(snapUnlocked.snapshot.layout.items, ['model-name', 'cache-hit']);
+
+    // 4. Explicit save-panel (layoutSource: 'panel-only') stays independent even when CLI settings.json is newer
+    await svc.saveConfig({
+      action: 'save-panel',
+      layout: { lang: 'jp', items: ['model-name'], itemStyles: {}, labelStyle: 'text' }
+    });
+    const evenNewer = new Date(Date.now() + 5000);
+    fs.utimesSync(cliSettingsPath, evenNewer, evenNewer);
+    const snapPanelOnly = await svc.getDashboardSnapshot({ conversationId: 'conv-sync-1', forceRefresh: true });
+    assert.equal(snapPanelOnly.snapshot.hasCustomLayout, true);
+    assert.deepEqual(snapPanelOnly.snapshot.layout.items, ['model-name']);
+    assert.equal(snapPanelOnly.snapshot.layout.lang, 'jp');
+  } finally {
+    fs.rmSync(tmpHome, { recursive: true, force: true });
+  }
+});
+
+test('collectLsTelemetryAsync queries fallback LS candidate for GetConversation after 404 and preserves CLI product hint', async () => {
+  resetLsTelemetryMemoryCache();
+  const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-title-multicand-'));
+  const pluginData = path.join(tmpHome, 'plugin_data');
+  try {
+    fs.mkdirSync(pluginData, { recursive: true });
+    fs.mkdirSync(path.join(tmpHome, '.gemini', 'tmp'), { recursive: true });
+    fs.writeFileSync(path.join(pluginData, 'ls_env.json'), JSON.stringify({
+      ls_address: '127.0.0.1:41001',
+      csrf_token: 'app-tok'
+    }), 'utf8');
+    fs.writeFileSync(path.join(tmpHome, '.gemini', 'tmp', 'antigravity_ls_env.json'), JSON.stringify({
+      ls_address: '127.0.0.1:41002',
+      csrf_token: 'cli-tok'
+    }), 'utf8');
+
+    const titleQueriedPorts = [];
+    const res = await collectLsTelemetryAsync({
+      homeDir: tmpHome,
+      pluginDataDir: pluginData,
+      conversationId: 'conv-cli-only-title',
+      env: {},
+      includeConversationTitle: true,
+      sessionProduct: 'antigravity-cli',
+      requestTrajectoryGeneratorMetadataFn: async () => ({ generatorMetadata: [] }),
+      requestConversationFn: async (port) => {
+        titleQueriedPorts.push(port);
+        if (port === 41001) throw new Error('HTTP 404');
+        return { annotations: { title: 'CLI LS Fallback Title' } };
+      }
+    });
+    assert.deepEqual(titleQueriedPorts, [41001, 41002]);
+    assert.equal(res.conversationTitle, 'CLI LS Fallback Title');
+
+    // Empty-path session from cliHookSessionsData must be classified as antigravity-cli (not antigravity)
+    const cliPluginData = path.join(tmpHome, '.gemini', 'antigravity-cli', 'plugin_data', 'antigravity-cli-statusline');
+    fs.mkdirSync(cliPluginData, { recursive: true });
+    fs.writeFileSync(path.join(cliPluginData, 'sessions.json'), JSON.stringify({
+      version: 1,
+      sessions: {
+        'conv-cli-empty-paths': {
+          conversationId: 'conv-cli-empty-paths',
+          agentState: 'idle',
+          updatedAt: Date.now()
+        }
+      }
+    }), 'utf8');
+
+    let observedProduct = '';
+    const svc = new StatuslineService({
+      homeDir: tmpHome,
+      pluginRootDir: ROOT,
+      pluginDataDir: pluginData,
+      fetchReleaseFn: async () => ({ ok: false }),
+      resolveCliVersionFn: async () => ({ tag: 'v2.1.4' }),
+      resolveAppVersionFn: async () => ({ tag: 'v2.34.0' }),
+      collectLsTelemetryFn: async (opts) => {
+        observedProduct = opts.sessionProduct;
+        return {
+          cache: { shortTerm: {}, weekly: {} },
+          runtimeTelemetry: null,
+          conversationTitle: 'From CLI Session',
+          telemetryStatus: { lsConnected: true, lsEnvSource: 'cli_ls_env', source: 'live', warning: '' }
+        };
+      }
+    });
+    const snap = await svc.getDashboardSnapshot({ conversationId: 'conv-cli-empty-paths', forceRefresh: true });
+    assert.equal(observedProduct, 'antigravity-cli');
+    assert.equal(snap.snapshot.session.product, 'antigravity-cli');
   } finally {
     resetLsTelemetryMemoryCache();
     fs.rmSync(tmpHome, { recursive: true, force: true });

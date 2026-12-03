@@ -1,4 +1,5 @@
-import { rmSync } from 'fs';
+import { mkdirSync, rmSync, writeFileSync } from 'fs';
+import { join } from 'path';
 import assert from 'assert';
 import {
   buildI18nDict,
@@ -995,27 +996,68 @@ async function main() {
       const plainWithoutTitle = stripAnsi(resWithoutTitle.stdout).trim();
       assert.strictEqual(resWithoutTitle.code, 0);
       assert.ok(!plainWithoutTitle.includes('📝') && !plainWithoutTitle.includes('Session:'), 'Unset conversation_title must be cleanly hidden in CLI E2E');
+
+      // Fallback from ctx_<id>.json / sessions.json / context_cache.json when meta.conversation_title is absent
+      const titleConvId = 'conv-r28-cache-fallback';
+      const ctxTitlePath = join(homeR28, '.gemini', 'tmp', `ctx_${titleConvId}.json`);
+      writeFileSync(ctxTitlePath, JSON.stringify({
+        conversation_title: 'Title From Ctx Cache',
+        conversation_title_updated_at: Date.now()
+      }), 'utf8');
+      const resCtxTitle = await runStatusline({
+        conversation_id: titleConvId,
+        model: { display_name: 'Gemini 3.1 Pro' },
+        vcs: { type: 'git', branch: 'main', dirty: false },
+        terminal_width: 140
+      }, homeR28);
+      assert.strictEqual(resCtxTitle.code, 0);
+      assert.ok(stripAnsi(resCtxTitle.stdout).includes('📝 Title From Ctx Cache'), `Expected ctx fallback title, got: ${stripAnsi(resCtxTitle.stdout)}`);
+
+      // Newer sessions.json title overrides older ctx title
+      const sessTitleDir = join(homeR28, '.gemini', 'antigravity-cli', 'plugin_data', 'antigravity-cli-statusline');
+      mkdirSync(sessTitleDir, { recursive: true });
+      writeFileSync(ctxTitlePath, JSON.stringify({
+        conversation_title: 'Older Ctx Title',
+        conversation_title_updated_at: Date.now() - 10000
+      }), 'utf8');
+      writeFileSync(join(sessTitleDir, 'sessions.json'), JSON.stringify({
+        sessions: {
+          [titleConvId]: {
+            conversationTitle: 'Newer Hook Session Title',
+            updatedAt: Date.now()
+          }
+        }
+      }), 'utf8');
+      const resSessTitle = await runStatusline({
+        conversation_id: titleConvId,
+        model: { display_name: 'Gemini 3.1 Pro' },
+        vcs: { type: 'git', branch: 'main', dirty: false },
+        terminal_width: 140
+      }, homeR28);
+      assert.strictEqual(resSessTitle.code, 0);
+      assert.ok(stripAnsi(resSessTitle.stdout).includes('📝 Newer Hook Session Title'), `Expected newer sessions.json title, got: ${stripAnsi(resSessTitle.stdout)}`);
+
       console.log("✅ R28 conversation-title tests passed!");
     } finally {
       try { rmSync(homeR28, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); } catch(e) {}
     }
 
     // ----------------------------------------------------
-    // Test Case R29: cache-hit-rate, cache-hit-rate-bar, cache-hit-rate+bar i18n, auto-merge, color tiers & no-data fallback
+    // Test Case R29: cache-hit, cache-hit-bar, cache-hit+bar i18n, auto-merge, color tiers & no-data fallback
     // ----------------------------------------------------
-    console.log("\n[Test R29] Verifying cache-hit-rate metrics, auto-merge, 4 locales, color tiers, and gray fallback...");
-    const mergedDefault = preprocessAdjacentItems(['model-name', 'cache-hit-rate', 'cache-hit-rate-bar'], {}, 'text');
-    assert.deepStrictEqual(mergedDefault, ['model-name', 'cache-hit-rate+bar'], 'Adjacent cache-hit-rate + cache-hit-rate-bar with same style must auto-merge');
+    console.log("\n[Test R29] Verifying cache-hit metrics, auto-merge, 4 locales, color tiers, and gray fallback...");
+    const mergedDefault = preprocessAdjacentItems(['model-name', 'cache-hit', 'cache-hit-bar'], {}, 'text');
+    assert.deepStrictEqual(mergedDefault, ['model-name', 'cache-hit+bar'], 'Adjacent cache-hit + cache-hit-bar with same style must auto-merge');
 
     const splitConflict = preprocessAdjacentItems(
-      ['model-name', 'cache-hit-rate', 'cache-hit-rate-bar'],
-      { 'cache-hit-rate': 'text', 'cache-hit-rate-bar': 'emoji' },
+      ['model-name', 'cache-hit', 'cache-hit-bar'],
+      { 'cache-hit': 'text', 'cache-hit-bar': 'emoji' },
       'text'
     );
     assert.deepStrictEqual(
       splitConflict,
-      ['model-name', 'cache-hit-rate', 'cache-hit-rate-bar'],
-      'Conflicting itemStyles on cache-hit-rate and cache-hit-rate-bar must NOT auto-merge'
+      ['model-name', 'cache-hit', 'cache-hit-bar'],
+      'Conflicting itemStyles on cache-hit and cache-hit-bar must NOT auto-merge'
     );
 
     const mockCacheHitR29 = {
@@ -1033,9 +1075,9 @@ async function main() {
     };
     for (const [lang, expectedMerged] of Object.entries(expectedTextLabelsR29)) {
       const textDict = buildI18nDict(lang, mockCacheHitR29, 'text');
-      assert.strictEqual(stripAnsi(textDict['cache-hit-rate+bar']), expectedMerged, `[${lang}] text mode cache-hit-rate+bar mismatch`);
+      assert.strictEqual(stripAnsi(textDict['cache-hit+bar']), expectedMerged, `[${lang}] text mode cache-hit+bar mismatch`);
       const emojiDict = buildI18nDict(lang, mockCacheHitR29, 'emoji');
-      assert.strictEqual(stripAnsi(emojiDict['cache-hit-rate+bar']), '🎯 94.4% [█████████░]', `[${lang}] emoji mode cache-hit-rate+bar mismatch`);
+      assert.strictEqual(stripAnsi(emojiDict['cache-hit+bar']), '🎯 94.4% [█████████░]', `[${lang}] emoji mode cache-hit+bar mismatch`);
     }
 
     const noDataMetricsR29 = {
@@ -1047,10 +1089,10 @@ async function main() {
     };
     for (const lang of ['zh-tw', 'zh-cn', 'us', 'jp']) {
       const noDataDict = buildI18nDict(lang, noDataMetricsR29, 'text');
-      assert.ok(noDataDict['cache-hit-rate'].includes('\x1b[90m'), `[${lang}] missing cache data must use GRAY color for --`);
-      assert.ok(stripAnsi(noDataDict['cache-hit-rate']).endsWith('--'), `[${lang}] missing cache data must render --`);
-      assert.ok(noDataDict['cache-hit-rate+bar'].includes('\x1b[90m'), `[${lang}] missing cache data bar must use GRAY color`);
-      assert.ok(stripAnsi(noDataDict['cache-hit-rate+bar']).endsWith('-- [░░░░░░░░░░]'), `[${lang}] missing cache data merged item must render -- [░░░░░░░░░░]`);
+      assert.ok(noDataDict['cache-hit'].includes('\x1b[90m'), `[${lang}] missing cache data must use GRAY color for --`);
+      assert.ok(stripAnsi(noDataDict['cache-hit']).endsWith('--'), `[${lang}] missing cache data must render --`);
+      assert.ok(noDataDict['cache-hit+bar'].includes('\x1b[90m'), `[${lang}] missing cache data bar must use GRAY color`);
+      assert.ok(stripAnsi(noDataDict['cache-hit+bar']).endsWith('-- [░░░░░░░░░░]'), `[${lang}] missing cache data merged item must render -- [░░░░░░░░░░]`);
     }
 
     const homeR29 = makeTempHome({}, {
@@ -1058,7 +1100,7 @@ async function main() {
         language: 'us',
         footer: {
           labelStyle: 'text',
-          items: ['cache-hit-rate', 'cache-hit-rate-bar']
+          items: ['cache-hit', 'cache-hit-bar']
         }
       }
     });
@@ -1089,7 +1131,7 @@ async function main() {
       assert.strictEqual(resNoData.code, 0);
       assert.ok(resNoData.stdout.includes('\x1b[90m'), 'No-data E2E output must use GRAY color');
       assert.ok(stripAnsi(resNoData.stdout).includes('Cache Hit: -- [░░░░░░░░░░]'), `Expected Cache Hit: -- [░░░░░░░░░░], got: ${stripAnsi(resNoData.stdout)}`);
-      console.log("✅ R29 cache-hit-rate tests passed!");
+      console.log("✅ R29 cache-hit tests passed!");
     } finally {
       try { rmSync(homeR29, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); } catch(e) {}
     }

@@ -1,6 +1,6 @@
 import { parseWeeklyBuckets, parseShortTermBuckets, mergeQuotaBuckets, formatResetTime } from '../fetch-local-quota.mjs';
 import { parseModelPools, inferModelPoolsFromModels } from '../lib/collectors/quota.mjs';
-import { extractDetailedRuntimeContext, mergeRuntimeTelemetry } from '../lib/collectors/ls-rpc.mjs';
+import { extractDetailedRuntimeContext, mergeRuntimeTelemetry, requestConversation } from '../lib/collectors/ls-rpc.mjs';
 import assert from 'assert';
 
 console.log("=== Running tests/fetch-local-quota.test.mjs (R0) ===");
@@ -728,6 +728,19 @@ async function testAvailableModelsAndTrajectoryPagination() {
             ]
           }));
         }
+      } else if (req.url === '/product.v1.ConversationService/GetConversation') {
+        const parsedReq = JSON.parse(body || '{}');
+        if (parsedReq.conversationId === 'conv-missing-404') {
+          res.writeHead(404, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ code: 'not_found' }));
+          return;
+        }
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        if (parsedReq.conversationId === 'conv-empty-title') {
+          res.end(JSON.stringify({ annotations: { title: '' }, state: { summary: '' } }));
+        } else {
+          res.end(JSON.stringify({ annotations: { title: 'LS Live Conversation Title' } }));
+        }
       } else {
         res.writeHead(404);
         res.end();
@@ -759,13 +772,15 @@ async function testAvailableModelsAndTrajectoryPagination() {
     fs.mkdirSync(path.dirname(ctxPath), { recursive: true });
     fs.writeFileSync(ctxPath, JSON.stringify({ total_input_tokens: 12000, context_window_size: 1000000 }), 'utf8');
 
-    const cache = await fetchLiveQuotaCache({ conversationId: 'conv-pag-1' });
+    const cache = await fetchLiveQuotaCache({ conversationId: 'conv-pag-1', includeConversationTitle: true });
     assert.ok(cache, "Cache must be returned from GetAvailableModels even when quota buckets are empty");
     assert.strictEqual(cache.modelLimits['gemini4argonmedium']?.limit, 512000);
     assert.ok(cache.modelLimitsUpdatedAt > 0);
     assert.deepStrictEqual(offsetsSeen, [0, 256], "Must paginate past 256-entry cap");
     assert.strictEqual(cache._runtimeContext?.maxContextTokens, 840000);
     assert.strictEqual(cache._runtimeContext?.nextOffset, 257);
+    assert.strictEqual(cache._runtimeContext?.conversationTitleFetched, true);
+    assert.strictEqual(cache._runtimeContext?.conversationTitle, 'LS Live Conversation Title');
 
     persistRuntimeContextToCtxFile(ctxPath, cache._runtimeContext);
     const savedCtx = JSON.parse(fs.readFileSync(ctxPath, 'utf8'));
@@ -773,9 +788,20 @@ async function testAvailableModelsAndTrajectoryPagination() {
     assert.strictEqual(savedCtx.runtime_max_context_tokens, 840000);
     assert.strictEqual(savedCtx.runtime_model_key, 'claudeopus55medium');
     assert.strictEqual(savedCtx.generator_metadata_offset, 257);
+    assert.strictEqual(savedCtx.conversation_title, 'LS Live Conversation Title');
+    assert.ok(savedCtx.conversation_title_updated_at > 0);
+
+    // HTTP 200 with empty title clears stale conversation_title in ctx file
+    const clearCtxPath = join(tempHome, '.gemini', 'tmp', 'ctx_conv-empty-title.json');
+    fs.writeFileSync(clearCtxPath, JSON.stringify({ conversation_title: 'Stale Title' }), 'utf8');
+    const clearCache = await fetchLiveQuotaCache({ conversationId: 'conv-empty-title', includeConversationTitle: true });
+    persistRuntimeContextToCtxFile(clearCtxPath, clearCache._runtimeContext);
+    const clearedCtx = JSON.parse(fs.readFileSync(clearCtxPath, 'utf8'));
+    assert.strictEqual(clearedCtx.conversation_title, undefined);
+    assert.ok(clearedCtx.conversation_title_updated_at > 0);
 
     // 404 from trajectory metadata must not break GetAvailableModels
-    const cache404 = await fetchLiveQuotaCache({ conversationId: 'conv-missing-404' });
+    const cache404 = await fetchLiveQuotaCache({ conversationId: 'conv-missing-404', includeConversationTitle: true });
     assert.strictEqual(cache404.modelLimits['gemini4argonmedium']?.limit, 512000);
     console.log("✅ GetAvailableModels & paginated GetCascadeTrajectoryGeneratorMetadata tests passed.");
   } catch (err) {
@@ -878,6 +904,108 @@ function testParseModelPoolsAndInference() {
   console.log("✅ parseModelPools and inferModelPoolsFromModels tests passed.");
 }
 
+async function testConversationTitleResilienceAndPluginLsEnvFallback() {
+  console.log("Testing GetConversation resilience when GetUserStatus fails and readonly plugin_data ls_env fallback...");
+  let forceAllRpcFail = false;
+  const server = http.createServer((req, res) => {
+    let body = '';
+    req.on('data', chunk => body += chunk);
+    req.on('end', () => {
+      if (forceAllRpcFail) {
+        res.writeHead(500, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: 'simulated outage' }));
+        return;
+      }
+      if (req.url === '/product.v1.ConversationService/GetConversation') {
+        const parsedReq = JSON.parse(body || '{}');
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({
+          annotations: { title: `Resilient Title (${parsedReq.conversationId || 'none'})` }
+        }));
+        return;
+      }
+      res.writeHead(500, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: 'GetUserStatus unavailable' }));
+    });
+  });
+
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  const port = server.address().port;
+  const tempHome = fs.mkdtempSync(join(os.tmpdir(), 'fetch-quota-title-resilience-'));
+  const origHome = process.env.HOME;
+  const origProfile = process.env.USERPROFILE;
+  const origLs = process.env.ANTIGRAVITY_LS_ADDRESS;
+  const origTok = process.env.ANTIGRAVITY_CSRF_TOKEN;
+
+  try {
+    process.env.HOME = tempHome;
+    process.env.USERPROFILE = tempHome;
+    delete process.env.ANTIGRAVITY_LS_ADDRESS;
+    delete process.env.ANTIGRAVITY_CSRF_TOKEN;
+
+    // Trigger EPERM in sandbox early so sandboxed runs skip gracefully like the sibling loopback tests
+    await requestConversation(port, 'tok-probe', 'conv-probe', '127.0.0.1', false);
+
+    const tmpEnvPath = join(tempHome, '.gemini', 'tmp', 'antigravity_ls_env.json');
+    fs.mkdirSync(path.dirname(tmpEnvPath), { recursive: true });
+    fs.writeFileSync(tmpEnvPath, JSON.stringify({
+      ls_address: `127.0.0.1:${port}`,
+      csrf_token: 'tok-tmp',
+      prefer_https: false
+    }), 'utf8');
+
+    const resWithTmp = await fetchLiveQuotaCache({
+      conversationId: 'conv-userstatus-500',
+      includeConversationTitle: true
+    });
+    assert.ok(resWithTmp, 'fetchLiveQuotaCache must succeed when GetConversation succeeds even if GetUserStatus returns HTTP 500');
+    assert.strictEqual(resWithTmp._runtimeContext?.conversationTitleFetched, true);
+    assert.strictEqual(resWithTmp._runtimeContext?.conversationTitle, 'Resilient Title (conv-userstatus-500)');
+    assert.strictEqual(fs.existsSync(tmpEnvPath), true, 'antigravity_ls_env.json must NOT be deleted when GetConversation succeeded');
+
+    // Remove tmp env and fall back to readonly plugin_data/antigravity-cli-statusline/ls_env.json
+    fs.unlinkSync(tmpEnvPath);
+    const cliPluginLsEnv = join(tempHome, '.gemini', 'antigravity-cli', 'plugin_data', 'antigravity-cli-statusline', 'ls_env.json');
+    fs.mkdirSync(path.dirname(cliPluginLsEnv), { recursive: true });
+    fs.writeFileSync(cliPluginLsEnv, JSON.stringify({
+      ls_address: `127.0.0.1:${port}`,
+      csrf_token: 'tok-cli-plugin',
+      prefer_https: false
+    }), 'utf8');
+
+    const resWithPluginEnv = await fetchLiveQuotaCache({
+      conversationId: 'conv-plugin-ls-env',
+      includeConversationTitle: true
+    });
+    assert.ok(resWithPluginEnv, 'fetchLiveQuotaCache must fall back to readonly plugin_data ls_env.json');
+    assert.strictEqual(resWithPluginEnv._runtimeContext?.conversationTitleFetched, true);
+    assert.strictEqual(resWithPluginEnv._runtimeContext?.conversationTitle, 'Resilient Title (conv-plugin-ls-env)');
+
+    // Even when all RPCs fail, plugin_data ls_env.json must remain untouched
+    forceAllRpcFail = true;
+    const resFailed = await fetchLiveQuotaCache({
+      conversationId: 'conv-plugin-ls-env',
+      includeConversationTitle: true
+    });
+    assert.strictEqual(resFailed, null);
+    assert.strictEqual(fs.existsSync(cliPluginLsEnv), true, 'Readonly plugin_data ls_env.json must never be deleted on RPC failure');
+    console.log("✅ GetConversation resilience & readonly plugin_data ls_env fallback tests passed.");
+  } catch (err) {
+    if (err.code === 'EPERM' || err.message?.includes('EPERM')) {
+      console.log("⚠️ Sandbox network restriction detected (EPERM). Title resilience test skipped.");
+      return;
+    }
+    throw err;
+  } finally {
+    if (origHome === undefined) delete process.env.HOME; else process.env.HOME = origHome;
+    if (origProfile === undefined) delete process.env.USERPROFILE; else process.env.USERPROFILE = origProfile;
+    if (origLs === undefined) delete process.env.ANTIGRAVITY_LS_ADDRESS; else process.env.ANTIGRAVITY_LS_ADDRESS = origLs;
+    if (origTok === undefined) delete process.env.ANTIGRAVITY_CSRF_TOKEN; else process.env.ANTIGRAVITY_CSRF_TOKEN = origTok;
+    try { fs.rmSync(tempHome, { recursive: true, force: true }); } catch (_) {}
+    await new Promise(resolve => server.close(resolve));
+  }
+}
+
 async function runAll() {
   try {
     testParseWeeklyBucketsUnwrapped();
@@ -887,6 +1015,7 @@ async function runAll() {
     testParseModelPoolsAndInference();
     await testHttpEndpointAndEnvDiscovery();
     await testAvailableModelsAndTrajectoryPagination();
+    await testConversationTitleResilienceAndPluginLsEnvFallback();
     console.log("✅ All R0 tests passed successfully!");
   } catch (err) {
     console.error("❌ R0 test failed:", err);

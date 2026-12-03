@@ -6,6 +6,7 @@ import assert from 'assert';
 import {
   stripAnsi,
   getDisplayWidth,
+  getGitBranch,
   extractMetricsAsync,
   calculateContextUsageAsync
 } from '../statusline-quota.mjs';
@@ -306,8 +307,8 @@ async function main() {
       assert.strictEqual(appTitle.conversationTitle.length, 59);
       assert.ok(appTitle.conversationTitle.endsWith('…'));
 
-      // Verify cache-hit-rate gating:
-      // 1) Enabling cache-hit-rate with meta.context_window.current_usage spawns 0 subprocesses
+      // Verify cache-hit gating:
+      // 1) Enabling cache-hit with meta.context_window.current_usage spawns 0 subprocesses
       const cacheHitExecCalls = [];
       const metaWithCacheUsage = {
         ...metaR34,
@@ -320,18 +321,18 @@ async function main() {
       const cacheHitMetrics = await extractMetricsAsync(
         metaWithCacheUsage, 'us', 'Gemini 3.5 Flash', null, {}, quotaInfoR34, ctxWithCacheUsage, quotaInfoR34,
         {
-          footerItems: ['cache-hit-rate', 'cache-hit-rate-bar'],
+          footerItems: ['cache-hit', 'cache-hit-bar'],
           execFn: async (cmd) => {
             cacheHitExecCalls.push(cmd);
             return { stdout: '', ok: false, notFound: false };
           }
         }
       );
-      assert.strictEqual(cacheHitExecCalls.length, 0, 'cache-hit-rate with meta current_usage must spawn 0 subprocesses');
+      assert.strictEqual(cacheHitExecCalls.length, 0, 'cache-hit with meta current_usage must spawn 0 subprocesses');
       assert.strictEqual(cacheHitMetrics.cacheHitRatePct, 90);
       assert.strictEqual(cacheHitMetrics.cacheHitRateVal, '90.0%');
 
-      // 2) Disabling cache-hit-rate & context metrics skips transcript.jsonl & ctx_<id>.json I/O
+      // 2) Disabling cache-hit & context metrics skips transcript.jsonl & ctx_<id>.json I/O
       const convGateNoCtx = 'conv-r34-no-ctx-io';
       const logsNoCtx = join(homeR34, '.gemini', 'antigravity-cli', 'brain', convGateNoCtx, '.system_generated', 'logs');
       mkdirSync(logsNoCtx, { recursive: true });
@@ -371,6 +372,67 @@ async function main() {
       );
       assert.strictEqual(sessionOnlyMetrics.artifactsCount, 1, 'extractMetricsAsync must fall back to meta.session_id when scanning artifacts');
       assert.strictEqual(sessionOnlyMetrics.conversationIdShort, convIdR34.replace(/-/g, '').slice(0, 8), 'extractMetricsAsync must fall back to meta.session_id for conversation-id');
+
+      // 5. Enabling all 39 metrics (50 items) without env wait overrides completes cleanly within budget and exits 0
+      const all39Items = [
+        'model-name', 'active-model', 'account-email', 'plan-tier', 'sandbox-status', 'n',
+        'agent-profile', 'agent-state', 'subagents', 'artifacts', 'pending-input', 'background-tasks', 'tool-confirmation', 'n', 'n',
+        'context-used', 'context-used-bar', 'token-count', 'token-count-bar', 'cache-hit', 'cache-hit-bar', 'n',
+        'quota', 'quota-bar', 'quota-reset-countdown', 'quota-reset-time', 'n',
+        'quota-weekly', 'quota-weekly-bar', 'quota-weekly-countdown', 'quota-weekly-reset-time', 'n', 'n',
+        'vcs-dirty', 'vcs-type', 'git-branch', 'n', 'project-path', 'project-full-path', 'n', 'n',
+        'mode', 'conversation-id', 'conversation-title', 'memory-usage', 'cli-version', 'app-version', 'plugin-version', 'n', 'plugin-update'
+      ];
+      writeFileSync(join(homeR34, '.gemini', 'settings.json'), JSON.stringify({
+        ui: { language: 'zh-tw', footer: { items: all39Items } }
+      }), 'utf8');
+      const allStart = Date.now();
+      const resAll39 = await runStatusline({
+        ...metaR34,
+        conversation_id: 'conv-r34-all39',
+        terminal_width: 140
+      }, homeR34);
+      const allElapsed = Date.now() - allStart;
+      assert.strictEqual(resAll39.code, 0, `All 39 metrics statusline failed: ${resAll39.stderr}`);
+      assert.ok(allElapsed < 2500, `All 39 metrics statusline took too long (${allElapsed}ms)`);
+
+      // 6. getGitBranch fast-path via .git/HEAD without subprocess & detached HEAD fallback
+      const fastHeadRepo = join(sandboxR34, 'fast-head-repo');
+      mkdirSync(join(fastHeadRepo, '.git'), { recursive: true });
+      writeFileSync(join(fastHeadRepo, '.git', 'HEAD'), 'ref: refs/heads/feat/fast-head\n', 'utf8');
+      const fastBranch = await getGitBranch('us', fastHeadRepo);
+      assert.strictEqual(fastBranch, 'feat/fast-head', 'getGitBranch must resolve ref: refs/heads/... directly from .git/HEAD');
+
+      // Detached HEAD or real git repo falls back cleanly via git CLI
+      const detachedRepo = join(sandboxR34, 'detached-repo');
+      mkdirSync(detachedRepo, { recursive: true });
+      execFileSync('git', ['init', '-b', 'main'], { cwd: detachedRepo, windowsHide: true, stdio: 'ignore' });
+      execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: detachedRepo, windowsHide: true, stdio: 'ignore' });
+      execFileSync('git', ['config', 'user.name', 'Test'], { cwd: detachedRepo, windowsHide: true, stdio: 'ignore' });
+      writeFileSync(join(detachedRepo, 'a.txt'), 'hi', 'utf8');
+      execFileSync('git', ['add', 'a.txt'], { cwd: detachedRepo, windowsHide: true, stdio: 'ignore' });
+      execFileSync('git', ['commit', '-m', 'init'], { cwd: detachedRepo, windowsHide: true, stdio: 'ignore' });
+      execFileSync('git', ['checkout', '--detach'], { cwd: detachedRepo, windowsHide: true, stdio: 'ignore' });
+      const detachedBranch = await getGitBranch('us', detachedRepo);
+      assert.strictEqual(detachedBranch, 'HEAD', 'Detached HEAD must still fall back to git CLI cleanly');
+
+      // 7. Hard watchdog timeout guarantees clean exit code 0 and non-empty fallback output
+      const watchdogStart = Date.now();
+      const resWatchdog = await runStatusline(
+        {
+          ...metaR34,
+          conversation_id: 'conv-r34-watchdog',
+          model: { display_name: 'Gemini 4 Neon (High)' },
+          terminal_width: 140
+        },
+        homeR34,
+        undefined,
+        { STATUSLINE_HARD_TIMEOUT_MS: '1' }
+      );
+      const watchdogElapsed = Date.now() - watchdogStart;
+      assert.strictEqual(resWatchdog.code, 0, `Watchdog statusline must exit 0, stderr: ${resWatchdog.stderr}`);
+      assert.ok(resWatchdog.stdout.trim().length > 0, 'Watchdog statusline must always emit non-empty output');
+      assert.ok(watchdogElapsed < 2000, `Watchdog statusline took too long (${watchdogElapsed}ms)`);
 
       console.log("✅ Test R34 passed! (Subprocess and filesystem probes are gated on configured footer items)");
     } finally {

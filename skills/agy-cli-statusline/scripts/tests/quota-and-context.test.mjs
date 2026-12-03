@@ -2111,7 +2111,7 @@ writeFileSync(p, JSON.stringify(next, null, 2), 'utf8');
     assert.strictEqual(emptyRes.cacheHitRatePct, null);
     assert.strictEqual(computeCacheHitRatePure(null).cacheHitRatePct, null);
 
-    const homeR36 = makeTempHome({}, { ui: { language: 'us', footer: { items: ['cache-hit-rate', 'cache-hit-rate-bar'] } } });
+    const homeR36 = makeTempHome({}, { ui: { language: 'us', footer: { items: ['cache-hit', 'cache-hit-bar'] } } });
     const origHomeR36 = process.env.HOME;
     const origProfileR36 = process.env.USERPROFILE;
     try {
@@ -2230,7 +2230,7 @@ writeFileSync(p, JSON.stringify(next, null, 2), 'utf8');
 
       const r36SettingsPath = join(homeR36, '.gemini', 'antigravity-cli', 'settings.json');
       writeFileSync(r36SettingsPath, JSON.stringify({
-        ui: { language: 'us', footer: { items: ['model-name', 'cache-hit-rate+bar'], labelStyle: 'text' } }
+        ui: { language: 'us', footer: { items: ['model-name', 'cache-hit+bar'], labelStyle: 'text' } }
       }), 'utf8');
       const sessionStatusRes = await runStatusline(
         { session_id: convTranscript, model: { display_name: 'Gemini 4 Flash' } },
