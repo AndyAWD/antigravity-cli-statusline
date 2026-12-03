@@ -2,7 +2,7 @@
 
 English | [繁體中文](README.zh-TW.md) | [简体中文](README.zh-CN.md) | [日本語](README.ja.md)
 
-[![Version](https://img.shields.io/badge/version-2.1.4-blue.svg)](skills/agy-cli-statusline/SKILL.md)
+[![Version](https://img.shields.io/badge/version-2.2.0-blue.svg)](skills/agy-cli-statusline/SKILL.md)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-lightgrey.svg)]()
 
@@ -217,35 +217,36 @@ In Step 4 of the CLI wizard (or via the order import/export box in Antigravity 2
 
 - **Identifier Version**:
   ```text
-  e:model-name,active-model,e:account-email,e:plan-tier,e:sandbox-status,n,e:agent-profile,agent-state,subagents,artifacts,pending-input,background-tasks,tool-confirmation,n,n,context-used,context-used-bar,token-count,token-count-bar,n,quota,quota-bar,quota-reset-countdown,quota-reset-time,n,quota-weekly,quota-weekly-bar,quota-weekly-countdown,quota-weekly-reset-time,n,n,vcs-dirty,vcs-type,e:git-branch,n,e:project-path,project-full-path,n,n,e:mode,e:conversation-id,e:memory-usage,cli-version,app-version,plugin-version,n,e:plugin-update
+  e:model-name,active-model,e:account-email,e:plan-tier,e:sandbox-status,n,e:agent-profile,agent-state,subagents,artifacts,pending-input,background-tasks,tool-confirmation,n,n,context-used,context-used-bar,token-count,token-count-bar,cache-hit,cache-hit-bar,n,quota,quota-bar,quota-reset-countdown,quota-reset-time,n,quota-weekly,quota-weekly-bar,quota-weekly-countdown,quota-weekly-reset-time,n,n,vcs-dirty,vcs-type,e:git-branch,n,e:project-path,project-full-path,n,n,e:mode,e:conversation-id,conversation-title,n,e:memory-usage,cli-version,app-version,plugin-version,n,e:plugin-update
   ```
 
 #### Output Preview (Mixed Mode)
 
-4 logical groups across 8 content lines separated by blank lines (when up to date, `e:plugin-update` hides automatically and trims the trailing newline):
+4 logical groups across 9 content lines separated by blank lines (when up to date, `e:plugin-update` hides automatically and trims the trailing newline):
 
 ```text
 🤖 Orchestrator (Neon) │ Planner: Gemini 4 Neon (High) │ 📧 anandydy529@gmail.com │ 💎 Google AI Pro │ 🛡️ off
 🪪 Default │ Agent: working │ Subagents: 2 │ Outputs: 0 │ Queue: 0 │ BG: 0 │ Awaiting You: none
 
-Context Used: 18.5% [█░░░░░░░░░] │ Tokens: 47.4k / 256.0k [█░░░░░░░░░]
+Context Used: 18.5% [█░░░░░░░░░] │ Tokens: 47.4k / 256.0k [█░░░░░░░░░] │ Cache Hit: 94.4% [█████████░]
 5-hr Available: 88% [████████░░] │ 5-hr Reset: 4h 50m │ 5-hr Reset Time: 15:50
 7-day Available: 78% [███████░░░] │ 7-day Reset: 4d 5h │ 7-day Reset Time: 2026/10/18 16:00
 
 VCS Status: no changes │ VCS: git │ 🔀 main
 📁 antigravity-cli-statusline │ Project Path: /Users/andyawd/Project/antigravity-cli-statusline
 
-⚙️ Accept-edits │ 💬 c5168b1c │ 💾 279MB │ Agy CLI Version: v1.5.10 │ Agy 2.0 Version: v2.34.0 │ Statusline Version: v2.1.4
+⚙️ Accept-edits │ 💬 c5168b1c │ Session: Statusline Refactor
+💾 279MB │ Agy CLI Version: v1.5.10 │ Agy 2.0 Version: v2.34.0 │ Statusline Version: v2.2.0
 ```
 
 When a newer GitHub Release is available, `e:plugin-update` appends two standalone notice lines after the blank line (the warning disappears automatically after running `agy plugin install` in your terminal; sync outdated CLI hooks via **Sync to 2.0 + CLI** in Antigravity 2.0 or `/antigravity-cli-statusline:agy-cli-statusline` in CLI, or inspect status with `node skills/agy-cli-statusline/scripts/diagnose-statusline.mjs`):
 
 ```text
-🆕 v2.1.3 → v2.1.4
+🆕 v2.1.4 → v2.2.0
 agy plugin install https://github.com/AndyAWD/antigravity-cli-statusline
 ```
 
-*(In Text style `36` / `plugin-update`, the first line renders as `⚠️ Statusline update available (current v2.1.3 → latest v2.1.4). Run to update:`.)*
+*(In Text style `36` / `plugin-update`, the first line renders as `⚠️ Statusline update available (current v2.1.4 → latest v2.2.0). Run to update:`.)*
 
 ## Contributing
 

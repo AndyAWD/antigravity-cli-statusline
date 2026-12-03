@@ -2,7 +2,7 @@
 
 [English](README.md) | [繁體中文](README.zh-TW.md) | [简体中文](README.zh-CN.md) | 日本語
 
-[![Version](https://img.shields.io/badge/version-2.1.4-blue.svg)](skills/agy-cli-statusline/SKILL.md)
+[![Version](https://img.shields.io/badge/version-2.2.0-blue.svg)](skills/agy-cli-statusline/SKILL.md)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-lightgrey.svg)]()
 
@@ -231,35 +231,36 @@ CLI ウィザードのステップ 4 入力欄（または Antigravity 2.0 パ�
 
 - **英字識別子バージョン**：
   ```text
-  e:model-name,active-model,e:account-email,e:plan-tier,e:sandbox-status,n,e:agent-profile,agent-state,subagents,artifacts,pending-input,background-tasks,tool-confirmation,n,n,context-used,context-used-bar,token-count,token-count-bar,n,quota,quota-bar,quota-reset-countdown,quota-reset-time,n,quota-weekly,quota-weekly-bar,quota-weekly-countdown,quota-weekly-reset-time,n,n,vcs-dirty,vcs-type,e:git-branch,n,e:project-path,project-full-path,n,n,e:mode,e:conversation-id,e:memory-usage,cli-version,app-version,plugin-version,n,e:plugin-update
+  e:model-name,active-model,e:account-email,e:plan-tier,e:sandbox-status,n,e:agent-profile,agent-state,subagents,artifacts,pending-input,background-tasks,tool-confirmation,n,n,context-used,context-used-bar,token-count,token-count-bar,cache-hit,cache-hit-bar,n,quota,quota-bar,quota-reset-countdown,quota-reset-time,n,quota-weekly,quota-weekly-bar,quota-weekly-countdown,quota-weekly-reset-time,n,n,vcs-dirty,vcs-type,e:git-branch,n,e:project-path,project-full-path,n,n,e:mode,e:conversation-id,conversation-title,n,e:memory-usage,cli-version,app-version,plugin-version,n,e:plugin-update
   ```
 
 #### 出力プレビュー（混在モード）
 
-4 つの論理グループ、空行で区切られた計 8 行の情報（最新バージョン時は `e:plugin-update` が自動非表示となり末尾の改行もトリムされます）：
+4 つの論理グループ、空行で区切られた計 9 行の情報（最新バージョン時は `e:plugin-update` が自動非表示となり末尾の改行もトリムされます）：
 
 ```text
 🤖 Orchestrator (Neon) │ プランナー: Gemini 4 Neon (High) │ 📧 anandydy529@gmail.com │ 💎 Google AI Pro │ 🛡️ オフ
 🪪 Default │ 状態: 実行中 │ サブ代理: 2 │ 成果物: 0 │ 入力キュー: 0 │ BGタスク: 0 │ ご承認待ち: なし
 
-コンテキスト使用: 18.5% [█░░░░░░░░░] │ トークン: 47.4k / 256.0k [█░░░░░░░░░]
+コンテキスト使用: 18.5% [█░░░░░░░░░] │ トークン: 47.4k / 256.0k [█░░░░░░░░░] │ キャッシュ命中: 94.4% [█████████░]
 五時間残量: 88% [████████░░] │ 五時間リセット: 4h 50m │ 五時間リセット時刻: 15:50
 七日間残量: 78% [███████░░░] │ 七日間リセット: 4d 5h │ 七日間リセット時刻: 2026/10/18 16:00
 
 版管理状態: 変更なし │ 版管理種別: git │ 🔀 main
 📁 antigravity-cli-statusline │ パス: /Users/andyawd/Project/antigravity-cli-statusline
 
-⚙️ Accept-edits │ 💬 c5168b1c │ 💾 279MB │ Agy CLI バージョン: v1.5.10 │ Agy 2.0 バージョン: v2.34.0 │ ステータスライン版: v2.1.4
+⚙️ Accept-edits │ 💬 c5168b1c │ 会話タイトル: Statusline Refactor
+💾 279MB │ Agy CLI バージョン: v1.5.10 │ Agy 2.0 バージョン: v2.34.0 │ ステータスライン版: v2.2.0
 ```
 
 `plugin-update`（`#36`）が有効で新しい GitHub Release が利用可能な場合、指定した配置位置に 2 行の更新案内が独立表示されます（ターミナルで `agy plugin install` を実行すると表示バージョンが追いつき警告は消えます。古い CLI フックスクリプトを同期する場合は Antigravity 2.0 の「2.0 ＋ CLI に同期適用」または CLI の `/antigravity-cli-statusline:agy-cli-statusline` を実行するか、`node skills/agy-cli-statusline/scripts/diagnose-statusline.mjs` でバージョン差を確認してください）：
 
 ```text
-⚠️ ステータスラインの新バージョンが利用可能です（現在 v2.1.3 → 最新 v2.1.4）。以下のコマンドで更新してください：
+⚠️ ステータスラインの新バージョンが利用可能です（現在 v2.1.4 → 最新 v2.2.0）。以下のコマンドで更新してください：
 agy plugin install https://github.com/AndyAWD/antigravity-cli-statusline
 ```
 
-絵文字スタイル（`e36` / `e:plugin-update`）では、1 行目が `🆕 v2.1.3 → v2.1.4` のコンパクト表示になり、2 行目に更新コマンドが独立出力されます。最新バージョンの場合は自動的に非表示となり、先頭・末尾の純粋な空白行もトリムされます。
+絵文字スタイル（`e36` / `e:plugin-update`）では、1 行目が `🆕 v2.1.4 → v2.2.0` のコンパクト表示になり、2 行目に更新コマンドが独立出力されます。最新バージョンの場合は自動的に非表示となり、先頭・末尾の純粋な空白行もトリムされます。
 
 ## コントリビューション
 

@@ -177,7 +177,7 @@ function getScenarios(lang) {
     gitBranch: 'main',
     cliVersion: 'v1.5.10',
     appVersion: 'v2.34.0',
-    pluginVersion: 'v2.1.4',
+    pluginVersion: 'v2.2.0',
     conversationIdShort: '557d1ccd',
     conversationTitle: '',
     sandboxEnabled: false,
