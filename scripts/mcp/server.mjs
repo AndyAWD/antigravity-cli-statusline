@@ -172,7 +172,7 @@ export class StatuslineMcpHandler {
                 uiSessionToken: { type: 'string' },
                 action: {
                   type: 'string',
-                  enum: ['save-panel', 'save-both', 'save-prefs', 'reset-from-cli', 'parse-order-expression']
+                  enum: ['save-panel', 'save-both', 'save-prefs', 'save-lang', 'reset-from-cli', 'parse-order-expression']
                 },
                 layout: { type: 'object' },
                 panelPrefs: { type: 'object' },

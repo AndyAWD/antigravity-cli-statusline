@@ -277,11 +277,22 @@ export class StatuslineService {
 
   async _readPanelPreferencesAsync() {
     const p = path.join(this.pluginDataDir, 'panel-preferences.json');
-    const saved = await readJsonSafeAsync(p);
+    const [saved, st] = await Promise.all([
+      readJsonSafeAsync(p),
+      fsPromises.stat(p).catch(() => null)
+    ]);
+    const rawLang = (typeof saved?.langOverride === 'string' && saved.langOverride.trim())
+      ? normalizeLanguage(saved.langOverride)
+      : '';
+    const langOverride = SUPPORTED_LOCALES.includes(rawLang) ? rawLang : '';
+    const layoutSource = saved?.layoutSource === 'panel-only' ? 'panel-only' : '';
     return {
       version: 1,
       hasCustomLayout: Boolean(saved?.hasCustomLayout),
       layout: saved?.layout || null,
+      layoutSource,
+      langOverride,
+      prefsMtimeMs: (st && Number.isFinite(st.mtimeMs)) ? Math.round(st.mtimeMs) : 0,
       viewDensity: saved?.viewDensity === 'strip' ? 'strip' : 'cards',
       autoRefreshSec: [0, 5, 15, 30].includes(Number(saved?.autoRefreshSec)) ? Number(saved.autoRefreshSec) : 15,
       maskEmail: Boolean(saved?.maskEmail)
@@ -372,21 +383,27 @@ export class StatuslineService {
       });
     }
     const hookMap = {};
-    for (const sourceData of [cliHookSessionsData, hookSessionsData]) {
+    for (const [sourceProductHint, sourceData] of [
+      ['antigravity-cli', cliHookSessionsData],
+      ['', hookSessionsData]
+    ]) {
       const rawMap = sourceData?.sessions;
       if (!rawMap || typeof rawMap !== 'object' || Array.isArray(rawMap)) continue;
       for (const [id, hs] of Object.entries(rawMap)) {
         if (!hs || typeof hs !== 'object') continue;
         const prevHs = hookMap[id];
         if (!prevHs || Number(hs.updatedAt || 0) >= Number(prevHs.updatedAt || 0)) {
-          hookMap[id] = hs;
+          hookMap[id] = { ...hs, _sourceProductHint: sourceProductHint };
         }
       }
     }
-    await Promise.all(Object.entries(hookMap).map(async ([id, hs]) => {
-      if (!hs || typeof hs !== 'object') return;
+    await Promise.all(Object.entries(hookMap).map(async ([id, hsWithHint]) => {
+      if (!hsWithHint || typeof hsWithHint !== 'object') return;
+      const { _sourceProductHint, ...hs } = hsWithHint;
       const prev = sessionMap.get(id) || {};
-      const product = prev.product || inferProductFromPath(hs.transcriptPath, hs.artifactDirectoryPath);
+      const inferred = inferProductFromPath(hs.transcriptPath, hs.artifactDirectoryPath);
+      const product = prev.product ||
+        (inferred !== 'antigravity' ? inferred : (_sourceProductHint || inferred));
       const hasLocalFiles = prev.hasLocalFiles ||
         await pathExistsAsync(hs.transcriptPath) ||
         await pathExistsAsync(hs.artifactDirectoryPath);
@@ -529,9 +546,37 @@ export class StatuslineService {
       barLength: cliSettings?.ui?.footer?.barLength || 10
     });
 
-    const activeLayout = (panelPrefs.hasCustomLayout && panelPrefs.layout)
+    const cliCfgCandidates = [
+      path.join(this.homeDir, '.gemini', 'settings.json'),
+      path.join(this.homeDir, '.gemini', 'antigravity-cli', 'settings.json'),
+      ...(hasWorkspace ? [path.join(projectPath, '.gemini', 'settings.json')] : [])
+    ];
+    const cliStats = await Promise.all(cliCfgCandidates.map(p => fsPromises.stat(p).catch(() => null)));
+    let cliSettingsMtimeMs = 0;
+    for (const st of cliStats) {
+      if (st && Number.isFinite(st.mtimeMs) && st.mtimeMs > cliSettingsMtimeMs) {
+        cliSettingsMtimeMs = Math.round(st.mtimeMs);
+      }
+    }
+
+    const shouldUnlockLegacyCustomLayout = Boolean(
+      panelPrefs.hasCustomLayout &&
+      panelPrefs.layout &&
+      panelPrefs.layoutSource !== 'panel-only' &&
+      cliHasFooter &&
+      cliSettingsMtimeMs > panelPrefs.prefsMtimeMs
+    );
+    const effectiveHasCustomLayout = Boolean(
+      panelPrefs.hasCustomLayout &&
+      panelPrefs.layout &&
+      !shouldUnlockLegacyCustomLayout
+    );
+
+    const activeLayout = effectiveHasCustomLayout
       ? validateCliLayoutInput(panelPrefs.layout)
-      : cliLayout;
+      : (panelPrefs.langOverride
+          ? validateCliLayoutInput({ ...cliLayout, lang: panelPrefs.langOverride })
+          : cliLayout);
 
     if (
       activeLayout.items.includes('conversation-title') &&
@@ -577,25 +622,11 @@ export class StatuslineService {
     }
 
     const { cache, runtimeTelemetry, runtimeTelemetrySource, telemetryStatus } = lsResult;
-    let cliSettingsMtimeMs = 0;
-    if (!isAppProduct) {
-      const cliCfgCandidates = [
-        path.join(this.homeDir, '.gemini', 'settings.json'),
-        path.join(this.homeDir, '.gemini', 'antigravity-cli', 'settings.json'),
-        ...(hasWorkspace ? [path.join(projectPath, '.gemini', 'settings.json')] : [])
-      ];
-      const cliStats = await Promise.all(cliCfgCandidates.map(p => fsPromises.stat(p).catch(() => null)));
-      for (const st of cliStats) {
-        if (st && Number.isFinite(st.mtimeMs) && st.mtimeMs > cliSettingsMtimeMs) {
-          cliSettingsMtimeMs = Math.round(st.mtimeMs);
-        }
-      }
-    }
     const runtimePlannerModel = resolveRuntimeSessionPlannerRef({
       session: activeSession,
       transcript: transcriptSummary,
       appModelState: isAppProduct ? appModelState : null,
-      settingsTimestampMs: cliSettingsMtimeMs,
+      settingsTimestampMs: isAppProduct ? 0 : cliSettingsMtimeMs,
       cache
     });
 
@@ -779,7 +810,7 @@ export class StatuslineService {
     const snapshot = {
       layout: activeLayout,
       cliLayout,
-      hasCustomLayout: panelPrefs.hasCustomLayout,
+      hasCustomLayout: effectiveHasCustomLayout,
       panelPrefs: {
         viewDensity: panelPrefs.viewDensity,
         autoRefreshSec: panelPrefs.autoRefreshSec,
@@ -910,8 +941,25 @@ export class StatuslineService {
     if (action === 'reset-from-cli') {
       nextPrefs.hasCustomLayout = false;
       nextPrefs.layout = null;
+      nextPrefs.layoutSource = '';
+      nextPrefs.langOverride = '';
       await this._writePanelPreferencesAsync(nextPrefs);
       return { ok: true, action };
+    }
+
+    if (action === 'save-lang') {
+      const rawLang = typeof layout?.lang === 'string' ? normalizeLanguage(layout.lang) : '';
+      const nextLang = SUPPORTED_LOCALES.includes(rawLang) ? rawLang : 'zh-tw';
+      if (nextPrefs.hasCustomLayout && nextPrefs.layout) {
+        nextPrefs.layout = validateCliLayoutInput({ ...nextPrefs.layout, lang: nextLang });
+      } else {
+        nextPrefs.hasCustomLayout = false;
+        nextPrefs.layout = null;
+        nextPrefs.layoutSource = '';
+        nextPrefs.langOverride = nextLang;
+      }
+      await this._writePanelPreferencesAsync(nextPrefs);
+      return { ok: true, action, lang: nextLang };
     }
 
     if (action === 'save-prefs') {
@@ -920,9 +968,6 @@ export class StatuslineService {
     }
 
     const validatedLayout = validateCliLayoutInput(layout || nextPrefs.layout || {});
-    nextPrefs.hasCustomLayout = true;
-    nextPrefs.layout = validatedLayout;
-    await this._writePanelPreferencesAsync(nextPrefs);
 
     let cliSyncResult = null;
     if (action === 'save-both') {
@@ -966,6 +1011,26 @@ export class StatuslineService {
           hookVersion: hookSyncBefore.hookVersion
         }
       };
+
+      const anyCliUpdated = Array.isArray(syncOut.results) && syncOut.results.some(r => r && r.updated);
+      if (anyCliUpdated) {
+        nextPrefs.hasCustomLayout = false;
+        nextPrefs.layout = null;
+        nextPrefs.layoutSource = '';
+        nextPrefs.langOverride = '';
+      } else {
+        nextPrefs.hasCustomLayout = true;
+        nextPrefs.layout = validatedLayout;
+        nextPrefs.layoutSource = 'panel-only';
+        nextPrefs.langOverride = '';
+      }
+      await this._writePanelPreferencesAsync(nextPrefs);
+    } else {
+      nextPrefs.hasCustomLayout = true;
+      nextPrefs.layout = validatedLayout;
+      nextPrefs.layoutSource = 'panel-only';
+      nextPrefs.langOverride = '';
+      await this._writePanelPreferencesAsync(nextPrefs);
     }
 
     return {

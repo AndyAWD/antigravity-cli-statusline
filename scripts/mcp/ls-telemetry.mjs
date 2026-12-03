@@ -1,6 +1,4 @@
 import fs from 'node:fs';
-import http from 'node:http';
-import https from 'node:https';
 import os from 'node:os';
 import path from 'node:path';
 import {
@@ -24,7 +22,8 @@ import {
   mergeRuntimeTelemetry,
   parseHostPort,
   parseModelPools,
-  parseUserStatusModels
+  parseUserStatusModels,
+  requestConversation
 } from '../../skills/agy-cli-statusline/scripts/lib/collectors/ls-rpc.mjs';
 import {
   normalizeUsageSnapshot
@@ -36,69 +35,11 @@ import {
   readJsonSafeAsync,
   writeFileAndVerifyNoBOM
 } from '../../skills/agy-cli-statusline/scripts/lib/core/fs-utils.mjs';
+import {
+  sanitizeConversationTitle
+} from '../../skills/agy-cli-statusline/scripts/lib/renderers/ansi.mjs';
 
-export { extractConversationTitle, extractDetailedRuntimeContext, mergeRuntimeTelemetry, parseHostPort };
-
-function sendConversationRpcOnce(host, port, csrfToken, conversationId, useHttps = false) {
-  return new Promise((resolve, reject) => {
-    const client = useHttps ? https : http;
-    const postData = JSON.stringify({ conversationId });
-    const options = {
-      hostname: host || '127.0.0.1',
-      port,
-      path: '/product.v1.ConversationService/GetConversation',
-      method: 'POST',
-      rejectUnauthorized: false,
-      timeout: 2000,
-      headers: {
-        'Accept': 'application/json',
-        'Content-Type': 'application/json',
-        'Connect-Protocol-Version': '1',
-        'x-antigravity-csrf-token': csrfToken || '',
-        'X-Codeium-Csrf-Token': csrfToken || '',
-        'Content-Length': Buffer.byteLength(postData)
-      }
-    };
-
-    const req = client.request(options, (res) => {
-      let data = '';
-      res.on('data', (chunk) => { data += chunk; });
-      res.on('end', () => {
-        if (res.statusCode >= 200 && res.statusCode < 300) {
-          try {
-            resolve(JSON.parse(data));
-          } catch (e) {
-            reject(e);
-          }
-        } else {
-          reject(new Error(`HTTP ${res.statusCode}`));
-        }
-      });
-    });
-    req.on('error', (e) => reject(e));
-    req.on('timeout', () => { req.destroy(); reject(new Error('timeout')); });
-    req.write(postData);
-    req.end();
-  });
-}
-
-/**
- * 向本機 Language Server 請求單一對話的中繼資料與標題（帶 x-antigravity-csrf-token）。
- * @param {number} port
- * @param {string} csrfToken
- * @param {string} conversationId
- * @param {string} [host='127.0.0.1']
- * @param {boolean} [preferHttps=true]
- * @returns {Promise<object>}
- */
-export function requestConversation(port, csrfToken, conversationId, host = '127.0.0.1', preferHttps = true) {
-  return sendConversationRpcOnce(host, port, csrfToken, conversationId, preferHttps).catch((err) => {
-    if (err?.message && err.message.startsWith('HTTP ')) {
-      throw err;
-    }
-    return sendConversationRpcOnce(host, port, csrfToken, conversationId, !preferHttps);
-  });
-}
+export { extractConversationTitle, extractDetailedRuntimeContext, mergeRuntimeTelemetry, parseHostPort, requestConversation };
 
 const MAX_CONTEXT_CACHE_ENTRIES = 20;
 const runtimeCursorCache = new Map();
@@ -286,6 +227,15 @@ async function readCliCtxTelemetryFallbackAsync(homeDir, conversationId) {
   };
 }
 
+async function readCliCtxTitleFallbackAsync(homeDir, conversationId) {
+  const safeConvId = sanitizeConversationId(conversationId);
+  if (!homeDir || !safeConvId) return '';
+  const cliCtxPath = path.join(homeDir, '.gemini', 'tmp', `ctx_${safeConvId}.json`);
+  const cliCtx = await readJsonSafeAsync(cliCtxPath);
+  if (!cliCtx || typeof cliCtx !== 'object') return '';
+  return sanitizeConversationTitle(cliCtx.conversation_title);
+}
+
 /**
  * 唯讀隔離版語言伺服器遙測採集器：
  * - 絕不寫入或刪除 ~/.gemini/tmp/*（CLI 檔案僅做唯讀退讓）。
@@ -337,11 +287,16 @@ export async function collectLsTelemetryAsync({
       }
     }
     let resolvedConversationTitle = liveConversationTitle;
-    if (!convRpcSucceeded && includeConversationTitle && conversationId && pluginDataDir) {
-      const cachedContextEntry = await readContextCacheEntryAsync(pluginDataDir, conversationId);
-      resolvedConversationTitle = typeof cachedContextEntry?.conversationTitle === 'string'
-        ? cachedContextEntry.conversationTitle.trim()
-        : '';
+    if (!convRpcSucceeded && includeConversationTitle && conversationId) {
+      if (pluginDataDir) {
+        const cachedContextEntry = await readContextCacheEntryAsync(pluginDataDir, conversationId);
+        resolvedConversationTitle = typeof cachedContextEntry?.conversationTitle === 'string'
+          ? cachedContextEntry.conversationTitle.trim()
+          : '';
+      }
+      if (!resolvedConversationTitle && sessionProduct !== 'antigravity') {
+        resolvedConversationTitle = await readCliCtxTitleFallbackAsync(homeDir, conversationId);
+      }
     }
     return { conversationTitle: resolvedConversationTitle };
   }
@@ -355,6 +310,7 @@ export async function collectLsTelemetryAsync({
   let conversationNotFound = false;
   let lsReachable = false;
   let warning = '';
+  const attemptedTitleKeys = new Set();
 
   for (const cand of candidates) {
     const { host, port } = parseHostPort(cand.lsAddr);
@@ -366,6 +322,9 @@ export async function collectLsTelemetryAsync({
       !convRpcSucceeded &&
       !(sessionProduct === 'antigravity' && cand.source === 'cli_ls_env')
     );
+    if (shouldFetchTitle) {
+      attemptedTitleKeys.add(`${cand.lsAddr}|${cand.csrfToken}`);
+    }
 
     let statusErr = null;
     const [statusRes, summaryRes, modelsRes, pagedRuntime, convRes] = await Promise.all([
@@ -462,6 +421,25 @@ export async function collectLsTelemetryAsync({
     break;
   }
 
+  // 若主候選 LS 已回應配額／遙測但未取回標題，向其餘尚未嘗試之合法候選 LS 補查 GetConversation
+  if (includeConversationTitle && conversationId && !convRpcSucceeded) {
+    for (const cand of candidates) {
+      const key = `${cand.lsAddr}|${cand.csrfToken}`;
+      if (attemptedTitleKeys.has(key)) continue;
+      if (sessionProduct === 'antigravity' && cand.source === 'cli_ls_env') continue;
+      const { host, port } = parseHostPort(cand.lsAddr);
+      if (isNaN(port) || port <= 0 || !host) continue;
+      const convRes = await Promise.resolve(
+        requestConversationFn(port, cand.csrfToken, conversationId, host, cand.preferHttps)
+      ).catch(() => null);
+      if (convRes) {
+        convRpcSucceeded = true;
+        liveConversationTitle = extractConversationTitle(convRes);
+        break;
+      }
+    }
+  }
+
   const shouldClearCachedTitle = Boolean(convRpcSucceeded && !liveConversationTitle);
   if ((runtimeTelemetry || liveConversationTitle || shouldClearCachedTitle) && conversationId && pluginDataDir) {
     await persistContextCacheEntryAsync(pluginDataDir, conversationId, runtimeTelemetry, liveConversationTitle, shouldClearCachedTitle);
@@ -501,11 +479,14 @@ export async function collectLsTelemetryAsync({
     }
   }
 
-  const resolvedConversationTitle = convRpcSucceeded
+  let resolvedConversationTitle = convRpcSucceeded
     ? liveConversationTitle
     : (includeConversationTitle && typeof cachedContextEntry?.conversationTitle === 'string'
         ? cachedContextEntry.conversationTitle.trim()
         : '');
+  if (!convRpcSucceeded && !resolvedConversationTitle && includeConversationTitle && conversationId && sessionProduct !== 'antigravity') {
+    resolvedConversationTitle = await readCliCtxTitleFallbackAsync(homeDir, conversationId);
+  }
 
   if (liveData) {
     if (pluginQuotaCachePath) {

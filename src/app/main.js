@@ -39,7 +39,9 @@ const state = {
   refreshTimer: null,
   countdownTimer: null,
   dragState: null,
-  toastTimer: null
+  toastTimer: null,
+  breakdownOpen: false,
+  advDetailsOpen: false
 };
 
 function el(tag, attrs = {}, children = []) {
@@ -831,7 +833,7 @@ function renderMonitorView(root, snap, t) {
         else if (g.key === 'quota' || g.key === 'quota-bar' || g.key === 'quota+bar') barPct = snap.quotas.shortTerm.remainingPct;
         else if (g.key.startsWith('context-used')) barPct = snap.context.usedPct;
         else if (g.key.startsWith('token-count')) barPct = snap.context.tokenPct ?? snap.context.usedPct;
-        else if (g.key.startsWith('cache-hit-rate') && typeof snap.context?.cacheHitRate === 'number') {
+        else if (g.key.startsWith('cache-hit') && typeof snap.context?.cacheHitRate === 'number') {
           barPct = snap.context.cacheHitRate;
         }
 
@@ -902,6 +904,10 @@ function renderMonitorView(root, snap, t) {
       }),
       usageEl
     ]);
+    details.open = Boolean(state.breakdownOpen);
+    details.addEventListener('toggle', () => {
+      state.breakdownOpen = details.open;
+    });
     root.appendChild(details);
   }
 }
@@ -1119,6 +1125,10 @@ function renderEditorDrawer(root, snap, t) {
     advRow,
     impExpRow
   ]);
+  advDetails.open = Boolean(state.advDetailsOpen);
+  advDetails.addEventListener('toggle', () => {
+    state.advDetailsOpen = advDetails.open;
+  });
   drawer.appendChild(advDetails);
   root.appendChild(drawer);
 
@@ -1268,7 +1278,7 @@ function render() {
       const nextLang = e.target.value;
       if (!state.editMode) {
         state.editLang = nextLang;
-        await saveConfigAction('save-panel');
+        await saveConfigAction('save-lang');
         await callToolSafe('statusline_dashboard', getDashboardArgs({ forceRefresh: true }));
       } else {
         if (nextLang !== state.editLang) {
