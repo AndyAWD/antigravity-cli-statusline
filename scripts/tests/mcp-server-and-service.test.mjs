@@ -2162,3 +2162,447 @@ test('collectLsTelemetryAsync queries fallback LS candidate for GetConversation 
     fs.rmSync(tmpHome, { recursive: true, force: true });
   }
 });
+
+test('collectLsTelemetryAsync discards stale quota cache when switching accounts (Issue #49)', async () => {
+  resetLsTelemetryMemoryCache();
+  const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-ls-acct-switch-'));
+  const pluginData = path.join(tmpHome, 'plugin_data');
+  let activeAccount = 'A';
+  const now = Date.now();
+  const resetA = new Date(now + (6 * 24 + 2) * 3600 * 1000).toISOString();
+  const resetB = new Date(now + (4 * 24 + 11) * 3600 * 1000).toISOString();
+
+  const server = http.createServer((req, res) => {
+    let body = '';
+    req.on('data', c => { body += c; });
+    req.on('end', () => {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      if (req.url === '/exa.language_server_pb.LanguageServerService/GetUserStatus') {
+        res.end(JSON.stringify({
+          userStatus: activeAccount === 'A'
+            ? { email: 'accountA@example.com', userTier: { name: 'Google AI Ultra' }, planStatus: { tier: 'ultra' } }
+            : { email: 'accountB@example.com', userTier: { name: 'Google AI Pro' }, planStatus: {} }
+        }));
+        return;
+      }
+      if (req.url === '/exa.language_server_pb.LanguageServerService/RetrieveUserQuotaSummary') {
+        res.end(JSON.stringify({
+          groups: activeAccount === 'A'
+            ? [{
+                buckets: [
+                  { bucketId: 'gemini-5h', window: '5h', remainingFraction: 0.95, resetTime: resetA },
+                  { bucketId: 'gemini-weekly', window: 'weekly', remainingFraction: 1.0, resetTime: resetA },
+                  { bucketId: '3p-weekly', window: 'weekly', remainingFraction: 0.2, resetTime: resetA }
+                ]
+              }]
+            : [{
+                buckets: [
+                  { bucketId: 'gemini-5h', window: '5h', remainingFraction: 0.72, resetTime: resetB },
+                  { bucketId: 'gemini-weekly', window: 'weekly', remainingFraction: 0.338, resetTime: resetB }
+                ]
+              }]
+        }));
+        return;
+      }
+      res.end(JSON.stringify({}));
+    });
+  });
+
+  try {
+    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+    const port = server.address().port;
+    fs.mkdirSync(pluginData, { recursive: true });
+    const env = { ANTIGRAVITY_LS_ADDRESS: `127.0.0.1:${port}`, ANTIGRAVITY_CSRF_TOKEN: 'tok-acct' };
+
+    const resA = await collectLsTelemetryAsync({
+      homeDir: tmpHome,
+      pluginDataDir: pluginData,
+      conversationId: 'conv-acct-a',
+      env,
+      requestTrajectoryGeneratorMetadataFn: async () => ({ generatorMetadata: [] })
+    });
+    assert.equal(resA.cache.email, 'accountA@example.com');
+    assert.equal(resA.cache.weekly.gemini.remaining_percentage, 100);
+    assert.equal(resA.cache.weekly['3p'].remaining_percentage, 20);
+
+    activeAccount = 'B';
+    const resB = await collectLsTelemetryAsync({
+      homeDir: tmpHome,
+      pluginDataDir: pluginData,
+      conversationId: 'conv-acct-b',
+      env,
+      requestTrajectoryGeneratorMetadataFn: async () => ({ generatorMetadata: [] })
+    });
+    assert.equal(resB.cache.email, 'accountB@example.com');
+    assert.equal(resB.cache.planTier, 'Google AI Pro');
+    assert.ok(Math.abs(resB.cache.weekly.gemini.remaining_percentage - 33.8) < 1e-6);
+    assert.equal(resB.cache.weekly.gemini.reset_time, resetB);
+    assert.equal(resB.cache.weekly['3p'], undefined, '2.0 quota_cache must discard Account A 3p bucket on account switch');
+
+    const persisted = JSON.parse(fs.readFileSync(path.join(pluginData, 'quota_cache.json'), 'utf8'));
+    assert.equal(persisted.email, 'accountB@example.com');
+    assert.ok(Math.abs(persisted.weekly.gemini.remaining_percentage - 33.8) < 1e-6);
+    assert.equal(persisted.weekly['3p'], undefined);
+    assert.equal(fs.existsSync(path.join(tmpHome, '.gemini', 'tmp')), false, '2.0 collector must never create ~/.gemini/tmp');
+  } finally {
+    await new Promise(resolve => server.close(resolve));
+    resetLsTelemetryMemoryCache();
+    fs.rmSync(tmpHome, { recursive: true, force: true });
+  }
+});
+
+test('collectLsTelemetryAsync backfills tokenBreakdown during streaming vacuum, supports cli_plugin_data and multi-candidate titles, and never rewinds cursor', async () => {
+  resetLsTelemetryMemoryCache();
+  const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-breakdown-title-fix-'));
+  const pluginData = path.join(tmpHome, '.gemini', 'antigravity', 'plugin_data', 'antigravity-cli-statusline');
+  const cliPluginData = path.join(tmpHome, '.gemini', 'antigravity-cli', 'plugin_data', 'antigravity-cli-statusline');
+  try {
+    fs.mkdirSync(pluginData, { recursive: true });
+    fs.mkdirSync(cliPluginData, { recursive: true });
+    fs.mkdirSync(path.join(tmpHome, '.gemini', 'tmp'), { recursive: true });
+
+    const convId = 'conv-stream-vacuum-1';
+    const sampleBreakdown = [
+      { name: 'System Prompt', type: 'TOKEN_TYPE_SYSTEM_PROMPT', numTokens: 5400 },
+      { name: 'Chat Messages', type: 'TOKEN_TYPE_CHAT_MESSAGES', numTokens: 42000 }
+    ];
+    fs.writeFileSync(path.join(pluginData, 'context_cache.json'), JSON.stringify({
+      version: 1,
+      contexts: {
+        [convId]: {
+          maxContextTokens: 512000,
+          estimatedTokensUsed: 47400,
+          modelDisplayName: 'Gemini 4 Neon',
+          usage: { inputTokens: 1200, outputTokens: 200, thinkingOutputTokens: 50, responseOutputTokens: 150, cacheReadTokens: 46200, cacheCreationTokens: 0 },
+          usageUpdatedAt: 1700000001000,
+          tokenBreakdown: sampleBreakdown,
+          updatedAt: Date.now()
+        }
+      }
+    }), 'utf8');
+
+    fs.writeFileSync(path.join(pluginData, 'ls_env.json'), JSON.stringify({
+      ls_address: '127.0.0.1:42001',
+      csrf_token: 'app-tok'
+    }), 'utf8');
+    fs.writeFileSync(path.join(cliPluginData, 'ls_env.json'), JSON.stringify({
+      ls_address: '127.0.0.1:42002',
+      csrf_token: 'cli-plugin-tok'
+    }), 'utf8');
+
+    // 1. Streaming step strips tokenBreakdown -> collectLsTelemetryAsync must backfill from context_cache.json immediately
+    const seenOffsets = [];
+    let failRpc = false;
+    const resStream = await collectLsTelemetryAsync({
+      homeDir: tmpHome,
+      pluginDataDir: pluginData,
+      conversationId: convId,
+      env: {},
+      includeConversationTitle: true,
+      sessionProduct: 'antigravity-cli',
+      requestTrajectoryGeneratorMetadataFn: async (_p, _tok, _cid, offset) => {
+        seenOffsets.push(offset);
+        if (failRpc) throw new Error('timeout');
+        return {
+          generatorMetadata: [{
+            chatModel: {
+              model: 'MODEL_PLACEHOLDER_M535',
+              modelDisplayName: 'Gemini 4 Neon',
+              chatStartMetadata: { contextWindowMetadata: { maxContextTokens: 512000, estimatedTokensUsed: 49000 } }
+            }
+          }]
+        };
+      },
+      // 2. First LS returns HTTP 200 empty title -> must continue to cli_plugin_data LS candidate
+      requestConversationFn: async (port) => {
+        if (port === 42001) return { annotations: { title: '' }, state: { summary: '' } };
+        return { annotations: { title: 'Resolved From CLI Plugin LS' } };
+      }
+    });
+    assert.equal(resStream.runtimeTelemetry.estimatedTokensUsed, 49000);
+    assert.deepEqual(resStream.runtimeTelemetry.tokenBreakdown, sampleBreakdown, 'Live runtimeTelemetry must retain tokenBreakdown from context_cache during streaming');
+    assert.equal(resStream.runtimeTelemetry.usage.cacheReadTokens, 46200);
+    assert.equal(resStream.conversationTitle, 'Resolved From CLI Plugin LS');
+
+    // 3. Subsequent failed RPC must NOT rewind nextOffset cursor to 0
+    failRpc = true;
+    await collectLsTelemetryAsync({
+      homeDir: tmpHome,
+      pluginDataDir: pluginData,
+      conversationId: convId,
+      env: {},
+      sessionProduct: 'antigravity-cli',
+      requestTrajectoryGeneratorMetadataFn: async (_p, _tok, _cid, offset) => {
+        seenOffsets.push(offset);
+        throw new Error('transient error');
+      }
+    });
+    assert.equal(seenOffsets[1], 0);
+    failRpc = false;
+    // Wait until a real cursor > 1 advances
+    await collectLsTelemetryAsync({
+      homeDir: tmpHome,
+      pluginDataDir: pluginData,
+      conversationId: convId,
+      env: {},
+      requestTrajectoryGeneratorMetadataFn: async () => ({
+        generatorMetadata: [
+          { chatModel: { modelDisplayName: 'Gemini 4 Neon', chatStartMetadata: { contextWindowMetadata: { estimatedTokensUsed: 50000 } } } },
+          { chatModel: { modelDisplayName: 'Gemini 4 Neon', chatStartMetadata: { contextWindowMetadata: { estimatedTokensUsed: 51000 } } } }
+        ]
+      })
+    });
+    failRpc = true;
+    await collectLsTelemetryAsync({
+      homeDir: tmpHome,
+      pluginDataDir: pluginData,
+      conversationId: convId,
+      env: {},
+      requestTrajectoryGeneratorMetadataFn: async (_p, _tok, _cid, offset) => {
+        seenOffsets.push(offset);
+        throw new Error('transient error');
+      }
+    });
+    failRpc = false;
+    await collectLsTelemetryAsync({
+      homeDir: tmpHome,
+      pluginDataDir: pluginData,
+      conversationId: convId,
+      env: {},
+      requestTrajectoryGeneratorMetadataFn: async (_p, _tok, _cid, offset) => {
+        seenOffsets.push(offset);
+        return { generatorMetadata: [] };
+      }
+    });
+    assert.ok(seenOffsets[seenOffsets.length - 1] >= 1, `Cursor must not rewind to 0 after transient failure, seenOffsets=${JSON.stringify(seenOffsets)}`);
+
+    // 4. cli_ctx fallback also merges tokenBreakdown from context_cache.json
+    resetLsTelemetryMemoryCache();
+    fs.rmSync(path.join(pluginData, 'ls_env.json'), { force: true });
+    fs.rmSync(path.join(cliPluginData, 'ls_env.json'), { force: true });
+    fs.writeFileSync(path.join(pluginData, 'context_cache.json'), JSON.stringify({
+      version: 1,
+      contexts: {
+        'conv-cli-ctx-tb': {
+          tokenBreakdown: sampleBreakdown,
+          updatedAt: Date.now()
+        }
+      }
+    }), 'utf8');
+    fs.writeFileSync(path.join(tmpHome, '.gemini', 'tmp', 'ctx_conv-cli-ctx-tb.json'), JSON.stringify({
+      total_input_tokens: 18000,
+      runtime_max_context_tokens: 512000
+    }), 'utf8');
+    const resCliCtx = await collectLsTelemetryAsync({
+      homeDir: tmpHome,
+      pluginDataDir: pluginData,
+      conversationId: 'conv-cli-ctx-tb',
+      env: {},
+      sessionProduct: 'antigravity-cli'
+    });
+    assert.equal(resCliCtx.runtimeTelemetrySource, 'cli_ctx');
+    assert.deepEqual(resCliCtx.runtimeTelemetry.tokenBreakdown, sampleBreakdown);
+
+    // 5. Cross-product isolation & multi-candidate runtime follow-up
+    resetLsTelemetryMemoryCache();
+    fs.writeFileSync(path.join(pluginData, 'ls_env.json'), JSON.stringify({ ls_address: '127.0.0.1:42101', csrf_token: 'app-tok-2' }), 'utf8');
+    fs.writeFileSync(path.join(cliPluginData, 'ls_env.json'), JSON.stringify({ ls_address: '127.0.0.1:42102', csrf_token: 'cli-tok-2' }), 'utf8');
+    // CLI session where app LS 42101 answers quota (simulated via notFound=404 runtime or quota) -> must follow up on 42102 for runtimeTelemetry
+    const runtimeQueriedPorts = [];
+    const resCliRuntimeFollowup = await collectLsTelemetryAsync({
+      homeDir: tmpHome,
+      pluginDataDir: pluginData,
+      conversationId: 'conv-cli-follow-runtime',
+      env: {},
+      includeConversationTitle: true,
+      sessionProduct: 'antigravity-cli',
+      requestTrajectoryGeneratorMetadataFn: async (port) => {
+        runtimeQueriedPorts.push(port);
+        if (port === 42101) throw new Error('HTTP 404');
+        return {
+          generatorMetadata: [{
+            chatModel: {
+              modelDisplayName: 'Gemini 4 Carbon',
+              chatStartMetadata: { contextWindowMetadata: { maxContextTokens: 512000, estimatedTokensUsed: 22222 } }
+            }
+          }]
+        };
+      },
+      requestConversationFn: async (port) => {
+        if (port === 42101) throw new Error('HTTP 404');
+        return { annotations: { title: 'CLI Followup Title' } };
+      }
+    });
+    assert.deepEqual(runtimeQueriedPorts, [42101, 42102]);
+    assert.equal(resCliRuntimeFollowup.conversationNotFound, false);
+    assert.equal(resCliRuntimeFollowup.runtimeTelemetry.estimatedTokensUsed, 22222);
+    assert.equal(resCliRuntimeFollowup.runtimeTelemetrySource, 'live');
+    assert.equal(resCliRuntimeFollowup.conversationTitle, 'CLI Followup Title');
+
+    // App session must NEVER query cli_plugin_data LS for GetConversation OR trajectory metadata
+    resetLsTelemetryMemoryCache();
+    fs.rmSync(path.join(pluginData, 'ls_env.json'), { force: true });
+    let appOnCliCalls = 0;
+    const resAppIsolated = await collectLsTelemetryAsync({
+      homeDir: tmpHome,
+      pluginDataDir: pluginData,
+      conversationId: 'conv-app-isolated-1',
+      env: {},
+      includeConversationTitle: true,
+      sessionProduct: 'antigravity',
+      requestTrajectoryGeneratorMetadataFn: async () => { appOnCliCalls++; throw new Error('HTTP 404'); },
+      requestConversationFn: async () => { appOnCliCalls++; return { annotations: { title: 'Leak' } }; }
+    });
+    assert.equal(appOnCliCalls, 0);
+    assert.equal(resAppIsolated.conversationNotFound, false);
+  } finally {
+    resetLsTelemetryMemoryCache();
+    fs.rmSync(tmpHome, { recursive: true, force: true });
+  }
+});
+
+test('StatuslineService ignores subagent/stale latestConversationId in autoFollow, infers CLI product fallback, merges CLI workspaces in save-both, and StatuslineMcpHandler prioritizes root_conversation_id', async () => {
+  const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-svc-subagent-ws-'));
+  const pluginData = path.join(tmpHome, '.gemini', 'antigravity', 'plugin_data', 'antigravity-cli-statusline');
+  const cliPluginData = path.join(tmpHome, '.gemini', 'antigravity-cli', 'plugin_data', 'antigravity-cli-statusline');
+  const cliProjectDir = path.join(tmpHome, 'cli-workspace-proj');
+  try {
+    fs.mkdirSync(pluginData, { recursive: true });
+    fs.mkdirSync(cliPluginData, { recursive: true });
+    fs.mkdirSync(path.join(cliProjectDir, '.gemini'), { recursive: true });
+    fs.mkdirSync(path.join(tmpHome, '.gemini', 'antigravity-cli'), { recursive: true });
+    fs.mkdirSync(path.join(tmpHome, '.gemini', 'tmp'), { recursive: true });
+
+    const rootConvId = '11111111-1111-1111-1111-111111111111';
+    const subConvId = '22222222-2222-2222-2222-222222222222';
+    const staleLatestId = '33333333-3333-3333-3333-333333333333';
+    const rootBrain = path.join(tmpHome, '.gemini', 'antigravity', 'brain', rootConvId);
+    fs.mkdirSync(path.join(rootBrain, '.system_generated', 'logs'), { recursive: true });
+    fs.writeFileSync(path.join(rootBrain, '.system_generated', 'logs', 'transcript.jsonl'), JSON.stringify({ type: 'USER_INPUT', content: 'hi' }) + '\n', 'utf8');
+
+    fs.writeFileSync(path.join(pluginData, 'sessions.json'), JSON.stringify({
+      version: 1,
+      latestConversationId: staleLatestId,
+      sessions: {
+        [staleLatestId]: { conversationId: staleLatestId, updatedAt: Date.now() - 600000 },
+        [subConvId]: { conversationId: subConvId, isSubagent: true, rootConversationId: rootConvId, updatedAt: Date.now() + 5000 },
+        [rootConvId]: { conversationId: rootConvId, transcriptPath: path.join(rootBrain, '.system_generated', 'logs', 'transcript.jsonl'), artifactDirectoryPath: rootBrain, updatedAt: Date.now() }
+      }
+    }), 'utf8');
+
+    const observedConvs = [];
+    const svc = new StatuslineService({
+      homeDir: tmpHome,
+      pluginRootDir: ROOT,
+      pluginDataDir: pluginData,
+      fetchReleaseFn: async () => ({ ok: false }),
+      resolveCliVersionFn: async () => ({ tag: 'v2.1.4' }),
+      resolveAppVersionFn: async () => ({ tag: 'v2.34.0' }),
+      collectLsTelemetryFn: async (opts) => {
+        observedConvs.push({ id: opts.conversationId, product: opts.sessionProduct });
+        return {
+          cache: { shortTerm: {}, weekly: {} },
+          runtimeTelemetry: { tokenBreakdown: [{ name: 'Chat', type: 'T', numTokens: 100 }] },
+          conversationTitle: '',
+          telemetryStatus: { lsConnected: true, lsEnvSource: 'env', source: 'live', warning: '' }
+        };
+      }
+    });
+    const autoSnap = await svc.getDashboardSnapshot({ forceRefresh: true });
+    assert.equal(autoSnap.snapshot.session.conversationId, rootConvId, 'autoFollow must skip subagent & stale latestConversationId and select active root 2.0 session');
+
+    // Explicit CLI conversation with only tmp/ctx_<id>.json infers product='antigravity-cli'
+    const explicitCliId = 'cli-only-explicit-1';
+    fs.writeFileSync(path.join(tmpHome, '.gemini', 'tmp', `ctx_${explicitCliId}.json`), JSON.stringify({ total_input_tokens: 500 }), 'utf8');
+    await svc.getDashboardSnapshot({ conversationId: explicitCliId, forceRefresh: true });
+    assert.deepEqual(observedConvs[observedConvs.length - 1], { id: explicitCliId, product: 'antigravity-cli' });
+
+    // save-both must allow CLI workspace from antigravity-cli/plugin_data/.../sessions.json
+    fs.writeFileSync(path.join(cliPluginData, 'sessions.json'), JSON.stringify({
+      version: 1,
+      sessions: {
+        [explicitCliId]: { conversationId: explicitCliId, workspacePaths: [cliProjectDir], updatedAt: Date.now() }
+      }
+    }), 'utf8');
+    fs.writeFileSync(path.join(cliProjectDir, '.gemini', 'settings.json'), JSON.stringify({
+      ui: { language: 'us', footer: { items: ['model-name'] } }
+    }), 'utf8');
+
+    await svc.saveConfig({
+      action: 'save-both',
+      workspacePath: cliProjectDir,
+      layout: { lang: 'zh-tw', items: ['model-name', 'conversation-title'], itemStyles: {}, labelStyle: 'text' }
+    });
+    const updatedProjSettings = JSON.parse(fs.readFileSync(path.join(cliProjectDir, '.gemini', 'settings.json'), 'utf8'));
+    assert.deepEqual(updatedProjSettings.ui.footer.items, ['model-name', 'conversation-title'], 'save-both must update CLI workspace settings.json allowed by cli_plugin_data sessions.json');
+
+    // StatuslineMcpHandler prioritizes antigravity.google/root_conversation_id over conversation_id
+    let handlerMetaConv = '';
+    const handler = new StatuslineMcpHandler({
+      service: {
+        getDashboardSnapshot: async (opts) => {
+          handlerMetaConv = opts.metaConversationId;
+          return { snapshot: { activeWorkspace: null, config: { language: 'us' }, session: {} }, plainText: 'ok' };
+        }
+      },
+      uiHtml: '<html></html>'
+    });
+    await handler.handleMessage({
+      jsonrpc: '2.0',
+      id: 101,
+      method: 'tools/call',
+      params: {
+        name: 'statusline_dashboard',
+        arguments: {},
+        _meta: {
+          'antigravity.google/conversation_id': 'subagent-conv-id',
+          'antigravity.google/root_conversation_id': 'top-root-conv-id'
+        }
+      }
+    });
+    assert.equal(handlerMetaConv, 'top-root-conv-id');
+
+    // StatuslineService prioritizes root sessions before slice(0, 15) and hides non-active subagents in visibleSessions
+    const manySessions = {
+      [rootConvId]: { conversationId: rootConvId, transcriptPath: path.join(rootBrain, '.system_generated', 'logs', 'transcript.jsonl'), artifactDirectoryPath: rootBrain, updatedAt: Date.now() - 100000 }
+    };
+    for (let i = 0; i < 18; i++) {
+      const sid = `sub-flood-${i}`;
+      manySessions[sid] = { conversationId: sid, isSubagent: true, rootConversationId: rootConvId, updatedAt: Date.now() + 10000 + i };
+    }
+    fs.writeFileSync(path.join(pluginData, 'sessions.json'), JSON.stringify({
+      version: 1,
+      latestConversationId: rootConvId,
+      sessions: manySessions
+    }), 'utf8');
+    const floodSnap = await svc.getDashboardSnapshot({ forceRefresh: true });
+    assert.equal(floodSnap.snapshot.session.conversationId, rootConvId);
+    assert.ok(floodSnap.snapshot.sessions.some(s => s.conversationId === rootConvId), 'Root session must not be evicted by >15 subagents');
+    assert.equal(floodSnap.snapshot.sessions.some(s => s.conversationId.startsWith('sub-flood-')), false, 'Subagents must be excluded from session selector list');
+
+    // Whitespace root_conversation_id falls back to legacy conversation_id
+    await handler.handleMessage({
+      jsonrpc: '2.0',
+      id: 102,
+      method: 'tools/call',
+      params: {
+        name: 'statusline_dashboard',
+        arguments: {},
+        _meta: {
+          'antigravity.google/root_conversation_id': '   ',
+          'antigravity.google/conversation_id': 'fallback-conv-id'
+        }
+      }
+    });
+    assert.equal(handlerMetaConv, 'fallback-conv-id');
+
+    // Frontend source contract: per-conversation breakdown guard, positive usage check & isConnected toggle check
+    const mainJsSrc = fs.readFileSync(path.join(ROOT, 'src', 'app', 'main.js'), 'utf8');
+    assert.match(mainJsSrc, /lastContextByConv/);
+    assert.match(mainJsSrc, /applyIncomingSnapshot/);
+    assert.match(mainJsSrc, /hasPositiveUsageSnapshot/);
+    assert.match(mainJsSrc, /if\s*\(\s*details\.isConnected\s*\)\s*state\.breakdownOpen\s*=\s*details\.open/);
+  } finally {
+    fs.rmSync(tmpHome, { recursive: true, force: true });
+  }
+});

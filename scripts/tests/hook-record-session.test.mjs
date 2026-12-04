@@ -240,3 +240,91 @@ test('record-session.mjs sanitizes incoming conversationTitle / conversation_tit
     fs.rmSync(tmpHome, { recursive: true, force: true });
   }
 });
+
+test('record-session.mjs marks subagent turns via rootConversationId without hijacking latestConversationId', () => {
+  const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-hook-subagent-test-'));
+  const pluginData = path.join(tmpHome, 'plugin_data');
+  try {
+    const rParent = runHook('SessionStart', {
+      conversationId: 'root-conv-1',
+      modelName: 'Gemini 4 Neon'
+    }, {
+      HOME: tmpHome,
+      USERPROFILE: tmpHome,
+      PLUGIN_DATA: pluginData
+    });
+    assert.equal(rParent.status, 0);
+
+    const beforeSub = JSON.parse(fs.readFileSync(path.join(pluginData, 'sessions.json'), 'utf8'));
+    const parentUpdatedBefore = beforeSub.sessions['root-conv-1'].updatedAt;
+
+    const rSub = runHook('PreInvocation', {
+      conversationId: 'subagent-conv-1',
+      rootConversationId: 'root-conv-1',
+      modelName: 'Gemini 4 Flash'
+    }, {
+      HOME: tmpHome,
+      USERPROFILE: tmpHome,
+      PLUGIN_DATA: pluginData
+    });
+    assert.equal(rSub.status, 0);
+
+    const afterSub = JSON.parse(fs.readFileSync(path.join(pluginData, 'sessions.json'), 'utf8'));
+    assert.equal(afterSub.latestConversationId, 'root-conv-1', 'Subagent turn must not overwrite latestConversationId');
+    assert.equal(afterSub.sessions['subagent-conv-1'].isSubagent, true);
+    assert.equal(afterSub.sessions['subagent-conv-1'].rootConversationId, 'root-conv-1');
+    assert.ok(afterSub.sessions['root-conv-1'].updatedAt >= parentUpdatedBefore);
+
+    // Non-subagent turn clears stale subagent markers if same ID acts as root
+    const rReset = runHook('PreInvocation', {
+      conversationId: 'subagent-conv-1',
+      rootConversationId: 'subagent-conv-1',
+      modelName: 'Gemini 4 Flash'
+    }, {
+      HOME: tmpHome,
+      USERPROFILE: tmpHome,
+      PLUGIN_DATA: pluginData
+    });
+    assert.equal(rReset.status, 0);
+    const afterReset = JSON.parse(fs.readFileSync(path.join(pluginData, 'sessions.json'), 'utf8'));
+    assert.equal(afterReset.latestConversationId, 'subagent-conv-1');
+    assert.equal(afterReset.sessions['subagent-conv-1'].isSubagent, undefined);
+    assert.equal(afterReset.sessions['subagent-conv-1'].rootConversationId, undefined);
+
+    // Switching to root-conv-2 while subagent of root-conv-1 stops must keep latestConversationId on root-conv-2
+    const rRoot2 = runHook('SessionStart', {
+      conversationId: 'root-conv-2',
+      modelName: 'Gemini 4 Carbon'
+    }, { HOME: tmpHome, USERPROFILE: tmpHome, PLUGIN_DATA: pluginData });
+    assert.equal(rRoot2.status, 0);
+
+    const beforeLateSub = JSON.parse(fs.readFileSync(path.join(pluginData, 'sessions.json'), 'utf8'));
+    const root1UpdatedBefore = beforeLateSub.sessions['root-conv-1'].updatedAt;
+    const root2UpdatedBefore = beforeLateSub.sessions['root-conv-2'].updatedAt;
+
+    const rLateSub = runHook('Stop', {
+      conversationId: 'subagent-conv-1',
+      rootConversationId: 'root-conv-1',
+      error: 'transient',
+      fullyIdle: true
+    }, { HOME: tmpHome, USERPROFILE: tmpHome, PLUGIN_DATA: pluginData });
+    assert.equal(rLateSub.status, 0);
+
+    const afterLateSub = JSON.parse(fs.readFileSync(path.join(pluginData, 'sessions.json'), 'utf8'));
+    assert.equal(afterLateSub.latestConversationId, 'root-conv-2', 'Background subagent Stop from old root A must not hijack active root B');
+    assert.equal(afterLateSub.sessions['root-conv-1'].updatedAt, root1UpdatedBefore);
+    assert.ok(afterLateSub.sessions['root-conv-2'].updatedAt >= root2UpdatedBefore);
+
+    // Subsequent clean Stop clears stale error field
+    const rCleanStop = runHook('Stop', {
+      conversationId: 'subagent-conv-1',
+      rootConversationId: 'root-conv-1',
+      fullyIdle: true
+    }, { HOME: tmpHome, USERPROFILE: tmpHome, PLUGIN_DATA: pluginData });
+    assert.equal(rCleanStop.status, 0);
+    const afterCleanStop = JSON.parse(fs.readFileSync(path.join(pluginData, 'sessions.json'), 'utf8'));
+    assert.equal(afterCleanStop.sessions['subagent-conv-1'].error, undefined);
+  } finally {
+    fs.rmSync(tmpHome, { recursive: true, force: true });
+  }
+});
