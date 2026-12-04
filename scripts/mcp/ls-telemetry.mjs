@@ -20,9 +20,11 @@ import {
   isSameUsageSnapshot,
   mergeQuotaCacheSnapshots,
   mergeRuntimeTelemetry,
+  parseAnnotationPbtxtTitle,
   parseHostPort,
   parseModelPools,
   parseUserStatusModels,
+  readAnnotationTitleAsync,
   requestConversation
 } from '../../skills/agy-cli-statusline/scripts/lib/collectors/ls-rpc.mjs';
 import {
@@ -39,7 +41,15 @@ import {
   sanitizeConversationTitle
 } from '../../skills/agy-cli-statusline/scripts/lib/renderers/ansi.mjs';
 
-export { extractConversationTitle, extractDetailedRuntimeContext, mergeRuntimeTelemetry, parseHostPort, requestConversation };
+export {
+  extractConversationTitle,
+  extractDetailedRuntimeContext,
+  mergeRuntimeTelemetry,
+  parseAnnotationPbtxtTitle,
+  parseHostPort,
+  readAnnotationTitleAsync,
+  requestConversation
+};
 
 const MAX_CONTEXT_CACHE_ENTRIES = 20;
 const runtimeCursorCache = new Map();
@@ -180,7 +190,96 @@ function isCliOnlyLsSource(source) {
   return source === 'cli_ls_env' || source === 'cli_plugin_data';
 }
 
-async function buildLsEndpointCandidatesAsync({ env, pluginLsEnvPath, cliPluginLsEnvPath, cliLsEnvPath }) {
+function isAppOnlyLsSource(source) {
+  return source === 'app_daemon';
+}
+
+function shouldSkipCandidateForProduct(sessionProduct, source) {
+  if (sessionProduct === 'antigravity' && isCliOnlyLsSource(source)) return true;
+  if (sessionProduct === 'antigravity-cli' && isAppOnlyLsSource(source)) return true;
+  return false;
+}
+
+function isPidAlive(pid) {
+  const num = Number(pid);
+  if (!Number.isInteger(num) || num <= 0) return false;
+  try {
+    process.kill(num, 0);
+    return true;
+  } catch (err) {
+    return err?.code === 'EPERM';
+  }
+}
+
+async function discoverAppDaemonCandidatesAsync(homeDir) {
+  if (!homeDir) return [];
+  const daemonDir = path.join(homeDir, '.gemini', 'antigravity', 'daemon');
+  let entries;
+  try {
+    entries = await fs.promises.readdir(daemonDir);
+  } catch (_) {
+    return [];
+  }
+
+  const jsonFiles = entries.filter(f => typeof f === 'string' && f.toLowerCase().endsWith('.json'));
+  if (jsonFiles.length === 0) return [];
+
+  const parsedRecords = (await Promise.all(jsonFiles.map(async (file) => {
+    const fullPath = path.join(daemonDir, file);
+    const [data, st] = await Promise.all([
+      readJsonSafeAsync(fullPath),
+      fs.promises.stat(fullPath).catch(() => null)
+    ]);
+    if (!data || typeof data !== 'object' || Array.isArray(data)) return null;
+    const csrfToken = typeof data.csrfToken === 'string' ? data.csrfToken.trim() : '';
+    const httpPort = Number(data.httpPort);
+    const httpsPort = Number(data.httpsPort);
+    const validHttp = Number.isInteger(httpPort) && httpPort > 0 && httpPort <= 65535 ? httpPort : 0;
+    const validHttps = Number.isInteger(httpsPort) && httpsPort > 0 && httpsPort <= 65535 ? httpsPort : 0;
+    if (!csrfToken || (!validHttp && !validHttps)) return null;
+
+    return {
+      file,
+      csrfToken,
+      httpPort: validHttp,
+      httpsPort: validHttps,
+      alive: isPidAlive(data.pid),
+      isHub: /^hub_\d+\.json$/i.test(file),
+      mtimeMs: (st && Number.isFinite(st.mtimeMs)) ? st.mtimeMs : 0
+    };
+  }))).filter(Boolean);
+
+  parsedRecords.sort((a, b) => {
+    const aliveDiff = (b.alive ? 1 : 0) - (a.alive ? 1 : 0);
+    if (aliveDiff !== 0) return aliveDiff;
+    const hubDiff = (b.isHub ? 1 : 0) - (a.isHub ? 1 : 0);
+    if (hubDiff !== 0) return hubDiff;
+    return b.mtimeMs - a.mtimeMs;
+  });
+
+  const out = [];
+  for (const rec of parsedRecords.slice(0, 4)) {
+    if (rec.httpPort > 0) {
+      out.push({
+        lsAddr: `127.0.0.1:${rec.httpPort}`,
+        csrfToken: rec.csrfToken,
+        preferHttps: false,
+        source: 'app_daemon'
+      });
+    }
+    if (rec.httpsPort > 0 && rec.httpsPort !== rec.httpPort) {
+      out.push({
+        lsAddr: `127.0.0.1:${rec.httpsPort}`,
+        csrfToken: rec.csrfToken,
+        preferHttps: true,
+        source: 'app_daemon'
+      });
+    }
+  }
+  return out;
+}
+
+async function buildLsEndpointCandidatesAsync({ env, homeDir, pluginLsEnvPath, cliPluginLsEnvPath, cliLsEnvPath }) {
   const candidates = [];
   const seen = new Set();
   const pushCandidate = (lsAddress, csrfToken, preferHttps, source) => {
@@ -194,6 +293,10 @@ async function buildLsEndpointCandidatesAsync({ env, pluginLsEnvPath, cliPluginL
   };
 
   pushCandidate(env.ANTIGRAVITY_LS_ADDRESS, env.ANTIGRAVITY_CSRF_TOKEN, false, 'env');
+  const daemonCandidates = await discoverAppDaemonCandidatesAsync(homeDir);
+  for (const dc of daemonCandidates) {
+    pushCandidate(dc.lsAddr, dc.csrfToken, dc.preferHttps, dc.source);
+  }
   if (pluginLsEnvPath) {
     const saved = await readJsonSafeAsync(pluginLsEnvPath);
     pushCandidate(saved?.ls_address, saved?.csrf_token, saved?.prefer_https, 'plugin_data');
@@ -285,14 +388,14 @@ export async function collectLsTelemetryAsync({
   const cliQuotaCachePath = path.join(homeDir, '.gemini', 'tmp', 'real_quota_cache.json');
   const cliLsEnvPath = path.join(homeDir, '.gemini', 'tmp', 'antigravity_ls_env.json');
 
-  const candidates = await buildLsEndpointCandidatesAsync({ env, pluginLsEnvPath, cliPluginLsEnvPath, cliLsEnvPath });
+  const candidates = await buildLsEndpointCandidatesAsync({ env, homeDir, pluginLsEnvPath, cliPluginLsEnvPath, cliLsEnvPath });
 
   if (titleOnly) {
     let liveConversationTitle = '';
     let convRpcSucceeded = false;
     if (includeConversationTitle && conversationId) {
       for (const cand of candidates) {
-        if (sessionProduct === 'antigravity' && isCliOnlyLsSource(cand.source)) continue;
+        if (shouldSkipCandidateForProduct(sessionProduct, cand.source)) continue;
         const { host, port } = parseHostPort(cand.lsAddr);
         if (isNaN(port) || port <= 0 || !host) continue;
         const convRes = await Promise.resolve(
@@ -319,7 +422,9 @@ export async function collectLsTelemetryAsync({
     }
     let resolvedConversationTitle = liveConversationTitle;
     if (!convRpcSucceeded && includeConversationTitle && conversationId) {
-      if (pluginDataDir) {
+      const annInfo = await readAnnotationTitleAsync(homeDir, conversationId, sessionProduct || 'antigravity');
+      resolvedConversationTitle = annInfo.title;
+      if (!resolvedConversationTitle && pluginDataDir) {
         const cachedContextEntry = await readContextCacheEntryAsync(pluginDataDir, conversationId);
         resolvedConversationTitle = typeof cachedContextEntry?.conversationTitle === 'string'
           ? cachedContextEntry.conversationTitle.trim()
@@ -350,9 +455,9 @@ export async function collectLsTelemetryAsync({
     const { host, port } = parseHostPort(cand.lsAddr);
     if (isNaN(port) || port <= 0 || !host) continue;
 
-    const skipCliOnlyForApp = Boolean(sessionProduct === 'antigravity' && isCliOnlyLsSource(cand.source));
+    const skipByProductIsolation = shouldSkipCandidateForProduct(sessionProduct, cand.source);
     const candKey = `${cand.lsAddr}|${cand.csrfToken}`;
-    const shouldFetchRuntime = Boolean(conversationId && !skipCliOnlyForApp);
+    const shouldFetchRuntime = Boolean(conversationId && !skipByProductIsolation);
     if (shouldFetchRuntime) {
       attemptedRuntimeKeys.add(candKey);
     }
@@ -360,7 +465,7 @@ export async function collectLsTelemetryAsync({
       includeConversationTitle &&
       conversationId &&
       !liveConversationTitle &&
-      !skipCliOnlyForApp
+      !skipByProductIsolation
     );
     if (shouldFetchTitle) {
       attemptedTitleKeys.add(candKey);
@@ -476,7 +581,7 @@ export async function collectLsTelemetryAsync({
   if (needFollowUpRuntime || needFollowUpTitle) {
     for (const cand of candidates) {
       const key = `${cand.lsAddr}|${cand.csrfToken}`;
-      if (sessionProduct === 'antigravity' && isCliOnlyLsSource(cand.source)) continue;
+      if (shouldSkipCandidateForProduct(sessionProduct, cand.source)) continue;
       const { host, port } = parseHostPort(cand.lsAddr);
       if (isNaN(port) || port <= 0 || !host) continue;
 
@@ -599,13 +704,16 @@ export async function collectLsTelemetryAsync({
     }
   }
 
-  let resolvedConversationTitle = convRpcSucceeded
-    ? liveConversationTitle
-    : (includeConversationTitle && typeof cachedContextEntry?.conversationTitle === 'string'
-        ? cachedContextEntry.conversationTitle.trim()
-        : '');
-  if (!convRpcSucceeded && !resolvedConversationTitle && includeConversationTitle && conversationId && sessionProduct !== 'antigravity') {
-    resolvedConversationTitle = await readCliCtxTitleFallbackAsync(homeDir, conversationId);
+  let resolvedConversationTitle = convRpcSucceeded ? liveConversationTitle : '';
+  if (!convRpcSucceeded && includeConversationTitle && conversationId) {
+    const annInfo = await readAnnotationTitleAsync(homeDir, conversationId, sessionProduct || 'antigravity');
+    resolvedConversationTitle = annInfo.title;
+    if (!resolvedConversationTitle && typeof cachedContextEntry?.conversationTitle === 'string') {
+      resolvedConversationTitle = cachedContextEntry.conversationTitle.trim();
+    }
+    if (!resolvedConversationTitle && sessionProduct !== 'antigravity') {
+      resolvedConversationTitle = await readCliCtxTitleFallbackAsync(homeDir, conversationId);
+    }
   }
 
   if (liveData) {
