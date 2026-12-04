@@ -899,6 +899,18 @@ async function main() {
       'us': 'Session: statusline-setup',
       'jp': '会話タイトル: statusline-setup'
     };
+    const expectedEmptyTextByLocale = {
+      'zh-tw': '對話標題: 無',
+      'zh-cn': '对话标题: 无',
+      'us': 'Session: None',
+      'jp': '会話タイトル: なし'
+    };
+    const expectedEmptyEmojiByLocale = {
+      'zh-tw': '📝 無',
+      'zh-cn': '📝 无',
+      'us': '📝 None',
+      'jp': '📝 なし'
+    };
     for (const lang of ['zh-tw', 'zh-cn', 'us', 'jp']) {
       const textDict = buildI18nDict(lang, mockMetricsR21, 'text');
       const emojiDict = buildI18nDict(lang, mockMetricsR21, 'emoji');
@@ -906,8 +918,12 @@ async function main() {
       assert.strictEqual(stripAnsi(emojiDict['conversation-title']), '📝 statusline-setup', `${lang} emoji label mismatch`);
 
       const emptyMetrics = { ...mockMetricsR21, conversationTitle: '' };
-      assert.strictEqual(buildI18nDict(lang, emptyMetrics, 'text')['conversation-title'], '', `${lang} empty title must return empty string in text mode`);
-      assert.strictEqual(buildI18nDict(lang, emptyMetrics, 'emoji')['conversation-title'], '', `${lang} empty title must return empty string in emoji mode`);
+      const emptyTextRaw = buildI18nDict(lang, emptyMetrics, 'text')['conversation-title'];
+      const emptyEmojiRaw = buildI18nDict(lang, emptyMetrics, 'emoji')['conversation-title'];
+      assert.strictEqual(stripAnsi(emptyTextRaw), expectedEmptyTextByLocale[lang], `${lang} empty title must render localized None in text mode`);
+      assert.strictEqual(stripAnsi(emptyEmojiRaw), expectedEmptyEmojiByLocale[lang], `${lang} empty title must render localized None in emoji mode`);
+      assert.ok(emptyTextRaw.includes('\x1b[90m'), `${lang} empty title text must use gray ANSI color`);
+      assert.ok(emptyEmojiRaw.includes('\x1b[90m'), `${lang} empty title emoji must use gray ANSI color`);
     }
 
     const colonMetrics = { ...mockMetricsR21, conversationTitle: 'fix: auth bug' };
@@ -917,16 +933,15 @@ async function main() {
       'Emoji conversation-title must remain intact when title contains a colon'
     );
 
-    // Empty title omission without dangling separator
-    const dictWithEmptyTitle = buildI18nDict('us', { ...mockMetricsR21, conversationTitle: '' }, 'emoji');
-    const renderedOmitted = stripAnsi(renderStatusLine(['model-name', 'conversation-title', 'git-branch'], dictWithEmptyTitle));
-    assert.ok(renderedOmitted.includes('🤖'), 'Must still render model-name');
-    assert.ok(!renderedOmitted.includes('📝'), 'Must hide unset conversation-title');
-    assert.ok(!renderedOmitted.includes('│  │'), 'Must not leave empty separator when conversation-title is omitted');
+    // Empty title renders gray None cleanly instead of disappearing
+    const dictWithEmptyTitle = buildI18nDict('us', { ...mockMetricsR21, conversationTitle: '', pluginUpdateAvailable: false }, 'emoji');
+    const renderedEmptyTitle = stripAnsi(renderStatusLine(['model-name', 'conversation-title', 'git-branch'], dictWithEmptyTitle));
+    assert.ok(renderedEmptyTitle.includes('🤖'), 'Must still render model-name');
+    assert.ok(renderedEmptyTitle.includes('📝 None'), `Must render gray None for unset conversation-title, got: ${renderedEmptyTitle}`);
 
-    // Middle row containing only unset conversation-title collapses cleanly without blank line
-    const collapsedLines = renderStatusLine(['model-name', 'n', 'conversation-title', 'n', 'git-branch'], dictWithEmptyTitle);
-    assert.strictEqual(collapsedLines.length, 2, 'Empty middle row containing only unset conversation-title must collapse cleanly');
+    // Middle row containing only empty plugin-update collapses cleanly without blank line
+    const collapsedLines = renderStatusLine(['model-name', 'n', 'plugin-update', 'n', 'git-branch'], dictWithEmptyTitle);
+    assert.strictEqual(collapsedLines.length, 2, 'Empty middle row containing only unset plugin-update must collapse cleanly');
     assert.ok(stripAnsi(collapsedLines[0]).includes('🤖'));
     assert.ok(stripAnsi(collapsedLines[1]).includes('🔀'));
 
@@ -995,7 +1010,43 @@ async function main() {
       }, homeR28);
       const plainWithoutTitle = stripAnsi(resWithoutTitle.stdout).trim();
       assert.strictEqual(resWithoutTitle.code, 0);
-      assert.ok(!plainWithoutTitle.includes('📝') && !plainWithoutTitle.includes('Session:'), 'Unset conversation_title must be cleanly hidden in CLI E2E');
+      assert.ok(plainWithoutTitle.includes('📝 None'), `Unset conversation_title must render 📝 None in CLI E2E, got: ${plainWithoutTitle}`);
+
+      // zh-tw text mode renders 對話標題: 無 when unset
+      const homeR28ZhTw = makeTempHome(cacheR27, {
+        ui: {
+          language: 'zh-tw',
+          footer: { labelStyle: 'text', items: ['model-name', 'conversation-title'] }
+        }
+      });
+      try {
+        const resZhTwEmpty = await runStatusline({
+          model: { display_name: 'Gemini 3.1 Pro' },
+          terminal_width: 140
+        }, homeR28ZhTw);
+        assert.strictEqual(resZhTwEmpty.code, 0);
+        assert.ok(stripAnsi(resZhTwEmpty.stdout).includes('對話標題: 無'), `Expected 對話標題: 無, got: ${stripAnsi(resZhTwEmpty.stdout)}`);
+      } finally {
+        try { rmSync(homeR28ZhTw, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); } catch(e) {}
+      }
+
+      // Fallback from ~/.gemini/antigravity-cli/annotations/<id>.pbtxt (including octal UTF-8 escapes)
+      const pbtxtConvId = 'conv-r28-pbtxt-fallback';
+      const cliAnnDir = join(homeR28, '.gemini', 'antigravity-cli', 'annotations');
+      mkdirSync(cliAnnDir, { recursive: true });
+      writeFileSync(
+        join(cliAnnDir, `${pbtxtConvId}.pbtxt`),
+        'title:"\\345\\260\\215\\350\\251\\261標題測試"  plan_execute:true\n',
+        'utf8'
+      );
+      const resPbtxtTitle = await runStatusline({
+        conversation_id: pbtxtConvId,
+        model: { display_name: 'Gemini 3.1 Pro' },
+        vcs: { type: 'git', branch: 'main', dirty: false },
+        terminal_width: 140
+      }, homeR28);
+      assert.strictEqual(resPbtxtTitle.code, 0);
+      assert.ok(stripAnsi(resPbtxtTitle.stdout).includes('📝 對話標題測試'), `Expected pbtxt fallback title, got: ${stripAnsi(resPbtxtTitle.stdout)}`);
 
       // Fallback from ctx_<id>.json / sessions.json / context_cache.json when meta.conversation_title is absent
       const titleConvId = 'conv-r28-cache-fallback';

@@ -7,7 +7,11 @@ import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { hasBOM } from '../../skills/agy-cli-statusline/scripts/lib/core/fs-utils.mjs';
-import { extractConversationTitle } from '../../skills/agy-cli-statusline/scripts/lib/collectors/ls-rpc.mjs';
+import {
+  extractConversationTitle,
+  parseAnnotationPbtxtTitle,
+  readAnnotationTitleAsync
+} from '../../skills/agy-cli-statusline/scripts/lib/collectors/ls-rpc.mjs';
 import { parseMetricRenderPayload } from '../mcp/ansi-segments.mjs';
 import { collectLsTelemetryAsync, requestConversation, resetLsTelemetryMemoryCache } from '../mcp/ls-telemetry.mjs';
 import { StatuslineMcpHandler } from '../mcp/server.mjs';
@@ -1580,7 +1584,7 @@ test('StatuslineService gates conversation-title, renders Session/📝 cleanly, 
     assert.equal(snap.snapshot.renderedItems.text['conversation-title'].label, 'Session');
     assert.equal(snap.snapshot.renderedItems.emoji['conversation-title'].plainText, '📝 fix: auth bug');
 
-    // Empty title hides cleanly
+    // Empty title renders gray None cleanly (mirroring active-model pending style)
     const svcEmpty = new StatuslineService({
       homeDir: tmpHome,
       pluginRootDir: ROOT,
@@ -1596,8 +1600,12 @@ test('StatuslineService gates conversation-title, renders Session/📝 cleanly, 
       })
     });
     const snapEmpty = await svcEmpty.getDashboardSnapshot({ conversationId: 'conv-svc-empty', hostLocale: 'en', forceRefresh: true });
-    assert.equal(snapEmpty.snapshot.renderedItems.text['conversation-title'].plainText, '');
-    assert.deepEqual(snapEmpty.snapshot.renderedItems.text['conversation-title'].segments, []);
+    assert.equal(snapEmpty.snapshot.session.conversationTitle, '');
+    assert.equal(snapEmpty.snapshot.renderedItems.text['conversation-title'].plainText, 'Session: None');
+    assert.equal(snapEmpty.snapshot.renderedItems.text['conversation-title'].label, 'Session');
+    assert.equal(snapEmpty.snapshot.renderedItems.text['conversation-title'].valueText, 'None');
+    assert.equal(snapEmpty.snapshot.renderedItems.text['conversation-title'].valueSegments[0]?.color, '#6e7b8f');
+    assert.equal(snapEmpty.snapshot.renderedItems.emoji['conversation-title'].plainText, '📝 None');
 
     // Disabled metric in footer -> includeConversationTitle: false
     fs.writeFileSync(cliSettingsPath, JSON.stringify({
@@ -2603,6 +2611,229 @@ test('StatuslineService ignores subagent/stale latestConversationId in autoFollo
     assert.match(mainJsSrc, /hasPositiveUsageSnapshot/);
     assert.match(mainJsSrc, /if\s*\(\s*details\.isConnected\s*\)\s*state\.breakdownOpen\s*=\s*details\.open/);
   } finally {
+    fs.rmSync(tmpHome, { recursive: true, force: true });
+  }
+});
+
+test('parseAnnotationPbtxtTitle, app_daemon hub discovery, cross-product isolation, and offline pbtxt fallback work cleanly', async () => {
+  assert.equal(parseAnnotationPbtxtTitle('title:"Casual Greeting"  last_user_view_time:{seconds:123}'), 'Casual Greeting');
+  assert.equal(parseAnnotationPbtxtTitle('subtitle:"Ignored" title:"\\345\\260\\215\\350\\251\\261\\40A\\41"'), '對話 A!');
+  assert.equal(parseAnnotationPbtxtTitle('title: "Part 1 " "Part 2\\nLine2"'), 'Part 1 Part 2');
+  assert.equal(parseAnnotationPbtxtTitle('title: "Quoted \\"Title\\" \\\\ Path"'), 'Quoted "Title" \\ Path');
+  assert.equal(parseAnnotationPbtxtTitle('subtitle:"Only Subtitle"  plan_execute:true'), '');
+
+  const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-daemon-title-test-'));
+  const pluginData = path.join(tmpHome, 'plugin_data');
+  const daemonDir = path.join(tmpHome, '.gemini', 'antigravity', 'daemon');
+  const appAnnDir = path.join(tmpHome, '.gemini', 'antigravity', 'annotations');
+  const cliPluginData = path.join(tmpHome, '.gemini', 'antigravity-cli', 'plugin_data', 'antigravity-cli-statusline');
+  fs.mkdirSync(pluginData, { recursive: true });
+  fs.mkdirSync(daemonDir, { recursive: true });
+  fs.mkdirSync(appAnnDir, { recursive: true });
+  fs.mkdirSync(cliPluginData, { recursive: true });
+
+  let liveDaemonPort = 0;
+  let deadDaemonServer = null;
+  let liveDaemonServer = null;
+  const appTitleQueriedPorts = [];
+  const appRuntimeQueriedPorts = [];
+
+  try {
+    deadDaemonServer = http.createServer((req, res) => {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      if (req.url.includes('GetUserStatus')) {
+        res.end(JSON.stringify({ userStatus: { email: 'stale@example.com' } }));
+      } else {
+        res.end('{}');
+      }
+    });
+    await new Promise(resolve => deadDaemonServer.listen(0, '127.0.0.1', resolve));
+    const deadPort = deadDaemonServer.address().port;
+
+    liveDaemonServer = http.createServer((req, res) => {
+      let body = '';
+      req.on('data', chunk => { body += chunk; });
+      req.on('end', () => {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        if (req.url.includes('GetUserStatus')) {
+          res.end(JSON.stringify({
+            userStatus: {
+              email: 'app2@example.com',
+              userTier: { name: 'Google AI Pro' },
+              cascadeModelConfigData: { clientModelConfigs: [] }
+            }
+          }));
+        } else if (req.url.includes('RetrieveUserQuotaSummary')) {
+          res.end(JSON.stringify({ groups: [] }));
+        } else if (req.url.includes('GetAvailableModels')) {
+          res.end(JSON.stringify({ models: {} }));
+        } else {
+          res.end('{}');
+        }
+      });
+    });
+    await new Promise(resolve => liveDaemonServer.listen(0, '127.0.0.1', resolve));
+    liveDaemonPort = liveDaemonServer.address().port;
+
+    // Stale plugin_data/ls_env.json points to dead/unreachable port, dead PID hub has newer mtime, live PID hub must win
+    fs.writeFileSync(path.join(pluginData, 'ls_env.json'), JSON.stringify({
+      ls_address: '127.0.0.1:1',
+      csrf_token: 'stale-ls-env'
+    }), 'utf8');
+    fs.writeFileSync(path.join(cliPluginData, 'ls_env.json'), JSON.stringify({
+      ls_address: '127.0.0.1:42999',
+      csrf_token: 'cli-only-tok'
+    }), 'utf8');
+
+    const deadHubPath = path.join(daemonDir, `hub_${deadPort}.json`);
+    const liveHubPath = path.join(daemonDir, `hub_${liveDaemonPort}.json`);
+    fs.writeFileSync(liveHubPath, JSON.stringify({
+      pid: process.pid,
+      httpPort: liveDaemonPort,
+      httpsPort: liveDaemonPort,
+      lsVersion: '2.38.0',
+      csrfToken: 'live-hub-tok'
+    }), 'utf8');
+    fs.writeFileSync(deadHubPath, JSON.stringify({
+      pid: 99999999,
+      httpPort: deadPort,
+      lsVersion: '2.37.0',
+      csrfToken: 'dead-hub-tok'
+    }), 'utf8');
+    const nowSec = Date.now() / 1000;
+    fs.utimesSync(liveHubPath, nowSec - 60, nowSec - 60);
+    fs.utimesSync(deadHubPath, nowSec, nowSec);
+
+    resetLsTelemetryMemoryCache();
+    const resLive = await collectLsTelemetryAsync({
+      homeDir: tmpHome,
+      pluginDataDir: pluginData,
+      conversationId: 'conv-app-20-live',
+      env: {},
+      includeConversationTitle: true,
+      sessionProduct: 'antigravity',
+      requestTrajectoryGeneratorMetadataFn: async (port) => {
+        appRuntimeQueriedPorts.push(port);
+        return {
+          generatorMetadata: [{
+            chatModel: {
+              model: 'MODEL_PLACEHOLDER_M532',
+              modelDisplayName: 'Gemini 4 Neon (High)',
+              chatStartMetadata: {
+                contextWindowMetadata: {
+                  maxContextTokens: 512000,
+                  estimatedTokensUsed: 12000,
+                  tokenBreakdown: {
+                    groups: [{ name: 'Chat Messages', type: 'TOKEN_TYPE_CHAT_MESSAGES', numTokens: 12000 }]
+                  }
+                }
+              }
+            }
+          }]
+        };
+      },
+      requestConversationFn: async (port) => {
+        appTitleQueriedPorts.push(port);
+        return { annotations: { title: '2.0 Live Daemon Title' } };
+      }
+    });
+
+    assert.equal(resLive.telemetryStatus.lsEnvSource, 'app_daemon');
+    assert.equal(resLive.cache.email, 'app2@example.com');
+    assert.equal(resLive.conversationTitle, '2.0 Live Daemon Title');
+    assert.equal(resLive.runtimeTelemetry.tokenBreakdown.length, 1);
+    assert.deepEqual(appTitleQueriedPorts, [liveDaemonPort]);
+    assert.deepEqual(appRuntimeQueriedPorts, [liveDaemonPort]);
+
+    // Cross-product isolation: CLI session must NOT query app_daemon endpoints
+    resetLsTelemetryMemoryCache();
+    fs.rmSync(path.join(pluginData, 'ls_env.json'), { force: true });
+    const cliTitleQueriedPorts = [];
+    const cliRuntimeQueriedPorts = [];
+    const resCliIsolated = await collectLsTelemetryAsync({
+      homeDir: tmpHome,
+      pluginDataDir: pluginData,
+      conversationId: 'conv-cli-isolated-from-daemon',
+      env: {},
+      includeConversationTitle: true,
+      sessionProduct: 'antigravity-cli',
+      requestTrajectoryGeneratorMetadataFn: async (port) => {
+        cliRuntimeQueriedPorts.push(port);
+        return { generatorMetadata: [] };
+      },
+      requestConversationFn: async (port) => {
+        cliTitleQueriedPorts.push(port);
+        return { annotations: { title: 'CLI Own LS Title' } };
+      }
+    });
+    assert.equal(cliTitleQueriedPorts.includes(liveDaemonPort), false, 'CLI session must not query app_daemon for GetConversation');
+    assert.equal(cliRuntimeQueriedPorts.includes(liveDaemonPort), false, 'CLI session must not query app_daemon for runtime metadata');
+    assert.deepEqual(cliTitleQueriedPorts, [42999]);
+    assert.equal(resCliIsolated.conversationTitle, 'CLI Own LS Title');
+
+    // Offline pbtxt fallback when no LS answers GetConversation
+    resetLsTelemetryMemoryCache();
+    fs.rmSync(daemonDir, { recursive: true, force: true });
+    fs.rmSync(pluginData, { recursive: true, force: true });
+    fs.rmSync(cliPluginData, { recursive: true, force: true });
+    fs.mkdirSync(pluginData, { recursive: true });
+    fs.writeFileSync(
+      path.join(appAnnDir, 'conv-app-offline-pbtxt.pbtxt'),
+      'title:"\\351\\233\\242\\347\\267\\232 2.0 標題"  last_user_view_time:{seconds:100}\n',
+      'utf8'
+    );
+    const annRes = await readAnnotationTitleAsync(tmpHome, 'conv-app-offline-pbtxt', 'antigravity');
+    assert.equal(annRes.title, '離線 2.0 標題');
+
+    const resOffline = await collectLsTelemetryAsync({
+      homeDir: tmpHome,
+      pluginDataDir: pluginData,
+      conversationId: 'conv-app-offline-pbtxt',
+      env: {},
+      includeConversationTitle: true,
+      sessionProduct: 'antigravity',
+      requestConversationFn: async () => null
+    });
+    assert.equal(resOffline.conversationTitle, '離線 2.0 標題');
+
+    // Live LS HTTP 200 with empty title overrides stale pbtxt and renders zh-tw 對話標題: 無 in StatuslineService
+    const cliSettingsPath = path.join(tmpHome, '.gemini', 'antigravity-cli', 'settings.json');
+    fs.mkdirSync(path.dirname(cliSettingsPath), { recursive: true });
+    fs.writeFileSync(cliSettingsPath, JSON.stringify({
+      ui: {
+        language: 'zh-tw',
+        footer: { labelStyle: 'text', items: ['model-name', 'conversation-title'], itemStyles: {} }
+      }
+    }), 'utf8');
+    fs.mkdirSync(daemonDir, { recursive: true });
+    fs.writeFileSync(path.join(daemonDir, `hub_${liveDaemonPort}.json`), JSON.stringify({
+      pid: process.pid,
+      httpPort: liveDaemonPort,
+      csrfToken: 'live-hub-tok'
+    }), 'utf8');
+
+    const svcAppEmpty = new StatuslineService({
+      homeDir: tmpHome,
+      pluginRootDir: ROOT,
+      pluginDataDir: pluginData,
+      fetchReleaseFn: async () => ({ ok: true, latestVersion: '2.2.0', latestTag: 'v2.2.0' }),
+      collectLsTelemetryFn: (opts) => collectLsTelemetryAsync({
+        ...opts,
+        requestTrajectoryGeneratorMetadataFn: async () => ({ generatorMetadata: [] }),
+        requestConversationFn: async () => ({ annotations: { title: '' }, state: { summary: '' } })
+      })
+    });
+    const snapAppEmpty = await svcAppEmpty.getDashboardSnapshot({
+      conversationId: 'conv-app-offline-pbtxt',
+      hostLocale: 'zh-tw',
+      forceRefresh: true
+    });
+    assert.equal(snapAppEmpty.snapshot.session.conversationTitle, '');
+    assert.equal(snapAppEmpty.snapshot.renderedItems.text['conversation-title'].plainText, '對話標題: 無');
+    assert.equal(snapAppEmpty.snapshot.renderedItems.emoji['conversation-title'].plainText, '📝 無');
+  } finally {
+    if (deadDaemonServer) await new Promise(r => deadDaemonServer.close(r));
+    if (liveDaemonServer) await new Promise(r => liveDaemonServer.close(r));
     fs.rmSync(tmpHome, { recursive: true, force: true });
   }
 });
