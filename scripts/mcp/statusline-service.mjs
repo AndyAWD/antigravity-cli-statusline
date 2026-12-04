@@ -417,8 +417,13 @@ export class StatuslineService {
       });
     }));
 
+    const isSubagentSession = (s) => Boolean(s?.isSubagent || (s?.rootConversationId && s.rootConversationId !== s.conversationId));
     const sessions = [...sessionMap.values()]
-      .sort((a, b) => Number(b.updatedAt || 0) - Number(a.updatedAt || 0))
+      .sort((a, b) => {
+        const subDiff = (isSubagentSession(a) ? 1 : 0) - (isSubagentSession(b) ? 1 : 0);
+        if (subDiff !== 0) return subDiff;
+        return Number(b.updatedAt || 0) - Number(a.updatedAt || 0);
+      })
       .slice(0, 15);
 
     const explicitId = sanitizeConversationId(conversationId) || sanitizeConversationId(metaConversationId);
@@ -448,23 +453,60 @@ export class StatuslineService {
         seenIds.add(s.conversationId);
         autoCandidates.push(s);
       };
+      let newestAppUpdatedAt = 0;
+      for (const s of sessions) {
+        if (!isSubagentSession(s) && s.product === 'antigravity' && s.hasLocalFiles) {
+          newestAppUpdatedAt = Math.max(newestAppUpdatedAt, Number(s.updatedAt || 0));
+        }
+      }
       const latestEntry = latestId ? sessionMap.get(latestId) : null;
-      if (latestEntry && latestEntry.product === 'antigravity') {
+      if (
+        latestEntry &&
+        !isSubagentSession(latestEntry) &&
+        latestEntry.product === 'antigravity' &&
+        Number(latestEntry.updatedAt || 0) >= newestAppUpdatedAt
+      ) {
         pushCandidate(latestEntry);
       }
       for (const s of sessions) {
-        if (s.product === 'antigravity' && s.hasLocalFiles) pushCandidate(s);
+        if (!isSubagentSession(s) && s.product === 'antigravity' && s.hasLocalFiles) pushCandidate(s);
       }
       for (const s of sessions) {
-        if (s.product === 'antigravity') pushCandidate(s);
+        if (!isSubagentSession(s) && s.product === 'antigravity') pushCandidate(s);
       }
-      if (latestEntry) pushCandidate(latestEntry);
+      if (latestEntry && !isSubagentSession(latestEntry)) pushCandidate(latestEntry);
+      for (const s of sessions) {
+        if (!isSubagentSession(s)) pushCandidate(s);
+      }
       for (const s of sessions) pushCandidate(s);
     }
 
-    let activeSession = explicitId
-      ? (sessionMap.get(explicitId) || makeFallbackSession(explicitId))
-      : (autoCandidates[0] || (latestId ? makeFallbackSession(latestId) : makeFallbackSession('')));
+    let activeSession = null;
+    if (explicitId) {
+      if (sessionMap.has(explicitId)) {
+        activeSession = sessionMap.get(explicitId);
+      } else {
+        const appBrainDir = path.join(this.homeDir, '.gemini', 'antigravity', 'brain', explicitId);
+        const cliBrainDir = path.join(this.homeDir, '.gemini', 'antigravity-cli', 'brain', explicitId);
+        const cliCtxFile = path.join(this.homeDir, '.gemini', 'tmp', `ctx_${explicitId}.json`);
+        const [hasAppBrain, hasCliBrain, hasCliCtx] = await Promise.all([
+          pathExistsAsync(appBrainDir),
+          pathExistsAsync(cliBrainDir),
+          pathExistsAsync(cliCtxFile)
+        ]);
+        const inferredExplicitProduct = (!hasAppBrain && (hasCliBrain || hasCliCtx)) ? 'antigravity-cli' : 'antigravity';
+        const brainDir = inferredExplicitProduct === 'antigravity-cli' ? (hasCliBrain ? cliBrainDir : '') : (hasAppBrain ? appBrainDir : '');
+        activeSession = {
+          ...makeFallbackSession(explicitId),
+          product: inferredExplicitProduct,
+          artifactDirectoryPath: brainDir,
+          transcriptPath: brainDir ? path.join(brainDir, '.system_generated', 'logs', 'transcript.jsonl') : '',
+          hasLocalFiles: Boolean(brainDir)
+        };
+      }
+    } else {
+      activeSession = autoCandidates[0] || (latestId ? makeFallbackSession(latestId) : makeFallbackSession(''));
+    }
 
     const prelimItems = (panelPrefs.hasCustomLayout && panelPrefs.layout && Array.isArray(panelPrefs.layout.items))
       ? panelPrefs.layout.items
@@ -805,7 +847,10 @@ export class StatuslineService {
       workspacePath: projectPath
     });
 
-    const visibleSessions = sessions.filter(s => !ghostIds.has(s.conversationId));
+    const visibleSessions = sessions.filter(
+      s => !ghostIds.has(s.conversationId) &&
+        (!isSubagentSession(s) || s.conversationId === activeSession.conversationId || s.conversationId === explicitId)
+    );
 
     const snapshot = {
       layout: activeLayout,
@@ -971,17 +1016,33 @@ export class StatuslineService {
 
     let cliSyncResult = null;
     if (action === 'save-both') {
-      const sessionsData = await readJsonSafeAsync(path.join(this.pluginDataDir, 'sessions.json'));
+      const appSessionsPath = path.join(this.pluginDataDir, 'sessions.json');
+      const cliSessionsPath = path.join(
+        this.homeDir,
+        '.gemini',
+        'antigravity-cli',
+        'plugin_data',
+        'antigravity-cli-statusline',
+        'sessions.json'
+      );
+      const [sessionsData, cliSessionsData] = await Promise.all([
+        readJsonSafeAsync(appSessionsPath),
+        path.resolve(cliSessionsPath) !== path.resolve(appSessionsPath)
+          ? readJsonSafeAsync(cliSessionsPath)
+          : Promise.resolve(null)
+      ]);
       const knownWorkspaces = [];
-      for (const sess of Object.values(sessionsData?.sessions || {})) {
-        if (!sess || typeof sess !== 'object') continue;
-        if (Array.isArray(sess.workspacePaths)) {
-          for (const wp of sess.workspacePaths) {
-            if (typeof wp === 'string' && wp.trim()) knownWorkspaces.push(wp);
+      for (const sourceData of [sessionsData, cliSessionsData]) {
+        for (const sess of Object.values(sourceData?.sessions || {})) {
+          if (!sess || typeof sess !== 'object') continue;
+          if (Array.isArray(sess.workspacePaths)) {
+            for (const wp of sess.workspacePaths) {
+              if (typeof wp === 'string' && wp.trim()) knownWorkspaces.push(wp);
+            }
           }
-        }
-        if (typeof sess.cwd === 'string' && sess.cwd.trim()) {
-          knownWorkspaces.push(sess.cwd);
+          if (typeof sess.cwd === 'string' && sess.cwd.trim()) {
+            knownWorkspaces.push(sess.cwd);
+          }
         }
       }
       const hookSyncBefore = checkPluginHookSync({

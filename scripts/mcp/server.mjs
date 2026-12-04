@@ -202,7 +202,13 @@ export class StatuslineMcpHandler {
       if (method === 'tools/call') {
         const toolName = params?.name;
         const args = (params?.arguments && typeof params.arguments === 'object') ? params.arguments : {};
-        const metaConvId = params?._meta?.['antigravity.google/conversation_id'] || params?._meta?.['antigravity.google/root_conversation_id'] || '';
+        const rawMetaRootId = typeof params?._meta?.['antigravity.google/root_conversation_id'] === 'string'
+          ? params._meta['antigravity.google/root_conversation_id'].trim()
+          : '';
+        const rawMetaLegacyId = typeof params?._meta?.['antigravity.google/conversation_id'] === 'string'
+          ? params._meta['antigravity.google/conversation_id'].trim()
+          : '';
+        const metaConvId = rawMetaRootId || rawMetaLegacyId;
 
         if (toolName === 'statusline_dashboard') {
           const { snapshot, plainText } = await this.service.getDashboardSnapshot({

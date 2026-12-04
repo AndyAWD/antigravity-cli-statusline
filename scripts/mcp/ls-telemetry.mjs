@@ -48,6 +48,16 @@ export function resetLsTelemetryMemoryCache() {
   runtimeCursorCache.clear();
 }
 
+function setRuntimeCursorCacheEntry(conversationId, entry) {
+  if (!conversationId) return;
+  runtimeCursorCache.delete(conversationId);
+  runtimeCursorCache.set(conversationId, entry);
+  if (runtimeCursorCache.size > MAX_CONTEXT_CACHE_ENTRIES) {
+    const oldestKey = runtimeCursorCache.keys().next().value;
+    if (oldestKey) runtimeCursorCache.delete(oldestKey);
+  }
+}
+
 async function fetchPaginatedRuntimeTelemetryAsync({
   port,
   csrfToken,
@@ -71,8 +81,9 @@ async function fetchPaginatedRuntimeTelemetryAsync({
     requestFn
   });
 
-  if (paged.telemetry || paged.nextOffset > (cached.nextOffset || 0)) {
-    runtimeCursorCache.set(conversationId, { nextOffset: paged.nextOffset, telemetry: paged.telemetry });
+  const nextOffset = Math.max(Number(cached.nextOffset || 0), Number(paged.nextOffset || 0));
+  if (paged.telemetry || nextOffset > (cached.nextOffset || 0)) {
+    setRuntimeCursorCacheEntry(conversationId, { nextOffset, telemetry: paged.telemetry });
   }
   return { telemetry: paged.telemetry, notFound: paged.notFound, rpcOk: paged.rpcOk };
 }
@@ -103,10 +114,10 @@ async function persistContextCacheEntryAsync(
   conversationTitle = '',
   clearConversationTitle = false
 ) {
-  if (!pluginDataDir || !conversationId) return;
+  if (!pluginDataDir || !conversationId) return null;
   const cleanTitle = typeof conversationTitle === 'string' ? conversationTitle.trim() : '';
   const hasUsefulTelemetry = hasUsefulRuntimeTelemetry(telemetry);
-  if (!hasUsefulTelemetry && !cleanTitle && !clearConversationTitle) return;
+  if (!hasUsefulTelemetry && !cleanTitle && !clearConversationTitle) return null;
 
   const cachePath = path.join(pluginDataDir, 'context_cache.json');
   try {
@@ -116,7 +127,7 @@ async function persistContextCacheEntryAsync(
       : {};
     const prevEntry = (contexts[conversationId] && typeof contexts[conversationId] === 'object') ? contexts[conversationId] : null;
     if (clearConversationTitle && !hasUsefulTelemetry && (!prevEntry || typeof prevEntry.conversationTitle !== 'string' || !prevEntry.conversationTitle)) {
-      return;
+      return prevEntry;
     }
 
     const mergedRaw = hasUsefulTelemetry
@@ -137,16 +148,18 @@ async function persistContextCacheEntryAsync(
       usageUpdatedAt = prevUsageUpdatedAt || Number(prevEntry?.updatedAt || 0) || Date.now();
     }
 
+    let persistedEntry = null;
     if (!hasUsefulRuntimeTelemetry(baseEntry) && !resolvedTitle) {
       delete contexts[conversationId];
     } else {
       const { usageUpdatedAt: _ignoredPrevUsageTs, ...cleanBaseEntry } = baseEntry;
-      contexts[conversationId] = {
+      persistedEntry = {
         ...cleanBaseEntry,
         ...(usageUpdatedAt > 0 ? { usageUpdatedAt } : {}),
         ...(resolvedTitle ? { conversationTitle: resolvedTitle } : {}),
         updatedAt: Date.now()
       };
+      contexts[conversationId] = persistedEntry;
     }
 
     const sorted = Object.entries(contexts)
@@ -157,10 +170,17 @@ async function persistContextCacheEntryAsync(
     for (const [k, v] of sorted) pruned[k] = v;
 
     await writeFileAndVerifyNoBOM(cachePath, JSON.stringify({ version: 1, contexts: pruned }, null, 2));
-  } catch (_) {}
+    return persistedEntry;
+  } catch (_) {
+    return null;
+  }
 }
 
-async function buildLsEndpointCandidatesAsync({ env, pluginLsEnvPath, cliLsEnvPath }) {
+function isCliOnlyLsSource(source) {
+  return source === 'cli_ls_env' || source === 'cli_plugin_data';
+}
+
+async function buildLsEndpointCandidatesAsync({ env, pluginLsEnvPath, cliPluginLsEnvPath, cliLsEnvPath }) {
   const candidates = [];
   const seen = new Set();
   const pushCandidate = (lsAddress, csrfToken, preferHttps, source) => {
@@ -177,6 +197,13 @@ async function buildLsEndpointCandidatesAsync({ env, pluginLsEnvPath, cliLsEnvPa
   if (pluginLsEnvPath) {
     const saved = await readJsonSafeAsync(pluginLsEnvPath);
     pushCandidate(saved?.ls_address, saved?.csrf_token, saved?.prefer_https, 'plugin_data');
+  }
+  if (
+    cliPluginLsEnvPath &&
+    (!pluginLsEnvPath || path.resolve(cliPluginLsEnvPath) !== path.resolve(pluginLsEnvPath))
+  ) {
+    const cliPluginSaved = await readJsonSafeAsync(cliPluginLsEnvPath);
+    pushCandidate(cliPluginSaved?.ls_address, cliPluginSaved?.csrf_token, cliPluginSaved?.prefer_https, 'cli_plugin_data');
   }
   const cliSaved = await readJsonSafeAsync(cliLsEnvPath);
   pushCandidate(cliSaved?.ls_address, cliSaved?.csrf_token, cliSaved?.prefer_https, 'cli_ls_env');
@@ -254,17 +281,18 @@ export async function collectLsTelemetryAsync({
 } = {}) {
   const pluginQuotaCachePath = pluginDataDir ? path.join(pluginDataDir, 'quota_cache.json') : '';
   const pluginLsEnvPath = pluginDataDir ? path.join(pluginDataDir, 'ls_env.json') : '';
+  const cliPluginLsEnvPath = path.join(homeDir, '.gemini', 'antigravity-cli', 'plugin_data', 'antigravity-cli-statusline', 'ls_env.json');
   const cliQuotaCachePath = path.join(homeDir, '.gemini', 'tmp', 'real_quota_cache.json');
   const cliLsEnvPath = path.join(homeDir, '.gemini', 'tmp', 'antigravity_ls_env.json');
 
-  const candidates = await buildLsEndpointCandidatesAsync({ env, pluginLsEnvPath, cliLsEnvPath });
+  const candidates = await buildLsEndpointCandidatesAsync({ env, pluginLsEnvPath, cliPluginLsEnvPath, cliLsEnvPath });
 
   if (titleOnly) {
     let liveConversationTitle = '';
     let convRpcSucceeded = false;
     if (includeConversationTitle && conversationId) {
       for (const cand of candidates) {
-        if (sessionProduct === 'antigravity' && cand.source === 'cli_ls_env') continue;
+        if (sessionProduct === 'antigravity' && isCliOnlyLsSource(cand.source)) continue;
         const { host, port } = parseHostPort(cand.lsAddr);
         if (isNaN(port) || port <= 0 || !host) continue;
         const convRes = await Promise.resolve(
@@ -272,8 +300,11 @@ export async function collectLsTelemetryAsync({
         ).catch(() => null);
         if (convRes) {
           convRpcSucceeded = true;
-          liveConversationTitle = extractConversationTitle(convRes);
-          break;
+          const candTitle = extractConversationTitle(convRes);
+          if (candTitle) {
+            liveConversationTitle = candTitle;
+            break;
+          }
         }
       }
       if (convRpcSucceeded && pluginDataDir) {
@@ -307,23 +338,32 @@ export async function collectLsTelemetryAsync({
   let runtimeTelemetry = null;
   let liveConversationTitle = '';
   let convRpcSucceeded = false;
+  let runtimeRpcSucceeded = false;
+  let sawAnyRuntimeNotFound = false;
   let conversationNotFound = false;
   let lsReachable = false;
   let warning = '';
   const attemptedTitleKeys = new Set();
+  const attemptedRuntimeKeys = new Set();
 
   for (const cand of candidates) {
     const { host, port } = parseHostPort(cand.lsAddr);
     if (isNaN(port) || port <= 0 || !host) continue;
 
+    const skipCliOnlyForApp = Boolean(sessionProduct === 'antigravity' && isCliOnlyLsSource(cand.source));
+    const candKey = `${cand.lsAddr}|${cand.csrfToken}`;
+    const shouldFetchRuntime = Boolean(conversationId && !skipCliOnlyForApp);
+    if (shouldFetchRuntime) {
+      attemptedRuntimeKeys.add(candKey);
+    }
     const shouldFetchTitle = Boolean(
       includeConversationTitle &&
       conversationId &&
-      !convRpcSucceeded &&
-      !(sessionProduct === 'antigravity' && cand.source === 'cli_ls_env')
+      !liveConversationTitle &&
+      !skipCliOnlyForApp
     );
     if (shouldFetchTitle) {
-      attemptedTitleKeys.add(`${cand.lsAddr}|${cand.csrfToken}`);
+      attemptedTitleKeys.add(candKey);
     }
 
     let statusErr = null;
@@ -334,14 +374,16 @@ export async function collectLsTelemetryAsync({
       }),
       requestQuotaSummary(port, cand.csrfToken, host, cand.preferHttps).catch(() => null),
       requestAvailableModels(port, cand.csrfToken, host, cand.preferHttps).catch(() => null),
-      fetchPaginatedRuntimeTelemetryAsync({
-        port,
-        csrfToken: cand.csrfToken,
-        host,
-        preferHttps: cand.preferHttps,
-        conversationId,
-        requestFn: requestTrajectoryGeneratorMetadataFn
-      }).catch(() => ({ telemetry: null, notFound: false, rpcOk: false })),
+      shouldFetchRuntime
+        ? fetchPaginatedRuntimeTelemetryAsync({
+            port,
+            csrfToken: cand.csrfToken,
+            host,
+            preferHttps: cand.preferHttps,
+            conversationId,
+            requestFn: requestTrajectoryGeneratorMetadataFn
+          }).catch(() => ({ telemetry: null, notFound: false, rpcOk: false }))
+        : Promise.resolve({ telemetry: null, notFound: false, rpcOk: false }),
       shouldFetchTitle
         ? Promise.resolve(requestConversationFn(port, cand.csrfToken, conversationId, host, cand.preferHttps)).catch(() => null)
         : Promise.resolve(null)
@@ -349,7 +391,10 @@ export async function collectLsTelemetryAsync({
 
     if (shouldFetchTitle && convRes) {
       convRpcSucceeded = true;
-      liveConversationTitle = extractConversationTitle(convRes);
+      const candTitle = extractConversationTitle(convRes);
+      if (candTitle) {
+        liveConversationTitle = candTitle;
+      }
     }
 
     const anyQuotaRpcOk = Boolean(statusRes || summaryRes || modelsRes);
@@ -362,7 +407,11 @@ export async function collectLsTelemetryAsync({
     lsReachable = true;
     lsEnvSource = cand.source;
     warning = '';
-    conversationNotFound = Boolean(pagedRuntime?.notFound);
+    if (pagedRuntime?.rpcOk) {
+      runtimeRpcSucceeded = true;
+    } else if (pagedRuntime?.notFound) {
+      sawAnyRuntimeNotFound = true;
+    }
     if (pagedRuntime?.telemetry) {
       runtimeTelemetry = pagedRuntime.telemetry;
     }
@@ -421,41 +470,106 @@ export async function collectLsTelemetryAsync({
     break;
   }
 
-  // 若主候選 LS 已回應配額／遙測但未取回標題，向其餘尚未嘗試之合法候選 LS 補查 GetConversation
-  if (includeConversationTitle && conversationId && !convRpcSucceeded) {
+  // 若主候選 LS 已回應配額，但尚未取得對應產品實例之對話標題或執行期脈絡，向其餘尚未嘗試之合法候選 LS 補查
+  const needFollowUpRuntime = Boolean(conversationId && !runtimeRpcSucceeded);
+  const needFollowUpTitle = Boolean(includeConversationTitle && conversationId && !liveConversationTitle);
+  if (needFollowUpRuntime || needFollowUpTitle) {
     for (const cand of candidates) {
       const key = `${cand.lsAddr}|${cand.csrfToken}`;
-      if (attemptedTitleKeys.has(key)) continue;
-      if (sessionProduct === 'antigravity' && cand.source === 'cli_ls_env') continue;
+      if (sessionProduct === 'antigravity' && isCliOnlyLsSource(cand.source)) continue;
       const { host, port } = parseHostPort(cand.lsAddr);
       if (isNaN(port) || port <= 0 || !host) continue;
-      const convRes = await Promise.resolve(
-        requestConversationFn(port, cand.csrfToken, conversationId, host, cand.preferHttps)
-      ).catch(() => null);
+
+      const doRuntime = Boolean(conversationId && !runtimeRpcSucceeded && !attemptedRuntimeKeys.has(key));
+      const doTitle = Boolean(includeConversationTitle && conversationId && !liveConversationTitle && !attemptedTitleKeys.has(key));
+      if (!doRuntime && !doTitle) continue;
+      if (doRuntime) attemptedRuntimeKeys.add(key);
+      if (doTitle) attemptedTitleKeys.add(key);
+
+      const [followRuntime, convRes] = await Promise.all([
+        doRuntime
+          ? fetchPaginatedRuntimeTelemetryAsync({
+              port,
+              csrfToken: cand.csrfToken,
+              host,
+              preferHttps: cand.preferHttps,
+              conversationId,
+              requestFn: requestTrajectoryGeneratorMetadataFn
+            }).catch(() => ({ telemetry: null, notFound: false, rpcOk: false }))
+          : Promise.resolve(null),
+        doTitle
+          ? Promise.resolve(requestConversationFn(port, cand.csrfToken, conversationId, host, cand.preferHttps)).catch(() => null)
+          : Promise.resolve(null)
+      ]);
+
+      if (followRuntime) {
+        if (followRuntime.rpcOk) {
+          runtimeRpcSucceeded = true;
+        } else if (followRuntime.notFound) {
+          sawAnyRuntimeNotFound = true;
+        }
+        if (followRuntime.telemetry) {
+          runtimeTelemetry = followRuntime.telemetry;
+        }
+      }
       if (convRes) {
         convRpcSucceeded = true;
-        liveConversationTitle = extractConversationTitle(convRes);
+        const candTitle = extractConversationTitle(convRes);
+        if (candTitle) {
+          liveConversationTitle = candTitle;
+        }
+      }
+      if ((!conversationId || runtimeRpcSucceeded) && (!includeConversationTitle || !conversationId || liveConversationTitle)) {
         break;
       }
     }
   }
+  conversationNotFound = Boolean(sawAnyRuntimeNotFound && !runtimeRpcSucceeded);
 
   const shouldClearCachedTitle = Boolean(convRpcSucceeded && !liveConversationTitle);
+  let persistedContextEntry = null;
   if ((runtimeTelemetry || liveConversationTitle || shouldClearCachedTitle) && conversationId && pluginDataDir) {
-    await persistContextCacheEntryAsync(pluginDataDir, conversationId, runtimeTelemetry, liveConversationTitle, shouldClearCachedTitle);
+    persistedContextEntry = await persistContextCacheEntryAsync(
+      pluginDataDir,
+      conversationId,
+      runtimeTelemetry,
+      liveConversationTitle,
+      shouldClearCachedTitle
+    );
   }
 
-  let cachedContextEntry = null;
+  const needBreakdownOrUsageFill = Boolean(
+    runtimeTelemetry &&
+    (
+      !Array.isArray(runtimeTelemetry.tokenBreakdown) ||
+      runtimeTelemetry.tokenBreakdown.length === 0 ||
+      !hasPromptInputUsage(runtimeTelemetry.usage)
+    )
+  );
+  let cachedContextEntry = persistedContextEntry;
   const needCachedCtx = Boolean(
     conversationId &&
     pluginDataDir &&
-    ((!runtimeTelemetry && !conversationNotFound) || (includeConversationTitle && !convRpcSucceeded))
+    !cachedContextEntry &&
+    (((!runtimeTelemetry || needBreakdownOrUsageFill) && !conversationNotFound) || (includeConversationTitle && !convRpcSucceeded))
   );
   if (needCachedCtx) {
     cachedContextEntry = await readContextCacheEntryAsync(pluginDataDir, conversationId);
   }
 
-  let runtimeTelemetrySource = runtimeTelemetry ? 'live' : 'none';
+  // 當 LS 正處於新步驟串流期並清空舊步驟 tokenBreakdown 時，從同對話 context_cache.json 回補既有明細與 usage，防止 2.0 畫面閃滅
+  if (runtimeTelemetry && !conversationNotFound && needBreakdownOrUsageFill && cachedContextEntry) {
+    const filled = mergeRuntimeTelemetry(cachedContextEntry, runtimeTelemetry);
+    runtimeTelemetry = {
+      ...filled,
+      ...(cachedContextEntry.usageUpdatedAt && !runtimeTelemetry.usageUpdatedAt ? { usageUpdatedAt: cachedContextEntry.usageUpdatedAt } : {}),
+      ...(runtimeTelemetry.contextWindowSize ? { contextWindowSize: runtimeTelemetry.contextWindowSize } : {})
+    };
+    const curCursor = runtimeCursorCache.get(conversationId) || { nextOffset: 0, telemetry: null };
+    setRuntimeCursorCacheEntry(conversationId, { nextOffset: curCursor.nextOffset, telemetry: runtimeTelemetry });
+  }
+
+  let runtimeTelemetrySource = runtimeTelemetry ? (runtimeRpcSucceeded ? 'live' : 'memory_cache') : 'none';
   if (!runtimeTelemetry && conversationId) {
     if (hasUsefulRuntimeTelemetry(cachedContextEntry) && !conversationNotFound) {
       runtimeTelemetry = cachedContextEntry;
@@ -465,6 +579,12 @@ export async function collectLsTelemetryAsync({
       runtimeTelemetry = await readCliCtxTelemetryFallbackAsync(homeDir, conversationId);
       if (runtimeTelemetry) {
         runtimeTelemetrySource = 'cli_ctx';
+        if (!conversationNotFound && Array.isArray(cachedContextEntry?.tokenBreakdown) && cachedContextEntry.tokenBreakdown.length > 0) {
+          runtimeTelemetry = {
+            ...runtimeTelemetry,
+            tokenBreakdown: cachedContextEntry.tokenBreakdown
+          };
+        }
       }
     } else if (!hasPromptInputUsage(runtimeTelemetry.usage)) {
       const cliFallback = await readCliCtxTelemetryFallbackAsync(homeDir, conversationId);
