@@ -103,14 +103,17 @@ async function main() {
       eventName = payload.hookEventName.trim();
     }
 
+    const homeDir = process.env.HOME || process.env.USERPROFILE || os.homedir();
     const dataDir =
       (typeof process.env.PLUGIN_DATA === 'string' && process.env.PLUGIN_DATA.trim())
         ? process.env.PLUGIN_DATA.trim()
-        : path.join(os.homedir(), '.gemini', 'antigravity', 'plugin_data', 'antigravity-cli-statusline');
+        : path.join(homeDir, '.gemini', 'antigravity', 'plugin_data', 'antigravity-cli-statusline');
 
     fs.mkdirSync(dataDir, { recursive: true });
 
     const convId = sanitizeConversationId(payload.conversationId || payload.conversation_id || payload.sessionId || payload.session_id || '');
+    const rootConvId = sanitizeConversationId(payload.rootConversationId || payload.root_conversation_id || '');
+    const isSubagent = Boolean(rootConvId && convId && rootConvId !== convId);
     if (convId) {
       const sessionsPath = path.join(dataDir, 'sessions.json');
       const existing = readJsonSafeSync(sessionsPath) || {};
@@ -190,14 +193,44 @@ async function main() {
       if (typeof payload.executionNum === 'number') updatedEntry.executionNum = payload.executionNum;
       if (typeof payload.terminationReason === 'string') updatedEntry.terminationReason = payload.terminationReason;
       if (typeof payload.fullyIdle === 'boolean') updatedEntry.fullyIdle = payload.fullyIdle;
-      if (typeof payload.error === 'string' && payload.error) updatedEntry.error = payload.error;
+      if (typeof payload.error === 'string' && payload.error) {
+        updatedEntry.error = payload.error;
+      } else {
+        delete updatedEntry.error;
+      }
+      if (isSubagent) {
+        updatedEntry.isSubagent = true;
+        updatedEntry.rootConversationId = rootConvId;
+      } else {
+        delete updatedEntry.isSubagent;
+        delete updatedEntry.rootConversationId;
+      }
 
       prevMap[convId] = updatedEntry;
+      const prevLatestId = sanitizeConversationId(existing.latestConversationId || '');
+      const prevLatestEntry = prevLatestId ? prevMap[prevLatestId] : null;
+      const hasOtherActiveRoot = Boolean(
+        isSubagent &&
+        prevLatestId &&
+        prevLatestId !== rootConvId &&
+        prevLatestEntry &&
+        !prevLatestEntry.isSubagent
+      );
+      if (isSubagent && !hasOtherActiveRoot && prevMap[rootConvId] && typeof prevMap[rootConvId] === 'object') {
+        prevMap[rootConvId] = {
+          ...prevMap[rootConvId],
+          updatedAt: Math.max(Number(prevMap[rootConvId].updatedAt || 0), nowMs)
+        };
+      }
 
-      // 依 updatedAt 裁剪至最近 20 筆對話
+      // 依主對話優先 + updatedAt 裁剪至最近 20 筆對話，防止多子代理擠掉主對話
       const sortedEntries = Object.entries(prevMap)
         .filter(([, v]) => v && typeof v === 'object')
-        .sort((a, b) => Number(b[1].updatedAt || 0) - Number(a[1].updatedAt || 0))
+        .sort((a, b) => {
+          const subDiff = (a[1].isSubagent ? 1 : 0) - (b[1].isSubagent ? 1 : 0);
+          if (subDiff !== 0) return subDiff;
+          return Number(b[1].updatedAt || 0) - Number(a[1].updatedAt || 0);
+        })
         .slice(0, MAX_SESSIONS);
 
       const prunedSessions = {};
@@ -205,9 +238,12 @@ async function main() {
         prunedSessions[k] = v;
       }
 
+      const nextLatestConversationId = isSubagent
+        ? (hasOtherActiveRoot ? prevLatestId : rootConvId)
+        : convId;
       writeAtomicWithRetry(sessionsPath, JSON.stringify({
         version: 1,
-        latestConversationId: convId,
+        latestConversationId: nextLatestConversationId,
         lastHookEvent: eventName,
         lastHookAt: nowIso,
         sessions: prunedSessions
