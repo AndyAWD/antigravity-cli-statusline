@@ -184,7 +184,7 @@ The numbers below correspond to the 1-based option indices across the 5 categori
 - `27.` 💾 **CLI RAM usage (`memory-usage`)** — RSS memory consumed by the `agy` process
 - `28.` 🚀 **Antigravity CLI version (`cli-version`)** — installed `agy` CLI version (`Agy CLI Version:` in text mode; auto-detected in both CLI and 2.0)
 - `29.` 💬 **Conversation ID (`conversation-id`)** — first 8 characters of conversation ID for debugging
-- `30.` 📝 **Conversation title (`conversation-title`)** — active session title (`Session:` in text mode; auto-hidden when unset)
+- `30.` 📝 **Conversation title (`conversation-title`)** — active session title (`Session:` in text mode; displays gray `None` when unset)
 - `31.` 🛡️ **Sandbox status (`sandbox-status`)** — `off / on (net) / on (no-net)`
 - `32.` 🔔 **Pending tool confirmation (`tool-confirmation`)** — whether a tool confirmation dialog is awaiting response
 - `33.` 📥 **Pending user inputs (`pending-input`)** — queued user inputs waiting to run
