@@ -50,6 +50,7 @@ import {
   resolveAgySessionAsync,
   tokenizeCommandLine
 } from './lib/collectors/plugin-update.mjs';
+import { readAnnotationTitleAsync } from './lib/collectors/ls-rpc.mjs';
 import {
   isOrchestratorModelName,
   isOrchestratorSession,
@@ -263,35 +264,42 @@ async function readCachedConversationTitleAsync(homeDir, conversationId) {
   const appSessionsPath = join(homeDir, '.gemini', 'antigravity', 'plugin_data', PLUGIN_PACKAGE_NAME, 'sessions.json');
   const appContextCachePath = join(homeDir, '.gemini', 'antigravity', 'plugin_data', PLUGIN_PACKAGE_NAME, 'context_cache.json');
 
-  const [ctxData, cliSessions, appSessions, appContextCache] = await Promise.all([
+  const [ctxData, cliSessions, appSessions, appContextCache, annInfo] = await Promise.all([
     readJsonSafeAsync(ctxPath),
     readJsonSafeAsync(cliSessionsPath),
     readJsonSafeAsync(appSessionsPath),
-    readJsonSafeAsync(appContextCachePath)
+    readJsonSafeAsync(appContextCachePath),
+    readAnnotationTitleAsync(homeDir, conversationId, 'antigravity-cli')
   ]);
 
   const candidates = [
     {
-      source: 'ctx',
+      source: 'annotation',
       priority: 0,
+      title: annInfo?.title || '',
+      updatedAt: Number(annInfo?.updatedAt || 0) || 0
+    },
+    {
+      source: 'ctx',
+      priority: 1,
       title: sanitizeConversationTitle(ctxData?.conversation_title),
       updatedAt: Number(ctxData?.conversation_title_updated_at || 0) || 0
     },
     {
       source: 'cli_sessions',
-      priority: 1,
+      priority: 2,
       title: sanitizeConversationTitle(cliSessions?.sessions?.[conversationId]?.conversationTitle),
       updatedAt: Number(cliSessions?.sessions?.[conversationId]?.updatedAt || 0) || 0
     },
     {
       source: 'app_sessions',
-      priority: 2,
+      priority: 3,
       title: sanitizeConversationTitle(appSessions?.sessions?.[conversationId]?.conversationTitle),
       updatedAt: Number(appSessions?.sessions?.[conversationId]?.updatedAt || 0) || 0
     },
     {
       source: 'context_cache',
-      priority: 3,
+      priority: 4,
       title: sanitizeConversationTitle(appContextCache?.contexts?.[conversationId]?.conversationTitle),
       updatedAt: Number(appContextCache?.contexts?.[conversationId]?.updatedAt || 0) || 0
     }
@@ -662,7 +670,7 @@ async function main() {
             if (!resolvedConversationTitle || freshCtxTs >= (cachedTitleInfo.updatedAt || 0)) {
               resolvedConversationTitle = freshCtxTitle;
             }
-          } else if (cachedTitleInfo.source === 'ctx' && freshCtxTs > (cachedTitleInfo.updatedAt || 0)) {
+          } else if ((cachedTitleInfo.source === 'ctx' || cachedTitleInfo.source === 'annotation') && freshCtxTs > (cachedTitleInfo.updatedAt || 0)) {
             resolvedConversationTitle = '';
           }
         }

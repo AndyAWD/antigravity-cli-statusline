@@ -1,6 +1,8 @@
+import { promises as fsPromises } from 'node:fs';
 import http from 'node:http';
 import https from 'node:https';
-import { isDifferentAccount, normalizeModelName } from '../core/normalize.mjs';
+import path from 'node:path';
+import { isDifferentAccount, normalizeModelName, sanitizeConversationId } from '../core/normalize.mjs';
 import { sanitizeConversationTitle } from '../renderers/ansi.mjs';
 import { inferModelPoolsFromModels, mergeQuotaBuckets, parseModelPools, parsePositiveResetMs } from './quota.mjs';
 import { formatResetTime } from './time-format.mjs';
@@ -399,6 +401,143 @@ export async function fetchPaginatedTrajectoryMetadataAsync({
   }
 
   return { telemetry: latestTelemetry, nextOffset: offset, notFound, rpcOk };
+}
+
+/**
+ * 自 protobuf text format (.pbtxt) 內容擷取並解碼頂層 title 欄位，支援 UTF-8 明文、八進位／十六進位／Unicode 跳脫與相鄰字串串接。
+ * @param {string} content
+ * @returns {string}
+ */
+export function parseAnnotationPbtxtTitle(content) {
+  if (typeof content !== 'string' || !content) return '';
+  const fieldMatch = /(?:^|[\s{,])title\s*:\s*/.exec(content);
+  if (!fieldMatch) return '';
+
+  let pos = fieldMatch.index + fieldMatch[0].length;
+  const len = content.length;
+  const byteChunks = [];
+  let parsedAnyLiteral = false;
+
+  const pushUtf8 = (str) => {
+    if (str) byteChunks.push(Buffer.from(str, 'utf8'));
+  };
+
+  while (pos < len) {
+    while (pos < len && /\s/.test(content[pos])) pos++;
+    const quote = content[pos];
+    if (quote !== '"' && quote !== "'") break;
+    parsedAnyLiteral = true;
+    pos++;
+
+    while (pos < len) {
+      const ch = content[pos];
+      if (ch === quote) {
+        pos++;
+        break;
+      }
+      if (ch === '\\') {
+        pos++;
+        if (pos >= len) break;
+        const esc = content[pos];
+        if (esc >= '0' && esc <= '7') {
+          let oct = esc;
+          if (pos + 1 < len && content[pos + 1] >= '0' && content[pos + 1] <= '7') {
+            oct += content[pos + 1];
+            if (pos + 2 < len && content[pos + 2] >= '0' && content[pos + 2] <= '7') {
+              oct += content[pos + 2];
+            }
+          }
+          pos += oct.length;
+          byteChunks.push(Buffer.from([parseInt(oct, 8) & 0xff]));
+          continue;
+        }
+        if ((esc === 'x' || esc === 'X') && pos + 1 < len && /[0-9a-fA-F]/.test(content[pos + 1])) {
+          let hex = content[pos + 1];
+          if (pos + 2 < len && /[0-9a-fA-F]/.test(content[pos + 2])) {
+            hex += content[pos + 2];
+          }
+          pos += 1 + hex.length;
+          byteChunks.push(Buffer.from([parseInt(hex, 16) & 0xff]));
+          continue;
+        }
+        if (esc === 'u' && pos + 4 < len && /^[0-9a-fA-F]{4}$/.test(content.slice(pos + 1, pos + 5))) {
+          const codeUnit = parseInt(content.slice(pos + 1, pos + 5), 16);
+          pos += 5;
+          if (
+            codeUnit >= 0xd800 && codeUnit <= 0xdbff &&
+            pos + 5 < len && content[pos] === '\\' && content[pos + 1] === 'u' &&
+            /^[0-9a-fA-F]{4}$/.test(content.slice(pos + 2, pos + 6))
+          ) {
+            const lowUnit = parseInt(content.slice(pos + 2, pos + 6), 16);
+            if (lowUnit >= 0xdc00 && lowUnit <= 0xdfff) {
+              pos += 6;
+              pushUtf8(String.fromCharCode(codeUnit, lowUnit));
+              continue;
+            }
+          }
+          pushUtf8(String.fromCharCode(codeUnit));
+          continue;
+        }
+        if (esc === 'U' && pos + 8 < len && /^[0-9a-fA-F]{8}$/.test(content.slice(pos + 1, pos + 9))) {
+          const cp = parseInt(content.slice(pos + 1, pos + 9), 16);
+          pos += 9;
+          if (cp >= 0 && cp <= 0x10ffff) {
+            pushUtf8(String.fromCodePoint(cp));
+          }
+          continue;
+        }
+        const simpleEscapes = {
+          a: '\x07',
+          b: '\b',
+          f: '\f',
+          n: '\n',
+          r: '\r',
+          t: '\t',
+          v: '\v',
+          '\\': '\\',
+          '"': '"',
+          "'": "'",
+          '?': '?'
+        };
+        pos++;
+        pushUtf8(Object.prototype.hasOwnProperty.call(simpleEscapes, esc) ? simpleEscapes[esc] : esc);
+        continue;
+      }
+      if (ch === '\n' || ch === '\r') break;
+      pushUtf8(ch);
+      pos++;
+    }
+  }
+
+  if (!parsedAnyLiteral || byteChunks.length === 0) return '';
+  return sanitizeConversationTitle(Buffer.concat(byteChunks).toString('utf8'));
+}
+
+/**
+ * 唯讀讀取 ~/.gemini/<product>/annotations/<conversationId>.pbtxt 中的對話標題與檔案更新時間戳。
+ * @param {string} homeDir
+ * @param {string} conversationId
+ * @param {string} [product='antigravity']
+ * @returns {Promise<{ title: string, updatedAt: number }>}
+ */
+export async function readAnnotationTitleAsync(homeDir, conversationId, product = 'antigravity') {
+  const safeId = sanitizeConversationId(conversationId);
+  if (!homeDir || !safeId || safeId === 'default') {
+    return { title: '', updatedAt: 0 };
+  }
+  const productDir = product === 'antigravity-cli'
+    ? 'antigravity-cli'
+    : (product === 'antigravity-ide' ? 'antigravity-ide' : 'antigravity');
+  const pbtxtPath = path.join(homeDir, '.gemini', productDir, 'annotations', `${safeId}.pbtxt`);
+
+  const [rawContent, st] = await Promise.all([
+    fsPromises.readFile(pbtxtPath, 'utf8').catch(() => ''),
+    fsPromises.stat(pbtxtPath).catch(() => null)
+  ]);
+  if (!rawContent) return { title: '', updatedAt: 0 };
+  const title = parseAnnotationPbtxtTitle(rawContent);
+  const updatedAt = (st && Number.isFinite(st.mtimeMs)) ? Math.round(st.mtimeMs) : 0;
+  return { title, updatedAt: title ? updatedAt : 0 };
 }
 
 /**

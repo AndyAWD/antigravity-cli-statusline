@@ -163,7 +163,7 @@ export function buildI18nDict(lang, m, labelStyle = 'text', itemStyles = undefin
       'plugin-version': `${WHITE}狀態列版本: ${BOLD}${pluginVersionVal}${RESET}`,
       'plugin-update': pluginUpdateText,
       'conversation-id': `${WHITE}對話編號: ${BOLD}${m.conversationIdShort}${RESET}`,
-      'conversation-title': convTitleVal ? `${WHITE}對話標題: ${BOLD}${convTitleVal}${RESET}` : '',
+      'conversation-title': convTitleVal ? `${WHITE}對話標題: ${BOLD}${convTitleVal}${RESET}` : `${WHITE}對話標題:${RESET} ${GRAY}${BOLD}無${RESET}`,
       'agent-profile': `${WHITE}代理角色:${RESET} ${BLUE}${BOLD}${m.agentProfileName}${RESET}`,
       'mode': `${WHITE}模式:${RESET} ${getModeColor(m.mode)}${BOLD}${m.mode}${RESET}`
     },
@@ -209,7 +209,7 @@ export function buildI18nDict(lang, m, labelStyle = 'text', itemStyles = undefin
       'plugin-version': `${WHITE}状态栏版本: ${BOLD}${pluginVersionVal}${RESET}`,
       'plugin-update': pluginUpdateText,
       'conversation-id': `${WHITE}对话编号: ${BOLD}${m.conversationIdShort}${RESET}`,
-      'conversation-title': convTitleVal ? `${WHITE}对话标题: ${BOLD}${convTitleVal}${RESET}` : '',
+      'conversation-title': convTitleVal ? `${WHITE}对话标题: ${BOLD}${convTitleVal}${RESET}` : `${WHITE}对话标题:${RESET} ${GRAY}${BOLD}无${RESET}`,
       'agent-profile': `${WHITE}代理角色:${RESET} ${BLUE}${BOLD}${m.agentProfileName}${RESET}`,
       'mode': `${WHITE}模式:${RESET} ${getModeColor(m.mode)}${BOLD}${m.mode}${RESET}`
     },
@@ -255,7 +255,7 @@ export function buildI18nDict(lang, m, labelStyle = 'text', itemStyles = undefin
       'plugin-version': `${WHITE}Statusline Version: ${BOLD}${pluginVersionVal}${RESET}`,
       'plugin-update': pluginUpdateText,
       'conversation-id': `${WHITE}Conv: ${BOLD}${m.conversationIdShort}${RESET}`,
-      'conversation-title': convTitleVal ? `${WHITE}Session: ${BOLD}${convTitleVal}${RESET}` : '',
+      'conversation-title': convTitleVal ? `${WHITE}Session: ${BOLD}${convTitleVal}${RESET}` : `${WHITE}Session:${RESET} ${GRAY}${BOLD}None${RESET}`,
       'agent-profile': `${WHITE}Profile:${RESET} ${BLUE}${BOLD}${m.agentProfileName}${RESET}`,
       'mode': `${WHITE}Mode:${RESET} ${getModeColor(m.mode)}${BOLD}${m.mode}${RESET}`
     },
@@ -301,7 +301,7 @@ export function buildI18nDict(lang, m, labelStyle = 'text', itemStyles = undefin
       'plugin-version': `${WHITE}ステータスライン版: ${BOLD}${pluginVersionVal}${RESET}`,
       'plugin-update': pluginUpdateText,
       'conversation-id': `${WHITE}会話番号: ${BOLD}${m.conversationIdShort}${RESET}`,
-      'conversation-title': convTitleVal ? `${WHITE}会話タイトル: ${BOLD}${convTitleVal}${RESET}` : '',
+      'conversation-title': convTitleVal ? `${WHITE}会話タイトル: ${BOLD}${convTitleVal}${RESET}` : `${WHITE}会話タイトル:${RESET} ${GRAY}${BOLD}なし${RESET}`,
       'agent-profile': `${WHITE}プロファイル:${RESET} ${BLUE}${BOLD}${m.agentProfileName}${RESET}`,
       'mode': `${WHITE}モード:${RESET} ${getModeColor(m.mode)}${BOLD}${m.mode}${RESET}`
     }
