@@ -2681,6 +2681,67 @@ setTimeout(() => process.exit(0), 250);
     }
 
     console.log("✅ Test R38 passed!");
+
+    // =========================================================================
+    // Test R39: Issue #49 self-healing & email-less account switch detection via backward reset window jump
+    // =========================================================================
+    console.log("\n[Test R39] Verifying email-less account switch (34.86% -> 21.94% with earlier reset) & polluted cache self-heal...");
+    const nowR39 = Date.now();
+    const laterOldWeeklyResetR39 = new Date(nowR39 + (5 * 24 + 10) * 3600 * 1000).toISOString();
+    const earlierNewWeeklyResetSecR39 = Math.floor((4 * 24 + 4) * 3600);
+    const homeR39 = makeTempHome({
+      email: 'new-account@example.com',
+      planTier: 'Google AI Pro',
+      updatedAt: nowR39 - 2000,
+      lsUpdatedAt: nowR39 - 2000,
+      lastPollAttemptAt: nowR39 - 2000,
+      shortTerm: { gemini: { remaining_percentage: 98, reset_time: new Date(nowR39 + 4 * 3600 * 1000).toISOString() } },
+      weekly: {
+        gemini: { remaining_percentage: 34.85624, reset_time: laterOldWeeklyResetR39, refreshes_in: '5d 10h', window: 'weekly' }
+      }
+    }, {
+      ui: { language: 'zh-tw', footer: { items: ['quota-weekly', 'account-email'] } }
+    });
+    try {
+      const hooksDirR39 = join(homeR39, '.gemini', 'antigravity-cli', 'hooks');
+      mkdirSync(hooksDirR39, { recursive: true });
+      const targetCacheR39 = join(homeR39, '.gemini', 'tmp', 'real_quota_cache.json').replace(/\\/g, '/');
+      writeFileSync(join(hooksDirR39, 'fetch-local-quota.mjs'), `
+import { writeFileSync } from 'fs';
+const now = Date.now();
+writeFileSync("${targetCacheR39}", JSON.stringify({
+  email: 'new-account@example.com',
+  planTier: 'Google AI Pro',
+  updatedAt: now,
+  lsUpdatedAt: now,
+  shortTerm: { gemini: { remaining_percentage: 98 } },
+  weekly: {
+    gemini: { remaining_percentage: 21.93538, reset_time: new Date(now + ${earlierNewWeeklyResetSecR39} * 1000).toISOString(), window: 'weekly' }
+  },
+  models: {}
+}, null, 2), 'utf8');
+`, 'utf8');
+
+      // CLI passes NO meta.email, only meta.quota with earlier reset (4d 4h) and 21.94%
+      const resR39 = await runStatusline({
+        model: { display_name: 'Gemini 4 Neon (High)' },
+        quota: {
+          'gemini-5h': { remaining_fraction: 0.98, reset_in_seconds: 14400 },
+          'gemini-weekly': { remaining_fraction: 0.2193538, reset_in_seconds: earlierNewWeeklyResetSecR39 }
+        },
+        terminal_width: 220
+      }, homeR39);
+      const plainR39 = stripAnsi(resR39.stdout).trim();
+      assert.strictEqual(resR39.code, 0);
+      assert.ok(plainR39.includes('22%'), `Must immediately render 22% instead of staying stuck at 35%, got: "${plainR39}"`);
+      assert.ok(!plainR39.includes('35%'), `Must not keep stale 35%, got: "${plainR39}"`);
+      const diskR39 = JSON.parse(readFileSync(join(homeR39, '.gemini', 'tmp', 'real_quota_cache.json'), 'utf8'));
+      assert.ok(diskR39.weekly.gemini.remaining_percentage < 22.5, `Disk cache must self-heal from 34.86% to 21.94%, got: ${diskR39.weekly.gemini.remaining_percentage}`);
+    } finally {
+      try { rmSync(homeR39, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); } catch (_) {}
+    }
+
+    console.log("✅ Test R39 passed!");
   } catch (err) {
     console.error("Test execution failed:", err);
     testsPassed = false;

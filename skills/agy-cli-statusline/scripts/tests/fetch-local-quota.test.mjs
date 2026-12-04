@@ -1,6 +1,6 @@
 import { parseWeeklyBuckets, parseShortTermBuckets, mergeQuotaBuckets, formatResetTime } from '../fetch-local-quota.mjs';
-import { parseModelPools, inferModelPoolsFromModels } from '../lib/collectors/quota.mjs';
-import { extractDetailedRuntimeContext, mergeQuotaCacheSnapshots, mergeRuntimeTelemetry, requestConversation } from '../lib/collectors/ls-rpc.mjs';
+import { hasQuotaWindowBackwardJump, inferModelPoolsFromModels, parseMetaQuota, parseModelPools } from '../lib/collectors/quota.mjs';
+import { extractDetailedRuntimeContext, mergeQuotaCacheSnapshots, mergeRuntimeTelemetry, parseUserStatusModels, requestConversation } from '../lib/collectors/ls-rpc.mjs';
 import { isDifferentAccount, normalizeAccountEmail } from '../lib/core/normalize.mjs';
 import assert from 'assert';
 
@@ -1107,6 +1107,75 @@ function testAccountSwitchingCacheIsolation() {
   assert.strictEqual(emptyNextEmailMerged.email, 'accountA@example.com');
   assert.strictEqual(emptyNextEmailMerged.weekly.gemini.remaining_percentage, 100);
   assert.strictEqual(emptyNextEmailMerged.shortTerm.gemini.remaining_percentage, 95);
+
+  // Earlier-reset incoming window (>24h earlier, e.g. 5d 10h 34.86% -> 4d 4h 21.94%) must win instead of sticking at 35%
+  const earlierResetNewAccount = new Date(now + (4 * 24 + 4) * 3600 * 1000).toISOString();
+  const laterResetOldAccount = new Date(now + (5 * 24 + 10) * 3600 * 1000).toISOString();
+  const expiredArgonReset = new Date(now - 3 * 24 * 3600 * 1000).toISOString();
+  const mergedEarlierWindow = mergeQuotaBuckets(
+    { gemini: { remaining_percentage: 34.85624, reset_time: laterResetOldAccount, refreshes_in: '5d 10h', window: 'weekly' } },
+    { gemini: { remaining_percentage: 21.93538, reset_time: earlierResetNewAccount, refreshes_in: '4d 4h', window: 'weekly' } },
+    true
+  );
+  assert.strictEqual(mergedEarlierWindow.gemini.remaining_percentage, 21.93538, 'Earlier-reset new account 21.94% must replace 34.86% even across >24h earlier reset jump');
+  assert.strictEqual(mergedEarlierWindow.gemini.reset_time, earlierResetNewAccount);
+  assert.strictEqual(
+    hasQuotaWindowBackwardJump(
+      { gemini: { remaining_percentage: 34.85624, reset_time: laterResetOldAccount, window: 'weekly' } },
+      { gemini: { remaining_percentage: 21.93538, reset_time: earlierResetNewAccount, window: 'weekly' } },
+      now
+    ),
+    true
+  );
+
+  // Same-account polluted snapshot self-heals AND prunes expired missing ghost pools (e.g. expired gemini-argon-wtu)
+  const pollutedDiskSnapshot = {
+    email: 'user@example.com',
+    weekly: {
+      gemini: { remaining_percentage: 34.85624, reset_time: laterResetOldAccount, refreshes_in: '5d 10h', window: 'weekly' },
+      '3p': { remaining_percentage: 100, reset_time: '1970-01-01T00:00:00Z', refreshes_in: 'now', window: 'weekly' },
+      'gemini-argon-wtu': { remaining_percentage: 94.3, reset_time: expiredArgonReset, refreshes_in: 'now', window: 'weekly' }
+    },
+    shortTerm: {
+      gemini: { remaining_percentage: 97.8, reset_time: new Date(now + 4 * 3600 * 1000).toISOString() },
+      '3p': { remaining_percentage: 100, reset_time: '1970-01-01T00:00:00Z', refreshes_in: 'now' }
+    }
+  };
+  const freshSameEmailQuota = {
+    email: 'user@example.com',
+    weekly: {
+      gemini: { remaining_percentage: 21.93538, reset_time: earlierResetNewAccount, window: 'weekly' },
+      '3p': { remaining_percentage: 100, window: 'weekly' }
+    },
+    shortTerm: {
+      gemini: { remaining_percentage: 97.8, reset_time: new Date(now + 4 * 3600 * 1000).toISOString() },
+      '3p': { remaining_percentage: 100 }
+    }
+  };
+  const healedSameEmail = mergeQuotaCacheSnapshots(pollutedDiskSnapshot, freshSameEmailQuota, now);
+  assert.strictEqual(healedSameEmail.weekly.gemini.remaining_percentage, 21.93538, 'Self-heal must drop 34.86% in favor of 21.94%');
+  assert.strictEqual(healedSameEmail.weekly['3p'].reset_time, undefined, 'Zero epoch 1970 reset_time must be replaced when expired');
+  assert.strictEqual(healedSameEmail.weekly['gemini-argon-wtu'], undefined, 'Expired missing ghost pool must be pruned when incoming weekly is non-empty');
+
+  // Epoch zero resetTime ("1970-01-01T00:00:00Z") must be ignored by all parsers
+  const epochSummary = {
+    groups: [{
+      buckets: [
+        { bucketId: '3p-weekly', window: 'weekly', remainingFraction: 1.0, resetTime: '1970-01-01T00:00:00Z' },
+        { bucketId: '3p-5h', window: '5h', remainingFraction: 1.0, resetTime: '1970-01-01T00:00:00Z' }
+      ]
+    }]
+  };
+  assert.strictEqual(parseWeeklyBuckets(epochSummary)['3p'].reset_time, undefined);
+  assert.strictEqual(parseShortTermBuckets(epochSummary)['3p'].reset_time, undefined);
+  const parsedModelsEpoch = parseUserStatusModels({
+    cascadeModelConfigData: {
+      clientModelConfigs: [{ label: 'Claude Opus 5.5 (High)', quotaInfo: { remainingFraction: 1.0, resetTime: '1970-01-01T00:00:00Z' } }]
+    }
+  }, now);
+  assert.strictEqual(parsedModelsEpoch.claudeopus55high.reset_time, undefined);
+  const parsedMetaEpoch = parseMetaQuota({ quota: { '3p-weekly': { remaining_fraction: 1.0, reset_time: '1970-01-01T00:00:00Z' } } });
+  assert.strictEqual(parsedMetaEpoch.weekly['3p'].reset_time, undefined);
 
   console.log("✅ Account switching isolation unit tests passed.");
 }
