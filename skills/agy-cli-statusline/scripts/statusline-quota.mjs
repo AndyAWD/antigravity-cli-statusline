@@ -14,6 +14,7 @@ import {
 } from './lib/core/constants.mjs';
 import { isDirectExecution, readJsonSafeAsync, writeFileAndVerifyNoBOM } from './lib/core/fs-utils.mjs';
 import {
+  isDifferentAccount,
   normalizeLabelStyle,
   normalizeLanguage,
   sanitizeConversationId
@@ -431,13 +432,22 @@ async function main() {
       /^MODEL_/i.test(String(meta?.model?.id || '')) ||
       hasPlaceholderPlannerRef(settings, meta)
     );
-    const [cacheRead, catalogReadOnlyCache, cachedTitleInfo] = await Promise.all([
+    const metaEmail = typeof (meta?.email || meta?.account?.email) === 'string'
+      ? (meta?.email || meta?.account?.email).trim()
+      : '';
+    const metaPlanTier = typeof (meta?.plan_tier || meta?.account?.plan_tier) === 'string'
+      ? (meta?.plan_tier || meta?.account?.plan_tier).trim()
+      : '';
+    const [cacheRead, catalogReadOnlyCacheRaw, cachedTitleInfo] = await Promise.all([
       needsCache ? readJsonSafeAsync(cachePath) : Promise.resolve(null),
       needsCatalogOnlyCache ? readJsonSafeAsync(cachePath) : Promise.resolve(null),
       needsLsForTitle ? readCachedConversationTitleAsync(os.homedir(), conversationId) : Promise.resolve({ title: '', updatedAt: 0, source: '' })
     ]);
+    const catalogReadOnlyCache = isDifferentAccount(catalogReadOnlyCacheRaw?.email, metaEmail)
+      ? null
+      : catalogReadOnlyCacheRaw;
     let cache = cacheRead;
-    let effectiveCache = cache || catalogReadOnlyCache;
+    let effectiveCache = (isDifferentAccount(cache?.email, metaEmail) ? null : cache) || catalogReadOnlyCache;
     let runtimePlannerModel = await withTimeout(
       resolveCliRuntimePlannerFallbackAsync({
         homeDir: os.homedir(),
@@ -574,9 +584,11 @@ async function main() {
       )
     );
 
+    const accountChangedInMeta = isDifferentAccount(cache?.email, metaEmail);
+
     const prevPollAttemptAt = cache?.lastPollAttemptAt || 0;
     const needsActiveModel = wantsActiveModel && isOrchestratorSession(effectiveMeta, settings, null, fallbackModel, { cache });
-    const shouldUpdateForQuota = needsQuotaOrAccount && (!isMetaQuotaComplete || stateOrTokensChanged || isCacheStale || hasExpiredActiveQuota);
+    const shouldUpdateForQuota = needsQuotaOrAccount && (!isMetaQuotaComplete || stateOrTokensChanged || isCacheStale || hasExpiredActiveQuota || accountChangedInMeta || Boolean(cache?.needsInitialSync));
     const shouldUpdateForContext =
       (needsContextCeiling && (missingModelLimits || stateOrTokensChanged || isCacheStale)) ||
       (needsCacheHitRate && !hasMetaCurrentUsage && (stateOrTokensChanged || isCacheStale));
@@ -584,12 +596,13 @@ async function main() {
     const titleCacheAgeMs = now - (cachedTitleInfo.updatedAt || 0);
     const shouldUpdateForTitle = Boolean(needsLsForTitle && (!cachedTitleInfo.title || titleCacheAgeMs >= 15000 || stateOrTokensChanged || isCacheStale));
     let resolvedConversationTitle = nativeConversationTitle || cachedTitleInfo.title || '';
-    if (needsCache && (shouldUpdateForQuota || shouldUpdateForContext || shouldUpdateForActiveModel || shouldUpdateForTitle)) {
+    if (needsCache && (shouldUpdateForQuota || shouldUpdateForContext || shouldUpdateForActiveModel || shouldUpdateForTitle || accountChangedInMeta || Boolean(cache?.needsInitialSync))) {
       const missingForUpdate = (needsQuotaOrAccount && missingRequiredBuckets) || missingModelLimits || (needsLsForTitle && !cachedTitleInfo.title);
-      const isUrgentUpdate = Boolean(missingForUpdate || hasExpiredActiveQuota || !cache || !lastUpdatedAt);
+      const isUrgentUpdate = Boolean(missingForUpdate || hasExpiredActiveQuota || accountChangedInMeta || cache?.needsInitialSync || !cache || !lastUpdatedAt);
       const updateOpts = {
         cachePath,
         missingRequiredBuckets: missingForUpdate,
+        forceTitleRefresh: Boolean(needsLsForTitle && cachedTitleInfo.title && titleCacheAgeMs >= 15000),
         hasExpiredQuota: hasExpiredActiveQuota,
         conversationId,
         includeConversationTitle: needsLsForTitle,
@@ -603,7 +616,7 @@ async function main() {
       };
       const updateRes = await triggerQuotaUpdateIfNeededAsync(cache, effectiveMeta, updateOpts);
       cache = updateRes.cache;
-      effectiveCache = cache || catalogReadOnlyCache;
+      effectiveCache = (isDifferentAccount(cache?.email, metaEmail) ? null : cache) || catalogReadOnlyCache;
       if (updateRes.freshlyFetchedFromLs) {
         runtimePlannerModel = await withTimeout(
           resolveCliRuntimePlannerFallbackAsync({
@@ -624,8 +637,13 @@ async function main() {
       }
       freshlyFetchedFromLs = updateRes.freshlyFetchedFromLs;
       timedOut = updateRes.timedOut;
-      if (needsLsForTitle && !timedOut) {
-        const refreshedCtx = await readJsonSafeAsync(join(os.homedir(), '.gemini', 'tmp', `ctx_${conversationId}.json`));
+      if (needsLsForTitle) {
+        const homeDir = process.env.HOME || process.env.USERPROFILE || os.homedir();
+        const refreshedCtx = await withTimeout(
+          readJsonSafeAsync(join(homeDir, '.gemini', 'tmp', `ctx_${conversationId}.json`)),
+          40,
+          null
+        );
         if (refreshedCtx && typeof refreshedCtx === 'object') {
           const freshCtxTitle = sanitizeConversationTitle(refreshedCtx.conversation_title);
           const freshCtxTs = Number(refreshedCtx.conversation_title_updated_at || 0) || 0;
@@ -645,17 +663,50 @@ async function main() {
     if (resolvedConversationTitle && !nativeConversationTitle) {
       effectiveMeta = { ...effectiveMeta, conversation_title: resolvedConversationTitle };
     }
+    const accountChangedAfterUpdate = isDifferentAccount(cache?.email, metaEmail);
+    const polledThisTurn = Boolean(cache && typeof cache === 'object' && cache.lastPollAttemptAt && cache.lastPollAttemptAt !== prevPollAttemptAt);
+    const currentTurnPollAttemptAt = polledThisTurn ? cache.lastPollAttemptAt : undefined;
     if (needsQuotaOrAccount && metaQuota) {
-      if (!cache || typeof cache !== 'object') cache = {};
-      cache.shortTerm = mergeQuotaBuckets(cache.shortTerm, metaQuota.shortTerm, true);
-      cache.weekly = mergeQuotaBuckets(cache.weekly, metaQuota.weekly, true);
-      const planTier = meta?.plan_tier || meta?.account?.plan_tier;
-      const email = meta?.email || meta?.account?.email;
-      if (planTier) cache.planTier = planTier;
-      if (email) cache.email = email;
-      if (freshlyFetchedFromLs || !cache.updatedAt) {
-        cache.updatedAt = Date.now();
+      if (!cache || typeof cache !== 'object' || accountChangedAfterUpdate) {
+        cache = {
+          models: {},
+          shortTerm: mergeQuotaBuckets({}, metaQuota.shortTerm, true),
+          weekly: mergeQuotaBuckets({}, metaQuota.weekly, true),
+          modelPools: {},
+          modelLimits: {},
+          planStatus: {},
+          ...(metaEmail ? { email: metaEmail } : {}),
+          ...(metaPlanTier ? { planTier: metaPlanTier } : {}),
+          ...(currentTurnPollAttemptAt !== undefined ? { lastPollAttemptAt: currentTurnPollAttemptAt } : {}),
+          updatedAt: Date.now()
+        };
+      } else {
+        cache.shortTerm = mergeQuotaBuckets(cache.shortTerm, metaQuota.shortTerm, true);
+        cache.weekly = mergeQuotaBuckets(cache.weekly, metaQuota.weekly, true);
+        if (metaPlanTier) cache.planTier = metaPlanTier;
+        if (metaEmail) cache.email = metaEmail;
+        if (cache.needsInitialSync) delete cache.needsInitialSync;
+        if (freshlyFetchedFromLs || !cache.updatedAt) {
+          cache.updatedAt = Date.now();
+        }
       }
+      effectiveCache = cache || catalogReadOnlyCache;
+      shouldPersistCache = true;
+    } else if (accountChangedAfterUpdate) {
+      cache = {
+        models: {},
+        shortTerm: {},
+        weekly: {},
+        modelPools: {},
+        modelLimits: {},
+        planStatus: {},
+        email: metaEmail,
+        ...(metaPlanTier ? { planTier: metaPlanTier } : {}),
+        ...(currentTurnPollAttemptAt !== undefined ? { lastPollAttemptAt: currentTurnPollAttemptAt } : {}),
+        updatedAt: Date.now(),
+        needsInitialSync: true
+      };
+      effectiveCache = cache;
       shouldPersistCache = true;
     }
 
@@ -680,10 +731,29 @@ async function main() {
         cache.lastModelLimitAttemptAt = now;
         shouldPersistCache = true;
       }
-      if (shouldPersistCache && !timedOut) {
-        try {
-          await withTimeout(writeFileAndVerifyNoBOM(cachePath, JSON.stringify(cache, null, 2)), 120, null);
-        } catch (_) {}
+      if (shouldPersistCache) {
+        let allowDiskWrite = !timedOut;
+        if (timedOut && accountChangedAfterUpdate && cachePath) {
+          const diskNow = await withTimeout(readJsonSafeAsync(cachePath), 60, null);
+          if (diskNow && typeof diskNow === 'object' && diskNow.email && !isDifferentAccount(diskNow.email, metaEmail)) {
+            cache = diskNow;
+            effectiveCache = cache;
+            allowDiskWrite = false;
+          } else {
+            allowDiskWrite = true;
+          }
+        }
+        if (allowDiskWrite) {
+          try {
+            await withTimeout(writeFileAndVerifyNoBOM(cachePath, JSON.stringify(cache, null, 2)), 120, null);
+          } catch (_) {}
+        }
+      }
+      if (cache.email && isDifferentAccount(cachedAccount?.email, cache.email)) {
+        cachedAccount = await manageAccountMetaCacheAsync(
+          { email: cache.email, plan_tier: cache.planTier || '' },
+          { allowCliLogScan: false }
+        );
       }
     }
 

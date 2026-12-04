@@ -1,6 +1,6 @@
 import http from 'node:http';
 import https from 'node:https';
-import { normalizeModelName } from '../core/normalize.mjs';
+import { isDifferentAccount, normalizeModelName } from '../core/normalize.mjs';
 import { sanitizeConversationTitle } from '../renderers/ansi.mjs';
 import { inferModelPoolsFromModels, mergeQuotaBuckets, parseModelPools } from './quota.mjs';
 import { formatResetTime } from './time-format.mjs';
@@ -80,6 +80,18 @@ export function parseUserStatusModels(userStatus, nowMs = Date.now()) {
 export function mergeQuotaCacheSnapshots(prev, next, nowMs = Date.now()) {
   const merged = { ...(next || {}) };
   if (!prev || typeof prev !== 'object') return merged;
+
+  if (isDifferentAccount(prev.email, merged.email)) {
+    if (prev.lastPollAttemptAt !== undefined && merged.lastPollAttemptAt === undefined) {
+      merged.lastPollAttemptAt = prev.lastPollAttemptAt;
+    }
+    merged.shortTerm = mergeQuotaBuckets({}, merged.shortTerm, true);
+    merged.weekly = mergeQuotaBuckets({}, merged.weekly, true);
+    merged.models = { ...(merged.models || {}) };
+    merged.modelPools = { ...(merged.modelPools || {}) };
+    merged.modelLimits = { ...(merged.modelLimits || {}) };
+    return merged;
+  }
 
   if (prev.lastAgentState !== undefined && merged.lastAgentState === undefined) {
     merged.lastAgentState = prev.lastAgentState;

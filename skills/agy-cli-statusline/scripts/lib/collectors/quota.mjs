@@ -3,7 +3,7 @@ import { spawn } from 'child_process';
 import { join } from 'path';
 import os from 'os';
 import { readJsonSafeAsync } from '../core/fs-utils.mjs';
-import { normalizeModelName } from '../core/normalize.mjs';
+import { isDifferentAccount, normalizeModelName } from '../core/normalize.mjs';
 import { formatResetTime, formatSecondsToCountdown } from './time-format.mjs';
 
 export const EXPIRED_RESET_GRACE_MS = 60 * 1000;
@@ -471,16 +471,25 @@ export async function triggerQuotaUpdateIfNeededAsync(cacheInfo, meta = {}, opti
     (currentOutputTokens > 0 && currentOutputTokens !== prevOutputTokens) ||
     (currentTotalTokens > 0 && currentTotalTokens !== prevTotalTokens);
   const missingBuckets = Boolean(options?.missingRequiredBuckets);
+  const incomingMetaEmail = meta?.email || meta?.account?.email || '';
+  const accountChangedInMeta = isDifferentAccount(cacheInfo?.email, incomingMetaEmail);
+  const needsInitialSync = Boolean(cacheInfo?.needsInitialSync);
 
   let needUpdate = false;
-  if (!cacheInfo || !lastUpdatedAt || ageMs >= 15000) {
+  if (accountChangedInMeta) {
+    needUpdate = true;
+  } else if (options?.hasExpiredQuota && (!cacheInfo?.lastPollAttemptAt || attemptAgeMs >= 5000)) {
+    needUpdate = true;
+  } else if ((needsInitialSync || missingBuckets) && (!cacheInfo?.lastPollAttemptAt || attemptAgeMs >= 1500)) {
+    needUpdate = true;
+  } else if ((stateJustBecameIdle || tokensJustChanged) && ageMs >= 1500 && (!cacheInfo?.lastPollAttemptAt || attemptAgeMs >= 1500)) {
+    needUpdate = true;
+  } else if (options?.forceTitleRefresh && (!cacheInfo?.lastPollAttemptAt || attemptAgeMs >= 15000)) {
+    needUpdate = true;
+  } else if (!cacheInfo || !lastUpdatedAt || ageMs >= 15000) {
     if (!cacheInfo?.lastPollAttemptAt || attemptAgeMs >= 15000) {
       needUpdate = true;
     }
-  } else if (options?.hasExpiredQuota && (!cacheInfo?.lastPollAttemptAt || attemptAgeMs >= 5000)) {
-    needUpdate = true;
-  } else if ((stateJustBecameIdle || tokensJustChanged || missingBuckets) && ageMs >= 1500) {
-    needUpdate = true;
   }
 
   if (!needUpdate) {
@@ -495,7 +504,7 @@ export async function triggerQuotaUpdateIfNeededAsync(cacheInfo, meta = {}, opti
   let freshlyFetchedFromLs = false;
   const cachePath = options?.cachePath || join(os.homedir(), '.gemini', 'tmp', 'real_quota_cache.json');
   const envWait = parseInt(process.env.STATUSLINE_QUOTA_WAIT_MS || '', 10);
-  const isUrgent = Boolean(options?.missingRequiredBuckets || options?.hasExpiredQuota || !cacheInfo || !lastUpdatedAt);
+  const isUrgent = Boolean(options?.missingRequiredBuckets || options?.hasExpiredQuota || accountChangedInMeta || needsInitialSync || !cacheInfo || !lastUpdatedAt);
   const defaultWaitMs = isUrgent ? 350 : 120;
   const waitMs = typeof options?.waitMs === 'number'
     ? options.waitMs
@@ -542,24 +551,31 @@ export async function triggerQuotaUpdateIfNeededAsync(cacheInfo, meta = {}, opti
       const freshCache = await readJsonSafeAsync(cachePath);
       if (freshCache) {
         const freshTs = freshCache.lsUpdatedAt || freshCache.updatedAt || 0;
-        if (freshTs > lastUpdatedAt || (lastUpdatedAt === 0 && freshTs > 0)) {
+        const accountSwitched = isDifferentAccount(cacheInfo?.email, freshCache.email);
+        if (freshTs > lastUpdatedAt || (lastUpdatedAt === 0 && freshTs > 0) || (accountSwitched && freshTs > 0) || (cacheInfo?.needsInitialSync && !freshCache.needsInitialSync && freshTs > 0)) {
           freshlyFetchedFromLs = true;
           if (cacheInfo && typeof cacheInfo === 'object') {
-            freshCache.shortTerm = mergeQuotaBuckets(cacheInfo.shortTerm, freshCache.shortTerm, true);
-            freshCache.weekly = mergeQuotaBuckets(cacheInfo.weekly, freshCache.weekly, true);
-            freshCache.models = { ...(cacheInfo.models || {}), ...(freshCache.models || {}) };
-            if (cacheInfo.modelLimits || freshCache.modelLimits) {
-              freshCache.modelLimits = { ...(cacheInfo.modelLimits || {}), ...(freshCache.modelLimits || {}) };
+            if (accountSwitched) {
+              freshCache.shortTerm = mergeQuotaBuckets({}, freshCache.shortTerm, true);
+              freshCache.weekly = mergeQuotaBuckets({}, freshCache.weekly, true);
+              if (cacheInfo.lastPollAttemptAt !== undefined) freshCache.lastPollAttemptAt = cacheInfo.lastPollAttemptAt;
+            } else {
+              freshCache.shortTerm = mergeQuotaBuckets(cacheInfo.shortTerm, freshCache.shortTerm, true);
+              freshCache.weekly = mergeQuotaBuckets(cacheInfo.weekly, freshCache.weekly, true);
+              freshCache.models = { ...(cacheInfo.models || {}), ...(freshCache.models || {}) };
+              if (cacheInfo.modelLimits || freshCache.modelLimits) {
+                freshCache.modelLimits = { ...(cacheInfo.modelLimits || {}), ...(freshCache.modelLimits || {}) };
+              }
+              if (cacheInfo.modelPools || freshCache.modelPools) {
+                freshCache.modelPools = { ...(cacheInfo.modelPools || {}), ...(freshCache.modelPools || {}) };
+              }
+              if (!freshCache.modelLimitsUpdatedAt && cacheInfo.modelLimitsUpdatedAt) {
+                freshCache.modelLimitsUpdatedAt = cacheInfo.modelLimitsUpdatedAt;
+              }
+              if (cacheInfo.lastPollAttemptAt !== undefined) freshCache.lastPollAttemptAt = cacheInfo.lastPollAttemptAt;
+              if (cacheInfo.lastModelKey !== undefined) freshCache.lastModelKey = cacheInfo.lastModelKey;
+              if (cacheInfo.lastModelLimitAttemptAt !== undefined) freshCache.lastModelLimitAttemptAt = cacheInfo.lastModelLimitAttemptAt;
             }
-            if (cacheInfo.modelPools || freshCache.modelPools) {
-              freshCache.modelPools = { ...(cacheInfo.modelPools || {}), ...(freshCache.modelPools || {}) };
-            }
-            if (!freshCache.modelLimitsUpdatedAt && cacheInfo.modelLimitsUpdatedAt) {
-              freshCache.modelLimitsUpdatedAt = cacheInfo.modelLimitsUpdatedAt;
-            }
-            if (cacheInfo.lastPollAttemptAt !== undefined) freshCache.lastPollAttemptAt = cacheInfo.lastPollAttemptAt;
-            if (cacheInfo.lastModelKey !== undefined) freshCache.lastModelKey = cacheInfo.lastModelKey;
-            if (cacheInfo.lastModelLimitAttemptAt !== undefined) freshCache.lastModelLimitAttemptAt = cacheInfo.lastModelLimitAttemptAt;
           }
           return { cache: freshCache, freshlyFetchedFromLs, timedOut };
         }

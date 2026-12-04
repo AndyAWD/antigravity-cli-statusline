@@ -381,15 +381,17 @@ export function persistRuntimeContextToCtxFile(ctxCachePath, runtimeContext) {
   }
   if (hasTitleUpdate) {
     const cleanTitle = sanitizeConversationTitle(runtimeContext.conversationTitle);
+    const prevTitleTs = Number(existing.conversation_title_updated_at || 0) || 0;
+    const nowMs = Date.now();
     if (cleanTitle) {
-      if (cleanTitle !== (existing.conversation_title || '') || !existing.conversation_title_updated_at) {
+      if (cleanTitle !== (existing.conversation_title || '') || !prevTitleTs || (nowMs - prevTitleTs) >= 15000) {
         merged.conversation_title = cleanTitle;
-        merged.conversation_title_updated_at = Date.now();
+        merged.conversation_title_updated_at = nowMs;
         changed = true;
       }
     } else if (existing.conversation_title) {
       delete merged.conversation_title;
-      merged.conversation_title_updated_at = Date.now();
+      merged.conversation_title_updated_at = nowMs;
       changed = true;
     }
   }
@@ -474,50 +476,25 @@ export async function fetchLiveQuotaCache(options = {}) {
     }
   };
 
-  // 1. 優先使用 Antigravity CLI 注入的環境變數 (極速直連，零進程開銷)
+  // 1. 收集多來源 LS 候選端點（環境變數直連 → ~/.gemini/tmp 快取 → CLI/App plugin_data ls_env.json），逐一容錯嘗試
   const homeDir = process.env.HOME || process.env.USERPROFILE || os.homedir();
-  let envLsAddr = process.env.ANTIGRAVITY_LS_ADDRESS;
-  let envCsrfToken = process.env.ANTIGRAVITY_CSRF_TOKEN || '';
-  let envPreferHttps = false;
-  let envLoadedFromTmpCache = false;
+  const envLsAddr = typeof process.env.ANTIGRAVITY_LS_ADDRESS === 'string' ? process.env.ANTIGRAVITY_LS_ADDRESS.trim() : '';
+  const envCsrfToken = typeof process.env.ANTIGRAVITY_CSRF_TOKEN === 'string' ? process.env.ANTIGRAVITY_CSRF_TOKEN.trim() : '';
   const envCachePath = join(getTmpDir(), 'antigravity_ls_env.json');
 
-  // 若 statusLine.command 等子進程環境未繼承環境變數，從最新會話快取與唯讀 plugin_data 快取中載入
-  if (!envLsAddr || !envCsrfToken) {
-    const savedEnv = readJsonSafeSync(envCachePath);
-    if (savedEnv) {
-      if (!envLsAddr && savedEnv.ls_address) {
-        envLsAddr = savedEnv.ls_address;
-        envLoadedFromTmpCache = true;
-      }
-      if (!envCsrfToken && savedEnv.csrf_token) envCsrfToken = savedEnv.csrf_token;
-      if (savedEnv.prefer_https !== undefined) envPreferHttps = Boolean(savedEnv.prefer_https);
-    }
-    if (!envLsAddr || !envCsrfToken) {
-      const pluginLsEnvPaths = [
-        join(homeDir, '.gemini', 'antigravity-cli', 'plugin_data', 'antigravity-cli-statusline', 'ls_env.json'),
-        join(homeDir, '.gemini', 'antigravity', 'plugin_data', 'antigravity-cli-statusline', 'ls_env.json')
-      ];
-      for (const fallbackEnvPath of pluginLsEnvPaths) {
-        const pluginSaved = readJsonSafeSync(fallbackEnvPath);
-        if (!pluginSaved || typeof pluginSaved !== 'object') continue;
-        const candAddr = typeof pluginSaved.ls_address === 'string' ? pluginSaved.ls_address.trim() : '';
-        const candToken = typeof pluginSaved.csrf_token === 'string' ? pluginSaved.csrf_token.trim() : '';
-        if (!envLsAddr && candAddr && (candToken || envCsrfToken)) {
-          envLsAddr = candAddr;
-          envLoadedFromTmpCache = false;
-          if (!envCsrfToken && candToken) envCsrfToken = candToken;
-          if (pluginSaved.prefer_https !== undefined) envPreferHttps = Boolean(pluginSaved.prefer_https);
-          break;
-        }
-        if (envLsAddr && !envCsrfToken && candToken) {
-          envCsrfToken = candToken;
-          if (pluginSaved.prefer_https !== undefined) envPreferHttps = Boolean(pluginSaved.prefer_https);
-          break;
-        }
-      }
-    }
-  } else {
+  const candidates = [];
+  const seenKeys = new Set();
+  const pushCandidate = (lsAddress, csrfToken, preferHttps = false, fromTmpCache = false, isAppOnly = false) => {
+    const addr = typeof lsAddress === 'string' ? lsAddress.trim() : '';
+    const token = typeof csrfToken === 'string' ? csrfToken.trim() : '';
+    if (!addr) return;
+    const key = `${addr}|${token}`;
+    if (seenKeys.has(key)) return;
+    seenKeys.add(key);
+    candidates.push({ lsAddr: addr, csrfToken: token, preferHttps: Boolean(preferHttps), fromTmpCache, isAppOnly: Boolean(isAppOnly) });
+  };
+
+  if (envLsAddr && envCsrfToken) {
     // 將有效的直連位址與 Token 持久化，供後續未獲取環境變數的 Hook 子進程共用
     try {
       writeFileSyncAndVerifyNoBOM(envCachePath, JSON.stringify({
@@ -527,66 +504,134 @@ export async function fetchLiveQuotaCache(options = {}) {
         updatedAt: Date.now()
       }, null, 2));
     } catch (_) {}
+    pushCandidate(envLsAddr, envCsrfToken, false, false, false);
+  }
+
+  const savedEnv = readJsonSafeSync(envCachePath);
+  if (savedEnv && typeof savedEnv === 'object') {
+    const tmpAddr = typeof savedEnv.ls_address === 'string' ? savedEnv.ls_address.trim() : '';
+    const tmpTok = typeof savedEnv.csrf_token === 'string' ? savedEnv.csrf_token.trim() : '';
+    if (tmpAddr && (tmpTok || envCsrfToken)) {
+      pushCandidate(tmpAddr, tmpTok || envCsrfToken, savedEnv.prefer_https, true, false);
+    } else if (envLsAddr && !envCsrfToken && tmpTok) {
+      pushCandidate(envLsAddr, tmpTok, savedEnv.prefer_https, false, false);
+    }
+  }
+
+  const pluginLsEnvSources = [
+    { path: join(homeDir, '.gemini', 'antigravity-cli', 'plugin_data', 'antigravity-cli-statusline', 'ls_env.json'), isAppOnly: false },
+    { path: join(homeDir, '.gemini', 'antigravity', 'plugin_data', 'antigravity-cli-statusline', 'ls_env.json'), isAppOnly: true }
+  ];
+  for (const { path: fallbackEnvPath, isAppOnly } of pluginLsEnvSources) {
+    const pluginSaved = readJsonSafeSync(fallbackEnvPath);
+    if (!pluginSaved || typeof pluginSaved !== 'object') continue;
+    const candAddr = typeof pluginSaved.ls_address === 'string' ? pluginSaved.ls_address.trim() : '';
+    const candToken = typeof pluginSaved.csrf_token === 'string' ? pluginSaved.csrf_token.trim() : '';
+    if (candAddr && (candToken || envCsrfToken)) {
+      pushCandidate(candAddr, candToken || envCsrfToken, pluginSaved.prefer_https, false, isAppOnly);
+    }
+    if (envLsAddr && !envCsrfToken && candToken) {
+      pushCandidate(envLsAddr, candToken, pluginSaved.prefer_https, false, isAppOnly);
+    }
+  }
+  if (envLsAddr && candidates.length === 0) {
+    pushCandidate(envLsAddr, envCsrfToken, false, false, false);
   }
 
   const convId = sanitizeConversationId(options?.conversationId || process.env.STATUSLINE_CONVERSATION_ID || '');
   const ctxCachePath = (convId && convId !== 'default') ? join(getTmpDir(), `ctx_${convId}.json`) : '';
   const includeConversationTitle = options?.includeConversationTitle ?? (process.env.STATUSLINE_FETCH_CONV_TITLE === '1');
+  const attemptedConvKeys = new Set();
+  let convRpcSucceeded = false;
+  let fetchedTitle = '';
 
-  if (envLsAddr) {
+  for (const cand of candidates) {
     try {
-      const { host, port } = parseHostPort(envLsAddr);
-      if (!isNaN(port) && port > 0 && host) {
-        // 併行請求 GetUserStatus、RetrieveUserQuotaSummary、GetAvailableModels、對話執行期 metadata 與對話標題以縮短延遲
-        const [response, summaryResponse, availableModelsResponse, genCtx, convRes] = await Promise.all([
-          requestUserStatus(port, envCsrfToken, host, envPreferHttps).catch(() => null),
-          requestQuotaSummary(port, envCsrfToken, host, envPreferHttps).catch(() => null),
-          requestAvailableModels(port, envCsrfToken, host, envPreferHttps).catch(() => null),
-          ctxCachePath
-            ? fetchTrajectoryGeneratorContextAsync(port, envCsrfToken, host, envPreferHttps, convId, ctxCachePath).catch(() => null)
-            : Promise.resolve(null),
-          (includeConversationTitle && convId && convId !== 'default')
-            ? requestConversation(port, envCsrfToken, convId, host, envPreferHttps).catch(() => null)
-            : Promise.resolve(null)
-        ]);
-        if (!response && !summaryResponse && !availableModelsResponse && !genCtx && !convRes) {
-          // 僅在五個請求全數失敗且端點來自 tmp 快取檔時，才清除過期的 antigravity_ls_env.json
-          if (envLoadedFromTmpCache) {
-            envCsrfToken = process.env.ANTIGRAVITY_CSRF_TOKEN || '';
-            try { unlinkSync(envCachePath); } catch (_) {}
-          }
-        } else {
-          if (response || summaryResponse) {
-            processStatusAndSummary(response, summaryResponse);
-          }
-          if (availableModelsResponse) {
-            modelLimits = parseModelLimits(availableModelsResponse);
-            if (Object.keys(modelLimits).length > 0) {
-              modelLimitsUpdatedAt = Date.now();
-            }
-          }
-          if (genCtx) {
-            runtimeContext = genCtx;
-          }
-          if (convRes) {
-            runtimeContext = {
-              ...(runtimeContext || {}),
-              conversationTitleFetched: true,
-              conversationTitle: extractConversationTitle(convRes)
-            };
-          }
+      const { host, port } = parseHostPort(cand.lsAddr);
+      if (isNaN(port) || port <= 0 || !host) continue;
+
+      const candKey = `${cand.lsAddr}|${cand.csrfToken}`;
+      const shouldQueryCtx = Boolean(ctxCachePath && !cand.isAppOnly);
+      const shouldQueryConv = Boolean(includeConversationTitle && convId && convId !== 'default' && !fetchedTitle && !cand.isAppOnly);
+      if (shouldQueryConv) {
+        attemptedConvKeys.add(candKey);
+      }
+
+      // 併行請求 GetUserStatus、RetrieveUserQuotaSummary、GetAvailableModels、對話執行期 metadata 與對話標題以縮短延遲
+      const [response, summaryResponse, availableModelsResponse, genCtx, convRes] = await Promise.all([
+        requestUserStatus(port, cand.csrfToken, host, cand.preferHttps).catch(() => null),
+        requestQuotaSummary(port, cand.csrfToken, host, cand.preferHttps).catch(() => null),
+        requestAvailableModels(port, cand.csrfToken, host, cand.preferHttps).catch(() => null),
+        shouldQueryCtx
+          ? fetchTrajectoryGeneratorContextAsync(port, cand.csrfToken, host, cand.preferHttps, convId, ctxCachePath).catch(() => null)
+          : Promise.resolve(null),
+        shouldQueryConv
+          ? requestConversation(port, cand.csrfToken, convId, host, cand.preferHttps).catch(() => null)
+          : Promise.resolve(null)
+      ]);
+      if (!response && !summaryResponse && !availableModelsResponse && !genCtx && !convRes) {
+        // 僅在五個請求全數失敗且端點來自 tmp 快取檔時，才清除過期的 antigravity_ls_env.json
+        if (cand.fromTmpCache) {
+          try { unlinkSync(envCachePath); } catch (_) {}
+        }
+        continue;
+      }
+
+      if (response || summaryResponse) {
+        processStatusAndSummary(response, summaryResponse);
+      }
+      if (availableModelsResponse) {
+        modelLimits = parseModelLimits(availableModelsResponse);
+        if (Object.keys(modelLimits).length > 0) {
+          modelLimitsUpdatedAt = Date.now();
         }
       }
+      if (genCtx) {
+        runtimeContext = genCtx;
+      }
+      if (convRes) {
+        convRpcSucceeded = true;
+        const t = extractConversationTitle(convRes);
+        if (t) fetchedTitle = t;
+      }
+      break;
     } catch (_) {
-      // 若從磁碟快取載入的連線位址失效（舊會話已終止），清除過期的 token 與快取檔案
-      if (envLoadedFromTmpCache) {
-        envCsrfToken = process.env.ANTIGRAVITY_CSRF_TOKEN || '';
+      if (cand.fromTmpCache) {
         try { unlinkSync(envCachePath); } catch (_) {}
       }
     }
   }
 
+  // 若主候選 LS 已連線但尚未取得非空對話標題，向其餘尚未嘗試之同產品合法候選 LS 補查 GetConversation
+  if (includeConversationTitle && convId && convId !== 'default' && !fetchedTitle) {
+    for (const cand of candidates) {
+      if (cand.isAppOnly) continue;
+      const candKey = `${cand.lsAddr}|${cand.csrfToken}`;
+      if (attemptedConvKeys.has(candKey)) continue;
+      const { host, port } = parseHostPort(cand.lsAddr);
+      if (isNaN(port) || port <= 0 || !host) continue;
+      const convRes = await requestConversation(port, cand.csrfToken, convId, host, cand.preferHttps).catch(() => null);
+      if (convRes) {
+        convRpcSucceeded = true;
+        const t = extractConversationTitle(convRes);
+        if (t) {
+          fetchedTitle = t;
+          break;
+        }
+      }
+    }
+  }
+
+  if (convRpcSucceeded) {
+    runtimeContext = {
+      ...(runtimeContext || {}),
+      conversationTitleFetched: true,
+      conversationTitle: fetchedTitle
+    };
+  }
+
   if (
+    Boolean(accountEmail) ||
     Object.keys(allModels).length > 0 ||
     Object.keys(weekly).length > 0 ||
     Object.keys(shortTerm).length > 0 ||
@@ -632,6 +677,7 @@ async function main() {
       }
 
       const hasCacheData =
+        Boolean(cache.email) ||
         Object.keys(cache.models || {}).length > 0 ||
         Object.keys(cache.weekly || {}).length > 0 ||
         Object.keys(cache.shortTerm || {}).length > 0 ||

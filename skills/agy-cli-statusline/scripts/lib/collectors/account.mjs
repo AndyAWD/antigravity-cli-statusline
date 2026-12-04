@@ -2,6 +2,7 @@ import { promises as fs } from 'fs';
 import { join } from 'path';
 import os from 'os';
 import { readJsonSafeAsync, writeFileAndVerifyNoBOM } from '../core/fs-utils.mjs';
+import { isDifferentAccount } from '../core/normalize.mjs';
 
 /**
  * 自 Antigravity CLI 日誌檔頭部讀取已登入帳號的電子郵件地址。
@@ -57,6 +58,7 @@ export async function manageAccountMetaCacheAsync(meta, { allowCliLogScan = true
   }
   const planTier = meta?.plan_tier || meta?.account?.plan_tier;
   const termWidth = (typeof meta?.terminal_width === 'number' && meta.terminal_width > 80) ? meta.terminal_width : 0;
+  const emailChanged = isDifferentAccount(cachedAccount.email, email);
 
   let updated = false;
   if (email && cachedAccount.email !== email) {
@@ -65,6 +67,9 @@ export async function manageAccountMetaCacheAsync(meta, { allowCliLogScan = true
   }
   if (planTier && cachedAccount.planTier !== planTier) {
     cachedAccount.planTier = planTier;
+    updated = true;
+  } else if (emailChanged && !planTier && cachedAccount.planTier !== undefined) {
+    delete cachedAccount.planTier;
     updated = true;
   }
   if (termWidth && cachedAccount.terminalWidth !== termWidth) {

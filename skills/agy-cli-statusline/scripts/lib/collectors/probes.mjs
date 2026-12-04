@@ -3,7 +3,7 @@ import { basename, join } from 'path';
 import os from 'os';
 import { DEFAULT_COMPACTION_THRESHOLD } from '../core/constants.mjs';
 import { readJsonSafeAsync } from '../core/fs-utils.mjs';
-import { formatTokens, normalizeLanguage, safeGetCount, sanitizeConversationId } from '../core/normalize.mjs';
+import { formatTokens, isDifferentAccount, normalizeLanguage, safeGetCount, sanitizeConversationId } from '../core/normalize.mjs';
 import { resolveInstalledPluginVersionAsync } from '../core/plugin-manifest.mjs';
 import { runCmdDetailedAsync, withTimeout } from '../core/process-utils.mjs';
 import { formatVersionTag } from '../core/semver.mjs';
@@ -489,8 +489,20 @@ export async function extractMetricsAsync(meta, lang, fallbackModel, cache, cach
   const projectFullPath = projectPath;
 
   // Account
-  const planTier = (cache && cache.planTier) ? cache.planTier : (meta?.plan_tier || meta?.account?.plan_tier || cachedAccount.planTier || unknownStr);
-  const accountEmail = (cache && cache.email) ? cache.email : (meta?.email || meta?.account?.email || cachedAccount.email || unknownStr);
+  const metaEmail = typeof (meta?.email || meta?.account?.email) === 'string'
+    ? (meta?.email || meta?.account?.email).trim()
+    : '';
+  const metaPlanTier = typeof (meta?.plan_tier || meta?.account?.plan_tier) === 'string'
+    ? (meta?.plan_tier || meta?.account?.plan_tier).trim()
+    : '';
+  const cacheMatchesMeta = !isDifferentAccount(cache?.email, metaEmail);
+  const effectiveCacheEmail = cacheMatchesMeta ? (cache?.email || '') : '';
+  const effectiveCachePlanTier = cacheMatchesMeta ? (cache?.planTier || '') : '';
+  const activeEmail = metaEmail || effectiveCacheEmail;
+  const cachedAccountMatches = !isDifferentAccount(cachedAccount?.email, activeEmail);
+  const fallbackCachedPlanTier = cachedAccountMatches ? cachedAccount?.planTier : '';
+  const planTier = metaPlanTier || effectiveCachePlanTier || fallbackCachedPlanTier || unknownStr;
+  const accountEmail = activeEmail || (cacheMatchesMeta ? (cachedAccount?.email || '') : '') || unknownStr;
 
   // Agent State
   const agentState = meta?.agent_state || 'idle';
