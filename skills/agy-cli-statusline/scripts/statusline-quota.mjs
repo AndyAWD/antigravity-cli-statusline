@@ -61,6 +61,7 @@ import {
 } from './lib/collectors/runtime-model.mjs';
 import { extractMetricsAsync, getGitBranch, getGitDirty, startIndependentProbes } from './lib/collectors/probes.mjs';
 import {
+  hasQuotaWindowBackwardJump,
   mergeQuotaBuckets,
   parseMetaQuota,
   resolveModelQuota,
@@ -585,10 +586,19 @@ async function main() {
     );
 
     const accountChangedInMeta = isDifferentAccount(cache?.email, metaEmail);
+    const quotaWindowShiftedInMeta = Boolean(
+      needsQuotaOrAccount &&
+      metaQuota &&
+      cache &&
+      (
+        hasQuotaWindowBackwardJump(cache.weekly, metaQuota.weekly, now) ||
+        hasQuotaWindowBackwardJump(cache.shortTerm, metaQuota.shortTerm, now)
+      )
+    );
 
     const prevPollAttemptAt = cache?.lastPollAttemptAt || 0;
     const needsActiveModel = wantsActiveModel && isOrchestratorSession(effectiveMeta, settings, null, fallbackModel, { cache });
-    const shouldUpdateForQuota = needsQuotaOrAccount && (!isMetaQuotaComplete || stateOrTokensChanged || isCacheStale || hasExpiredActiveQuota || accountChangedInMeta || Boolean(cache?.needsInitialSync));
+    const shouldUpdateForQuota = needsQuotaOrAccount && (!isMetaQuotaComplete || stateOrTokensChanged || isCacheStale || hasExpiredActiveQuota || accountChangedInMeta || quotaWindowShiftedInMeta || Boolean(cache?.needsInitialSync));
     const shouldUpdateForContext =
       (needsContextCeiling && (missingModelLimits || stateOrTokensChanged || isCacheStale)) ||
       (needsCacheHitRate && !hasMetaCurrentUsage && (stateOrTokensChanged || isCacheStale));
@@ -596,13 +606,14 @@ async function main() {
     const titleCacheAgeMs = now - (cachedTitleInfo.updatedAt || 0);
     const shouldUpdateForTitle = Boolean(needsLsForTitle && (!cachedTitleInfo.title || titleCacheAgeMs >= 15000 || stateOrTokensChanged || isCacheStale));
     let resolvedConversationTitle = nativeConversationTitle || cachedTitleInfo.title || '';
-    if (needsCache && (shouldUpdateForQuota || shouldUpdateForContext || shouldUpdateForActiveModel || shouldUpdateForTitle || accountChangedInMeta || Boolean(cache?.needsInitialSync))) {
+    if (needsCache && (shouldUpdateForQuota || shouldUpdateForContext || shouldUpdateForActiveModel || shouldUpdateForTitle || accountChangedInMeta || quotaWindowShiftedInMeta || Boolean(cache?.needsInitialSync))) {
       const missingForUpdate = (needsQuotaOrAccount && missingRequiredBuckets) || missingModelLimits || (needsLsForTitle && !cachedTitleInfo.title);
-      const isUrgentUpdate = Boolean(missingForUpdate || hasExpiredActiveQuota || accountChangedInMeta || cache?.needsInitialSync || !cache || !lastUpdatedAt);
+      const isUrgentUpdate = Boolean(missingForUpdate || hasExpiredActiveQuota || accountChangedInMeta || quotaWindowShiftedInMeta || cache?.needsInitialSync || !cache || !lastUpdatedAt);
       const updateOpts = {
         cachePath,
         missingRequiredBuckets: missingForUpdate,
         forceTitleRefresh: Boolean(needsLsForTitle && cachedTitleInfo.title && titleCacheAgeMs >= 15000),
+        forceAccountSync: quotaWindowShiftedInMeta,
         hasExpiredQuota: hasExpiredActiveQuota,
         conversationId,
         includeConversationTitle: needsLsForTitle,

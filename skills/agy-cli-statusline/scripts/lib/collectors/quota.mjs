@@ -30,10 +30,20 @@ function isArgonPoolName(poolName) {
   return lower.includes('argon') || lower.endsWith('-wtu');
 }
 
+/**
+ * 解析 ISO 重置時間戳為正毫秒數；若為無效值或 Unix epoch 零值（<= 0）則回傳 0。
+ * @param {unknown} resetTime
+ * @returns {number}
+ */
+export function parsePositiveResetMs(resetTime) {
+  if (!resetTime || typeof resetTime !== 'string') return 0;
+  const ms = new Date(resetTime).getTime();
+  return (!isNaN(ms) && ms > 0) ? ms : 0;
+}
+
 function isExpiredBeyondGrace(entry, now = Date.now(), graceMs = EXPIRED_RESET_GRACE_MS) {
-  if (!entry || typeof entry !== 'object' || !entry.reset_time) return false;
-  const resetMs = new Date(entry.reset_time).getTime();
-  return !isNaN(resetMs) && resetMs > 0 && (resetMs + graceMs) <= now;
+  const resetMs = parsePositiveResetMs(entry?.reset_time);
+  return resetMs > 0 && (resetMs + graceMs) <= now;
 }
 
 function collectModelCandidateKeys(fallbackModel, meta = null) {
@@ -309,7 +319,8 @@ export function parseMetaQuota(meta) {
 
     const rawResetTime = bucket.reset_time || bucket.resetTime;
     const resetSec = bucket.reset_in_seconds !== undefined ? bucket.reset_in_seconds : bucket.resetInSeconds;
-    const resetTime = rawResetTime || (resetSec !== undefined && resetSec !== null && !isNaN(resetSec)
+    const validRawReset = parsePositiveResetMs(rawResetTime) > 0 ? rawResetTime : undefined;
+    const resetTime = validRawReset || (resetSec !== undefined && resetSec !== null && !isNaN(resetSec)
       ? new Date(Date.now() + Number(resetSec) * 1000).toISOString()
       : undefined);
 
@@ -347,8 +358,69 @@ export function parseMetaQuota(meta) {
   return { shortTerm, weekly };
 }
 
+function classifyQuotaWindow(pool, existing, inc, existResetMs, incResetMs, now) {
+  const lowerPool = String(pool || '').toLowerCase();
+  const isWeekly = lowerPool.includes('weekly') || lowerPool.includes('argon') || lowerPool.endsWith('-wtu') ||
+    existing?.window === 'weekly' || inc?.window === 'weekly' ||
+    Math.max(existResetMs - now, incResetMs - now) > 12 * 60 * 60 * 1000;
+  return {
+    isWeekly,
+    windowThresholdMs: isWeekly ? 24 * 60 * 60 * 1000 : 2 * 60 * 60 * 1000
+  };
+}
+
 /**
- * 合併兩個配額桶映射表，具備過期窗口讓位、跨窗口門檻保護與同窗口取低值防抖動機制。
+ * 偵測傳入配額窗口是否相對於快取發生顯著倒退（重置時間提前超過同窗口漂移門檻），
+ * 用於無 meta.email 切換帳號或快取已殘留舊帳號週期時觸發強制同步。
+ * @param {object} [prevBuckets={}]
+ * @param {object} [incomingBuckets={}]
+ * @param {number} [now=Date.now()]
+ * @returns {boolean}
+ */
+export function hasQuotaWindowBackwardJump(prevBuckets = {}, incomingBuckets = {}, now = Date.now()) {
+  if (!prevBuckets || typeof prevBuckets !== 'object' || !incomingBuckets || typeof incomingBuckets !== 'object') {
+    return false;
+  }
+  for (const [pool, inc] of Object.entries(incomingBuckets)) {
+    const existing = prevBuckets[pool];
+    if (!existing || typeof existing !== 'object' || !inc || typeof inc !== 'object') continue;
+    const existResetMs = parsePositiveResetMs(existing.reset_time);
+    const incResetMs = parsePositiveResetMs(inc.reset_time);
+    if (existResetMs <= now || incResetMs <= now) continue;
+    const { windowThresholdMs } = classifyQuotaWindow(pool, existing, inc, existResetMs, incResetMs, now);
+    if ((existResetMs - incResetMs) > windowThresholdMs) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function finalizeMergedBucket(baseEntry, isWeekly, overrides = {}) {
+  const rawReset = overrides.hasOwnProperty('reset_time') ? overrides.reset_time : baseEntry?.reset_time;
+  const hasValidReset = parsePositiveResetMs(rawReset) > 0;
+  const result = {
+    ...(baseEntry && typeof baseEntry === 'object' ? baseEntry : {}),
+    ...overrides
+  };
+  if (hasValidReset) {
+    result.reset_time = rawReset;
+    const dynamicRefreshes = formatResetTime(rawReset);
+    if (dynamicRefreshes) {
+      result.refreshes_in = dynamicRefreshes;
+    }
+  } else {
+    const hadEpochZeroReset = Boolean(rawReset || baseEntry?.reset_time);
+    delete result.reset_time;
+    if (hadEpochZeroReset && result.refreshes_in === 'now') {
+      delete result.refreshes_in;
+    }
+  }
+  if (isWeekly) result.window = 'weekly';
+  return result;
+}
+
+/**
+ * 合併兩個配額桶映射表，具備過期窗口讓位、跨窗口直接採納最新週期與同窗口取低值防抖動機制。
  * @param {object} [baseBuckets={}]
  * @param {object} [incomingBuckets={}]
  * @param {boolean} [preferLowerWhenSameReset=true]
@@ -363,54 +435,37 @@ export function mergeQuotaBuckets(baseBuckets = {}, incomingBuckets = {}, prefer
   for (const [pool, inc] of Object.entries(safeIncoming)) {
     if (!inc || typeof inc !== 'object') continue;
     const existing = merged[pool];
-    const existResetMs = existing?.reset_time ? new Date(existing.reset_time).getTime() : 0;
-    const incResetMs = inc.reset_time ? new Date(inc.reset_time).getTime() : 0;
-    const lowerPool = pool.toLowerCase();
-    const isWeekly = lowerPool.includes('weekly') || lowerPool.includes('argon') || lowerPool.endsWith('-wtu') ||
-      existing?.window === 'weekly' || inc?.window === 'weekly' ||
-      Math.max(existResetMs - now, incResetMs - now) > 12 * 60 * 60 * 1000;
+    const existResetMs = parsePositiveResetMs(existing?.reset_time);
+    const incResetMs = parsePositiveResetMs(inc.reset_time);
+    const { isWeekly, windowThresholdMs } = classifyQuotaWindow(pool, existing, inc, existResetMs, incResetMs, now);
 
     if (!existing || typeof existing !== 'object') {
-      const dynamicInc = inc.reset_time ? formatResetTime(inc.reset_time) : '';
-      merged[pool] = dynamicInc ? { ...inc, refreshes_in: dynamicInc } : inc;
-      if (isWeekly) merged[pool].window = 'weekly';
+      merged[pool] = finalizeMergedBucket(inc, isWeekly);
       continue;
     }
 
-    const hasValidExistReset = existResetMs > 0 && !isNaN(existResetMs);
-    const hasValidIncReset = incResetMs > 0 && !isNaN(incResetMs);
+    const hasValidExistReset = existResetMs > 0;
+    const hasValidIncReset = incResetMs > 0;
 
     // 1. 過期判定：若既有配額之重置時間已過期，且傳入配額具備較新重置時間或無時間戳記之新額度，舊窗口讓位給新進入配額
     if (hasValidExistReset && existResetMs <= now && (incResetMs > existResetMs || !hasValidIncReset)) {
-      const dynamicInc = inc.reset_time ? formatResetTime(inc.reset_time) : '';
-      merged[pool] = dynamicInc ? { ...inc, refreshes_in: dynamicInc } : inc;
-      if (isWeekly) merged[pool].window = 'weekly';
+      merged[pool] = finalizeMergedBucket(inc, isWeekly);
       continue;
     }
     // 若傳入配額本身已過期，但既有配額仍處於未來有效窗口中，保留既有配額
     if (hasValidIncReset && incResetMs <= now && hasValidExistReset && existResetMs > now) {
-      const dynamicExist = existing.reset_time ? formatResetTime(existing.reset_time) : '';
-      merged[pool] = dynamicExist ? { ...existing, refreshes_in: dynamicExist } : existing;
-      if (isWeekly) merged[pool].window = 'weekly';
+      merged[pool] = finalizeMergedBucket(existing, isWeekly);
       continue;
     }
 
-    // 2. 跨重置窗口判定：依配額池類別動態設定時間門檻
-    // 週額度與 Argon 週期為 7 日，門檻設為 24 小時；五小時／短週期額度門檻設為 2 小時，消除長對話時序漂移
-    const windowThresholdMs = isWeekly ? 24 * 60 * 60 * 1000 : 2 * 60 * 60 * 1000;
-
+    // 2. 跨重置窗口判定：兩者重置時間差距超過窗口漂移門檻（週 24h / 短 2h）代表已屬不同週期或已切換帳號，直接採納最新傳入配額
     if (hasValidExistReset && hasValidIncReset && Math.abs(incResetMs - existResetMs) > windowThresholdMs) {
-      const chosen = incResetMs > existResetMs ? inc : existing;
-      const dynamicChosen = chosen.reset_time ? formatResetTime(chosen.reset_time) : '';
-      merged[pool] = dynamicChosen ? { ...chosen, refreshes_in: dynamicChosen } : chosen;
-      if (isWeekly) merged[pool].window = 'weekly';
+      merged[pool] = finalizeMergedBucket(inc, isWeekly);
       continue;
     }
 
     if (!preferLowerWhenSameReset) {
-      const dynamicInc = inc.reset_time ? formatResetTime(inc.reset_time) : '';
-      merged[pool] = dynamicInc ? { ...inc, refreshes_in: dynamicInc } : inc;
-      if (isWeekly) merged[pool].window = 'weekly';
+      merged[pool] = finalizeMergedBucket(inc, isWeekly);
       continue;
     }
 
@@ -419,27 +474,25 @@ export function mergeQuotaBuckets(baseBuckets = {}, incomingBuckets = {}, prefer
     if (hasExistPct && hasIncPct) {
       const lowerEntry = existing.remaining_percentage <= inc.remaining_percentage ? existing : inc;
       const higherEntry = existing.remaining_percentage <= inc.remaining_percentage ? inc : existing;
-      const targetResetTime = lowerEntry.reset_time || higherEntry.reset_time;
-      let dynamicRefreshesIn = '';
-      if (targetResetTime) {
-        dynamicRefreshesIn = formatResetTime(targetResetTime);
-      }
-      merged[pool] = {
-        ...higherEntry,
-        ...lowerEntry,
-        remaining_percentage: Math.min(existing.remaining_percentage, inc.remaining_percentage),
-        reset_time: targetResetTime,
-        refreshes_in: dynamicRefreshesIn || inc.refreshes_in || lowerEntry.refreshes_in || higherEntry.refreshes_in
-      };
-      if (isWeekly) merged[pool].window = 'weekly';
+      const targetResetTime = (parsePositiveResetMs(lowerEntry.reset_time) > 0 ? lowerEntry.reset_time : undefined) ||
+        (parsePositiveResetMs(higherEntry.reset_time) > 0 ? higherEntry.reset_time : undefined);
+      merged[pool] = finalizeMergedBucket(
+        { ...higherEntry, ...lowerEntry },
+        isWeekly,
+        {
+          remaining_percentage: Math.min(existing.remaining_percentage, inc.remaining_percentage),
+          reset_time: targetResetTime,
+          refreshes_in: (targetResetTime ? formatResetTime(targetResetTime) : '') ||
+            (inc.refreshes_in !== 'now' ? inc.refreshes_in : '') ||
+            (lowerEntry.refreshes_in !== 'now' ? lowerEntry.refreshes_in : '') ||
+            (higherEntry.refreshes_in !== 'now' ? higherEntry.refreshes_in : '') ||
+            undefined
+        }
+      );
     } else if (hasIncPct) {
-      const dynamicInc = inc.reset_time ? formatResetTime(inc.reset_time) : '';
-      merged[pool] = dynamicInc ? { ...inc, refreshes_in: dynamicInc } : inc;
-      if (isWeekly) merged[pool].window = 'weekly';
+      merged[pool] = finalizeMergedBucket(inc, isWeekly);
     } else {
-      const dynamicExist = existing.reset_time ? formatResetTime(existing.reset_time) : '';
-      merged[pool] = dynamicExist ? { ...existing, refreshes_in: dynamicExist } : existing;
-      if (isWeekly) merged[pool].window = 'weekly';
+      merged[pool] = finalizeMergedBucket(existing, isWeekly);
     }
   }
   return merged;
@@ -474,13 +527,14 @@ export async function triggerQuotaUpdateIfNeededAsync(cacheInfo, meta = {}, opti
   const incomingMetaEmail = meta?.email || meta?.account?.email || '';
   const accountChangedInMeta = isDifferentAccount(cacheInfo?.email, incomingMetaEmail);
   const needsInitialSync = Boolean(cacheInfo?.needsInitialSync);
+  const forceAccountSync = Boolean(options?.forceAccountSync);
 
   let needUpdate = false;
   if (accountChangedInMeta) {
     needUpdate = true;
   } else if (options?.hasExpiredQuota && (!cacheInfo?.lastPollAttemptAt || attemptAgeMs >= 5000)) {
     needUpdate = true;
-  } else if ((needsInitialSync || missingBuckets) && (!cacheInfo?.lastPollAttemptAt || attemptAgeMs >= 1500)) {
+  } else if ((needsInitialSync || missingBuckets || forceAccountSync) && (!cacheInfo?.lastPollAttemptAt || attemptAgeMs >= 1500)) {
     needUpdate = true;
   } else if ((stateJustBecameIdle || tokensJustChanged) && ageMs >= 1500 && (!cacheInfo?.lastPollAttemptAt || attemptAgeMs >= 1500)) {
     needUpdate = true;
@@ -504,7 +558,7 @@ export async function triggerQuotaUpdateIfNeededAsync(cacheInfo, meta = {}, opti
   let freshlyFetchedFromLs = false;
   const cachePath = options?.cachePath || join(os.homedir(), '.gemini', 'tmp', 'real_quota_cache.json');
   const envWait = parseInt(process.env.STATUSLINE_QUOTA_WAIT_MS || '', 10);
-  const isUrgent = Boolean(options?.missingRequiredBuckets || options?.hasExpiredQuota || accountChangedInMeta || needsInitialSync || !cacheInfo || !lastUpdatedAt);
+  const isUrgent = Boolean(options?.missingRequiredBuckets || options?.hasExpiredQuota || accountChangedInMeta || needsInitialSync || forceAccountSync || !cacheInfo || !lastUpdatedAt);
   const defaultWaitMs = isUrgent ? 350 : 120;
   const waitMs = typeof options?.waitMs === 'number'
     ? options.waitMs

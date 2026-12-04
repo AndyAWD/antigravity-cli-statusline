@@ -5,7 +5,7 @@ import https from 'https';
 import os from 'os';
 import { isDirectExecution, readJsonSafeSync, writeFileSyncAndVerifyNoBOM } from './lib/core/fs-utils.mjs';
 import { normalizeModelName, sanitizeConversationId } from './lib/core/normalize.mjs';
-import { inferModelPoolsFromModels, mergeQuotaBuckets, parseModelPools } from './lib/collectors/quota.mjs';
+import { inferModelPoolsFromModels, mergeQuotaBuckets, parseModelPools, parsePositiveResetMs } from './lib/collectors/quota.mjs';
 import {
   extractConversationTitle,
   extractDetailedRuntimeContext,
@@ -268,7 +268,7 @@ export function parseWeeklyBuckets(summaryResponse) {
       };
 
       const resetTime = bucket.resetTime || bucket.reset;
-      if (resetTime) {
+      if (parsePositiveResetMs(resetTime) > 0) {
         entry.reset_time = resetTime;
         entry.refreshes_in = formatResetTime(resetTime);
       }
@@ -319,7 +319,7 @@ export function parseShortTermBuckets(summaryResponse) {
       };
 
       const resetTime = bucket.resetTime || bucket.reset;
-      if (resetTime) {
+      if (parsePositiveResetMs(resetTime) > 0) {
         entry.reset_time = resetTime;
         entry.refreshes_in = formatResetTime(resetTime);
       }

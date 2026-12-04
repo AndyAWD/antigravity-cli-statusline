@@ -2,7 +2,7 @@ import http from 'node:http';
 import https from 'node:https';
 import { isDifferentAccount, normalizeModelName } from '../core/normalize.mjs';
 import { sanitizeConversationTitle } from '../renderers/ansi.mjs';
-import { inferModelPoolsFromModels, mergeQuotaBuckets, parseModelPools } from './quota.mjs';
+import { inferModelPoolsFromModels, mergeQuotaBuckets, parseModelPools, parsePositiveResetMs } from './quota.mjs';
 import { formatResetTime } from './time-format.mjs';
 
 const MAX_METADATA_PAGES = 5;
@@ -57,7 +57,7 @@ export function parseUserStatusModels(userStatus, nowMs = Date.now()) {
       name: label,
       remaining_percentage: remaining
     };
-    if (quotaInfo.resetTime) {
+    if (parsePositiveResetMs(quotaInfo.resetTime) > 0) {
       entry.reset_time = quotaInfo.resetTime;
       entry.refreshes_in = formatResetTime(quotaInfo.resetTime, nowMs);
     }
@@ -68,6 +68,22 @@ export function parseUserStatusModels(userStatus, nowMs = Date.now()) {
   }
 
   return allModels;
+}
+
+function pruneExpiredMissingPools(prevBuckets, incomingBuckets, nowMs) {
+  if (!prevBuckets || typeof prevBuckets !== 'object' || Array.isArray(prevBuckets)) return {};
+  if (!incomingBuckets || typeof incomingBuckets !== 'object' || Object.keys(incomingBuckets).length === 0) {
+    return prevBuckets;
+  }
+  const filtered = {};
+  for (const [pool, entry] of Object.entries(prevBuckets)) {
+    if (!entry || typeof entry !== 'object') continue;
+    const resetMs = parsePositiveResetMs(entry.reset_time);
+    if (incomingBuckets[pool] || !(resetMs > 0 && resetMs <= nowMs)) {
+      filtered[pool] = entry;
+    }
+  }
+  return filtered;
 }
 
 /**
@@ -112,8 +128,10 @@ export function mergeQuotaCacheSnapshots(prev, next, nowMs = Date.now()) {
     merged.lastModelLimitAttemptAt = prev.lastModelLimitAttemptAt;
   }
 
-  merged.shortTerm = mergeQuotaBuckets(prev.shortTerm, merged.shortTerm, true);
-  merged.weekly = mergeQuotaBuckets(prev.weekly, merged.weekly, true);
+  const cleanPrevShortTerm = pruneExpiredMissingPools(prev.shortTerm, merged.shortTerm, nowMs);
+  const cleanPrevWeekly = pruneExpiredMissingPools(prev.weekly, merged.weekly, nowMs);
+  merged.shortTerm = mergeQuotaBuckets(cleanPrevShortTerm, merged.shortTerm, true);
+  merged.weekly = mergeQuotaBuckets(cleanPrevWeekly, merged.weekly, true);
 
   const validPrevModels = {};
   for (const [k, v] of Object.entries(prev.models || {})) {
