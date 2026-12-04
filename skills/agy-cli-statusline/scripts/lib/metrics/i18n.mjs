@@ -116,6 +116,10 @@ export function buildI18nDict(lang, m, labelStyle = 'text', itemStyles = undefin
   const pluginUpdateText = pluginUpdateLines.join('\n');
   const localizedAgentState = formatAgentState(m.agentState, normLang);
   const activeModelText = formatActiveModelDisplay(m, normLang);
+  const convTitleVal = typeof m.conversationTitle === 'string' ? m.conversationTitle.trim() : '';
+  const cacheHitRateColor = m.cacheHitRateColor || GRAY;
+  const cacheHitRateVal = (typeof m.cacheHitRateVal === 'string' && m.cacheHitRateVal) ? m.cacheHitRateVal : '--';
+  const cacheHitRateBarVal = (typeof m.cacheHitRateBarVal === 'string' && m.cacheHitRateBarVal) ? m.cacheHitRateBarVal : `${GRAY}[░░░░░░░░░░]${RESET}`;
   const dicts = {
     'zh-tw': {
       'model-name': `${WHITE}模型:${RESET} ${getModelColor(m.fallbackModel)}${BOLD}${m.fallbackModel}${RESET}`,
@@ -124,6 +128,7 @@ export function buildI18nDict(lang, m, labelStyle = 'text', itemStyles = undefin
       'context-used': `${WHITE}脈絡用量:${RESET} ${m.contextColor}${BOLD}${m.usedPct}${RESET}`,
       'memory-usage': `${WHITE}記憶體:${RESET} ${BLUE}${BOLD}${m.memUsage}${RESET}`,
       'token-count': `${WHITE}權杖數:${RESET} ${m.tokenCount}`,
+      'cache-hit': `${WHITE}快取命中:${RESET} ${cacheHitRateColor}${BOLD}${cacheHitRateVal}${RESET}`,
       'quota-reset-countdown': `${WHITE}五小時倒數:${RESET} ${BLUE}${BOLD}${m.countdownVal}${RESET}`,
       'quota-reset-time': `${WHITE}五小時重置:${RESET} ${BLUE}${BOLD}${m.quotaResetTimeVal}${RESET}`,
       'quota-bar': `${WHITE}五小時可用:${RESET} ${m.quotaBarVal}`,
@@ -133,10 +138,12 @@ export function buildI18nDict(lang, m, labelStyle = 'text', itemStyles = undefin
       'quota-weekly-bar': `${WHITE}七日內可用:${RESET} ${m.weeklyQuotaBarVal}`,
       'context-used-bar': `${WHITE}脈絡用量:${RESET} ${m.contextBarVal}`,
       'token-count-bar': `${WHITE}權杖數:${RESET} ${m.tokenBarVal}`,
+      'cache-hit-bar': `${WHITE}快取命中:${RESET} ${cacheHitRateBarVal}`,
       'quota+bar': `${WHITE}五小時可用:${RESET} ${m.quotaColor}${BOLD}${m.quotaVal}${RESET} ${m.quotaBarVal}`,
       'context-used+bar': `${WHITE}脈絡用量:${RESET} ${m.contextColor}${BOLD}${m.usedPct}${RESET} ${m.contextBarVal}`,
       'quota-weekly+bar': `${WHITE}七日內可用:${RESET} ${m.weeklyQuotaColor}${BOLD}${m.weeklyQuotaVal}${RESET} ${m.weeklyQuotaBarVal}`,
       'token-count+bar': `${WHITE}權杖數:${RESET} ${m.tokenCount} ${m.tokenBarVal}`,
+      'cache-hit+bar': `${WHITE}快取命中:${RESET} ${cacheHitRateColor}${BOLD}${cacheHitRateVal}${RESET} ${cacheHitRateBarVal}`,
       'git-branch': `${WHITE}分支: ${BOLD}${m.gitBranch}${RESET}`,
       'project-path': `${WHITE}專案: ${BOLD}${m.projectName}${RESET}`,
       'project-full-path': `${WHITE}完整路徑: ${BOLD}${m.projectFullPath}${RESET}`,
@@ -156,6 +163,7 @@ export function buildI18nDict(lang, m, labelStyle = 'text', itemStyles = undefin
       'plugin-version': `${WHITE}狀態列版本: ${BOLD}${pluginVersionVal}${RESET}`,
       'plugin-update': pluginUpdateText,
       'conversation-id': `${WHITE}對話編號: ${BOLD}${m.conversationIdShort}${RESET}`,
+      'conversation-title': convTitleVal ? `${WHITE}對話標題: ${BOLD}${convTitleVal}${RESET}` : `${WHITE}對話標題:${RESET} ${GRAY}${BOLD}無${RESET}`,
       'agent-profile': `${WHITE}代理角色:${RESET} ${BLUE}${BOLD}${m.agentProfileName}${RESET}`,
       'mode': `${WHITE}模式:${RESET} ${getModeColor(m.mode)}${BOLD}${m.mode}${RESET}`
     },
@@ -166,6 +174,7 @@ export function buildI18nDict(lang, m, labelStyle = 'text', itemStyles = undefin
       'context-used': `${WHITE}上下文用量:${RESET} ${m.contextColor}${BOLD}${m.usedPct}${RESET}`,
       'memory-usage': `${WHITE}内存:${RESET} ${BLUE}${BOLD}${m.memUsage}${RESET}`,
       'token-count': `${WHITE}令牌数:${RESET} ${m.tokenCount}`,
+      'cache-hit': `${WHITE}缓存命中:${RESET} ${cacheHitRateColor}${BOLD}${cacheHitRateVal}${RESET}`,
       'quota-reset-countdown': `${WHITE}五小时倒数:${RESET} ${BLUE}${BOLD}${m.countdownVal}${RESET}`,
       'quota-reset-time': `${WHITE}五小时重置:${RESET} ${BLUE}${BOLD}${m.quotaResetTimeVal}${RESET}`,
       'quota-bar': `${WHITE}五小时可用:${RESET} ${m.quotaBarVal}`,
@@ -175,10 +184,12 @@ export function buildI18nDict(lang, m, labelStyle = 'text', itemStyles = undefin
       'quota-weekly-bar': `${WHITE}七日内可用:${RESET} ${m.weeklyQuotaBarVal}`,
       'context-used-bar': `${WHITE}上下文用量:${RESET} ${m.contextBarVal}`,
       'token-count-bar': `${WHITE}令牌数:${RESET} ${m.tokenBarVal}`,
+      'cache-hit-bar': `${WHITE}缓存命中:${RESET} ${cacheHitRateBarVal}`,
       'quota+bar': `${WHITE}五小时可用:${RESET} ${m.quotaColor}${BOLD}${m.quotaVal}${RESET} ${m.quotaBarVal}`,
       'context-used+bar': `${WHITE}上下文用量:${RESET} ${m.contextColor}${BOLD}${m.usedPct}${RESET} ${m.contextBarVal}`,
       'quota-weekly+bar': `${WHITE}七日内可用:${RESET} ${m.weeklyQuotaColor}${BOLD}${m.weeklyQuotaVal}${RESET} ${m.weeklyQuotaBarVal}`,
       'token-count+bar': `${WHITE}令牌数:${RESET} ${m.tokenCount} ${m.tokenBarVal}`,
+      'cache-hit+bar': `${WHITE}缓存命中:${RESET} ${cacheHitRateColor}${BOLD}${cacheHitRateVal}${RESET} ${cacheHitRateBarVal}`,
       'git-branch': `${WHITE}分支: ${BOLD}${m.gitBranch}${RESET}`,
       'project-path': `${WHITE}项目: ${BOLD}${m.projectName}${RESET}`,
       'project-full-path': `${WHITE}完整路径: ${BOLD}${m.projectFullPath}${RESET}`,
@@ -198,6 +209,7 @@ export function buildI18nDict(lang, m, labelStyle = 'text', itemStyles = undefin
       'plugin-version': `${WHITE}状态栏版本: ${BOLD}${pluginVersionVal}${RESET}`,
       'plugin-update': pluginUpdateText,
       'conversation-id': `${WHITE}对话编号: ${BOLD}${m.conversationIdShort}${RESET}`,
+      'conversation-title': convTitleVal ? `${WHITE}对话标题: ${BOLD}${convTitleVal}${RESET}` : `${WHITE}对话标题:${RESET} ${GRAY}${BOLD}无${RESET}`,
       'agent-profile': `${WHITE}代理角色:${RESET} ${BLUE}${BOLD}${m.agentProfileName}${RESET}`,
       'mode': `${WHITE}模式:${RESET} ${getModeColor(m.mode)}${BOLD}${m.mode}${RESET}`
     },
@@ -208,6 +220,7 @@ export function buildI18nDict(lang, m, labelStyle = 'text', itemStyles = undefin
       'context-used': `${WHITE}Context Used:${RESET} ${m.contextColor}${BOLD}${m.usedPct}${RESET}`,
       'memory-usage': `${WHITE}RAM:${RESET} ${BLUE}${BOLD}${m.memUsage}${RESET}`,
       'token-count': `${WHITE}Tokens:${RESET} ${m.tokenCount}`,
+      'cache-hit': `${WHITE}Cache Hit:${RESET} ${cacheHitRateColor}${BOLD}${cacheHitRateVal}${RESET}`,
       'quota-reset-countdown': `${WHITE}5-hr Reset:${RESET} ${BLUE}${BOLD}${m.countdownVal}${RESET}`,
       'quota-reset-time': `${WHITE}5-hr Reset Time:${RESET} ${BLUE}${BOLD}${m.quotaResetTimeVal}${RESET}`,
       'quota-bar': `${WHITE}5-hr Available:${RESET} ${m.quotaBarVal}`,
@@ -217,10 +230,12 @@ export function buildI18nDict(lang, m, labelStyle = 'text', itemStyles = undefin
       'quota-weekly-bar': `${WHITE}7-day Available:${RESET} ${m.weeklyQuotaBarVal}`,
       'context-used-bar': `${WHITE}Context Used:${RESET} ${m.contextBarVal}`,
       'token-count-bar': `${WHITE}Tokens:${RESET} ${m.tokenBarVal}`,
+      'cache-hit-bar': `${WHITE}Cache Hit:${RESET} ${cacheHitRateBarVal}`,
       'quota+bar': `${WHITE}5-hr Available:${RESET} ${m.quotaColor}${BOLD}${m.quotaVal}${RESET} ${m.quotaBarVal}`,
       'context-used+bar': `${WHITE}Context Used:${RESET} ${m.contextColor}${BOLD}${m.usedPct}${RESET} ${m.contextBarVal}`,
       'quota-weekly+bar': `${WHITE}7-day Available:${RESET} ${m.weeklyQuotaColor}${BOLD}${m.weeklyQuotaVal}${RESET} ${m.weeklyQuotaBarVal}`,
       'token-count+bar': `${WHITE}Tokens:${RESET} ${m.tokenCount} ${m.tokenBarVal}`,
+      'cache-hit+bar': `${WHITE}Cache Hit:${RESET} ${cacheHitRateColor}${BOLD}${cacheHitRateVal}${RESET} ${cacheHitRateBarVal}`,
       'git-branch': `${WHITE}Branch: ${BOLD}${m.gitBranch}${RESET}`,
       'project-path': `${WHITE}Project: ${BOLD}${m.projectName}${RESET}`,
       'project-full-path': `${WHITE}Project Path: ${BOLD}${m.projectFullPath}${RESET}`,
@@ -240,6 +255,7 @@ export function buildI18nDict(lang, m, labelStyle = 'text', itemStyles = undefin
       'plugin-version': `${WHITE}Statusline Version: ${BOLD}${pluginVersionVal}${RESET}`,
       'plugin-update': pluginUpdateText,
       'conversation-id': `${WHITE}Conv: ${BOLD}${m.conversationIdShort}${RESET}`,
+      'conversation-title': convTitleVal ? `${WHITE}Session: ${BOLD}${convTitleVal}${RESET}` : `${WHITE}Session:${RESET} ${GRAY}${BOLD}None${RESET}`,
       'agent-profile': `${WHITE}Profile:${RESET} ${BLUE}${BOLD}${m.agentProfileName}${RESET}`,
       'mode': `${WHITE}Mode:${RESET} ${getModeColor(m.mode)}${BOLD}${m.mode}${RESET}`
     },
@@ -250,6 +266,7 @@ export function buildI18nDict(lang, m, labelStyle = 'text', itemStyles = undefin
       'context-used': `${WHITE}コンテキスト使用:${RESET} ${m.contextColor}${BOLD}${m.usedPct}${RESET}`,
       'memory-usage': `${WHITE}メモリ:${RESET} ${BLUE}${BOLD}${m.memUsage}${RESET}`,
       'token-count': `${WHITE}トークン:${RESET} ${m.tokenCount}`,
+      'cache-hit': `${WHITE}キャッシュ命中:${RESET} ${cacheHitRateColor}${BOLD}${cacheHitRateVal}${RESET}`,
       'quota-reset-countdown': `${WHITE}五時間リセット:${RESET} ${BLUE}${BOLD}${m.countdownVal}${RESET}`,
       'quota-reset-time': `${WHITE}五時間リセット時刻:${RESET} ${BLUE}${BOLD}${m.quotaResetTimeVal}${RESET}`,
       'quota-bar': `${WHITE}五時間残量:${RESET} ${m.quotaBarVal}`,
@@ -259,10 +276,12 @@ export function buildI18nDict(lang, m, labelStyle = 'text', itemStyles = undefin
       'quota-weekly-bar': `${WHITE}七日間残量:${RESET} ${m.weeklyQuotaBarVal}`,
       'context-used-bar': `${WHITE}コンテキスト使用:${RESET} ${m.contextBarVal}`,
       'token-count-bar': `${WHITE}トークン:${RESET} ${m.tokenBarVal}`,
+      'cache-hit-bar': `${WHITE}キャッシュ命中:${RESET} ${cacheHitRateBarVal}`,
       'quota+bar': `${WHITE}五時間残量:${RESET} ${m.quotaColor}${BOLD}${m.quotaVal}${RESET} ${m.quotaBarVal}`,
       'context-used+bar': `${WHITE}コンテキスト使用:${RESET} ${m.contextColor}${BOLD}${m.usedPct}${RESET} ${m.contextBarVal}`,
       'quota-weekly+bar': `${WHITE}七日間残量:${RESET} ${m.weeklyQuotaColor}${BOLD}${m.weeklyQuotaVal}${RESET} ${m.weeklyQuotaBarVal}`,
       'token-count+bar': `${WHITE}トークン:${RESET} ${m.tokenCount} ${m.tokenBarVal}`,
+      'cache-hit+bar': `${WHITE}キャッシュ命中:${RESET} ${cacheHitRateColor}${BOLD}${cacheHitRateVal}${RESET} ${cacheHitRateBarVal}`,
       'git-branch': `${WHITE}ブランチ: ${BOLD}${m.gitBranch}${RESET}`,
       'project-path': `${WHITE}プロジェクト: ${BOLD}${m.projectName}${RESET}`,
       'project-full-path': `${WHITE}パス: ${BOLD}${m.projectFullPath}${RESET}`,
@@ -282,6 +301,7 @@ export function buildI18nDict(lang, m, labelStyle = 'text', itemStyles = undefin
       'plugin-version': `${WHITE}ステータスライン版: ${BOLD}${pluginVersionVal}${RESET}`,
       'plugin-update': pluginUpdateText,
       'conversation-id': `${WHITE}会話番号: ${BOLD}${m.conversationIdShort}${RESET}`,
+      'conversation-title': convTitleVal ? `${WHITE}会話タイトル: ${BOLD}${convTitleVal}${RESET}` : `${WHITE}会話タイトル:${RESET} ${GRAY}${BOLD}なし${RESET}`,
       'agent-profile': `${WHITE}プロファイル:${RESET} ${BLUE}${BOLD}${m.agentProfileName}${RESET}`,
       'mode': `${WHITE}モード:${RESET} ${getModeColor(m.mode)}${BOLD}${m.mode}${RESET}`
     }

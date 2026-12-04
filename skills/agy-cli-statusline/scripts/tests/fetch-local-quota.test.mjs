@@ -1,5 +1,7 @@
 import { parseWeeklyBuckets, parseShortTermBuckets, mergeQuotaBuckets, formatResetTime } from '../fetch-local-quota.mjs';
-import { parseModelPools, inferModelPoolsFromModels } from '../lib/collectors/quota.mjs';
+import { hasQuotaWindowBackwardJump, inferModelPoolsFromModels, parseMetaQuota, parseModelPools } from '../lib/collectors/quota.mjs';
+import { extractDetailedRuntimeContext, mergeQuotaCacheSnapshots, mergeRuntimeTelemetry, parseUserStatusModels, requestConversation } from '../lib/collectors/ls-rpc.mjs';
+import { isDifferentAccount, normalizeAccountEmail } from '../lib/core/normalize.mjs';
 import assert from 'assert';
 
 console.log("=== Running tests/fetch-local-quota.test.mjs (R0) ===");
@@ -533,6 +535,127 @@ function testParseModelLimitsAndGeneratorContext() {
   assert.strictEqual(populatedCtx.modelDisplayName, 'Claude Opus 5.5 (Medium)');
   assert.strictEqual(populatedCtx.model, 'MODEL_PLACEHOLDER_M401');
   assert.strictEqual(populatedCtx.count, 2);
+
+  // Verify extractDetailedRuntimeContext cacheCreationTokens / cacheWriteTokens & persistRuntimeContextToCtxFile runtime_usage
+  const detailedCreation = extractDetailedRuntimeContext({
+    generatorMetadata: [
+      {
+        chatModel: {
+          model: 'MODEL_PLACEHOLDER_M401',
+          modelDisplayName: 'Claude Opus 5.5 (Medium)',
+          usage: { inputTokens: 100, outputTokens: 25, cacheReadTokens: 800, cacheCreationTokens: 100 }
+        }
+      }
+    ]
+  });
+  assert.deepStrictEqual(detailedCreation.usage, {
+    inputTokens: 100,
+    outputTokens: 25,
+    thinkingOutputTokens: 0,
+    responseOutputTokens: 0,
+    cacheReadTokens: 800,
+    cacheCreationTokens: 100
+  });
+
+  const detailedWriteAlias = extractDetailedRuntimeContext({
+    generatorMetadata: [
+      {
+        chatModel: {
+          model: 'MODEL_PLACEHOLDER_M401',
+          usage: { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 250 }
+        }
+      }
+    ]
+  });
+  assert.strictEqual(detailedWriteAlias.usage.cacheCreationTokens, 250, 'hasPositiveUsage must treat cacheWriteTokens > 0 as valid positive usage');
+
+  // Regression: output-only trailing chatModel step must NOT override earlier prompt/cache usage in extractDetailedRuntimeContext or mergeRuntimeTelemetry
+  const detailedMixed = extractDetailedRuntimeContext({
+    generatorMetadata: [
+      {
+        chatModel: {
+          model: 'MODEL_PLACEHOLDER_M401',
+          modelDisplayName: 'Claude Opus 5.5 (Medium)',
+          usage: { inputTokens: 120, outputTokens: 10, cacheReadTokens: 880, cacheCreationTokens: 0 }
+        }
+      },
+      {
+        chatModel: {
+          usage: { inputTokens: 0, outputTokens: 45, cacheReadTokens: 0, cacheCreationTokens: 0 }
+        }
+      }
+    ]
+  });
+  assert.strictEqual(detailedMixed.usage.cacheReadTokens, 880, 'extractDetailedRuntimeContext must prefer earlier prompt/cache usage over output-only trailing step');
+  assert.strictEqual(detailedMixed.usage.inputTokens, 120);
+
+  const mergedOutOnly = mergeRuntimeTelemetry(
+    { usage: { inputTokens: 100, outputTokens: 20, cacheReadTokens: 900, cacheCreationTokens: 0 } },
+    { usage: { inputTokens: 0, outputTokens: 55, cacheReadTokens: 0, cacheCreationTokens: 0 } }
+  );
+  assert.strictEqual(mergedOutOnly.usage.cacheReadTokens, 900, 'mergeRuntimeTelemetry must not overwrite prompt/cache usage with output-only usage');
+
+  const tmpCtxDir = fs.mkdtempSync(join(os.tmpdir(), 'fetch-quota-ctx-'));
+  try {
+    const tmpCtxPath = join(tmpCtxDir, 'ctx_unit.json');
+    fs.writeFileSync(tmpCtxPath, JSON.stringify({ total_input_tokens: 9999 }), 'utf8');
+    persistRuntimeContextToCtxFile(tmpCtxPath, {
+      maxContextTokens: 840000,
+      model: 'MODEL_PLACEHOLDER_M401',
+      modelDisplayName: 'Claude Opus 5.5 (Medium)',
+      nextOffset: 12,
+      usage: detailedCreation.usage
+    });
+    const persisted = JSON.parse(fs.readFileSync(tmpCtxPath, 'utf8'));
+    assert.strictEqual(persisted.total_input_tokens, 9999);
+    assert.deepStrictEqual(persisted.runtime_usage, detailedCreation.usage);
+    assert.ok(typeof persisted.runtime_usage_updated_at === 'number' && persisted.runtime_usage_updated_at > 0);
+
+    // Regression: identical runtime_usage must NOT bump runtime_usage_updated_at or rewrite file
+    const firstTs = persisted.runtime_usage_updated_at;
+    fs.writeFileSync(tmpCtxPath, JSON.stringify({ ...persisted, runtime_usage_updated_at: firstTs - 60000 }), 'utf8');
+    persistRuntimeContextToCtxFile(tmpCtxPath, {
+      maxContextTokens: 840000,
+      model: 'MODEL_PLACEHOLDER_M401',
+      modelDisplayName: 'Claude Opus 5.5 (Medium)',
+      nextOffset: 12,
+      usage: detailedCreation.usage
+    });
+    const afterIdentical = JSON.parse(fs.readFileSync(tmpCtxPath, 'utf8'));
+    assert.strictEqual(afterIdentical.runtime_usage_updated_at, firstTs - 60000, 'Identical runtime_usage must not bump runtime_usage_updated_at');
+
+    // Output-only usage alone must NOT overwrite existing runtime_usage
+    persistRuntimeContextToCtxFile(tmpCtxPath, {
+      usage: { inputTokens: 0, outputTokens: 80, cacheReadTokens: 0, cacheCreationTokens: 0 }
+    });
+    const afterOutOnly = JSON.parse(fs.readFileSync(tmpCtxPath, 'utf8'));
+    assert.deepStrictEqual(afterOutOnly.runtime_usage, detailedCreation.usage);
+
+    // Snake_case usage (including cache_write_tokens) must be normalized via normalizeRawUsageFields
+    const tmpSnakePath = join(tmpCtxDir, 'ctx_snake.json');
+    persistRuntimeContextToCtxFile(tmpSnakePath, {
+      usage: {
+        input_tokens: 150,
+        output_tokens: 30,
+        thinking_output_tokens: 10,
+        response_output_tokens: 20,
+        cache_read_tokens: 750,
+        cache_write_tokens: 100
+      }
+    });
+    const persistedSnake = JSON.parse(fs.readFileSync(tmpSnakePath, 'utf8'));
+    assert.deepStrictEqual(persistedSnake.runtime_usage, {
+      inputTokens: 150,
+      outputTokens: 30,
+      thinkingOutputTokens: 10,
+      responseOutputTokens: 20,
+      cacheReadTokens: 750,
+      cacheCreationTokens: 100
+    });
+  } finally {
+    try { fs.rmSync(tmpCtxDir, { recursive: true, force: true }); } catch (_) {}
+  }
+
   console.log("✅ parseModelLimits and extractRuntimeGeneratorContext tests passed.");
 }
 
@@ -606,6 +729,19 @@ async function testAvailableModelsAndTrajectoryPagination() {
             ]
           }));
         }
+      } else if (req.url === '/product.v1.ConversationService/GetConversation') {
+        const parsedReq = JSON.parse(body || '{}');
+        if (parsedReq.conversationId === 'conv-missing-404') {
+          res.writeHead(404, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ code: 'not_found' }));
+          return;
+        }
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        if (parsedReq.conversationId === 'conv-empty-title') {
+          res.end(JSON.stringify({ annotations: { title: '' }, state: { summary: '' } }));
+        } else {
+          res.end(JSON.stringify({ annotations: { title: 'LS Live Conversation Title' } }));
+        }
       } else {
         res.writeHead(404);
         res.end();
@@ -637,13 +773,15 @@ async function testAvailableModelsAndTrajectoryPagination() {
     fs.mkdirSync(path.dirname(ctxPath), { recursive: true });
     fs.writeFileSync(ctxPath, JSON.stringify({ total_input_tokens: 12000, context_window_size: 1000000 }), 'utf8');
 
-    const cache = await fetchLiveQuotaCache({ conversationId: 'conv-pag-1' });
+    const cache = await fetchLiveQuotaCache({ conversationId: 'conv-pag-1', includeConversationTitle: true });
     assert.ok(cache, "Cache must be returned from GetAvailableModels even when quota buckets are empty");
     assert.strictEqual(cache.modelLimits['gemini4argonmedium']?.limit, 512000);
     assert.ok(cache.modelLimitsUpdatedAt > 0);
     assert.deepStrictEqual(offsetsSeen, [0, 256], "Must paginate past 256-entry cap");
     assert.strictEqual(cache._runtimeContext?.maxContextTokens, 840000);
     assert.strictEqual(cache._runtimeContext?.nextOffset, 257);
+    assert.strictEqual(cache._runtimeContext?.conversationTitleFetched, true);
+    assert.strictEqual(cache._runtimeContext?.conversationTitle, 'LS Live Conversation Title');
 
     persistRuntimeContextToCtxFile(ctxPath, cache._runtimeContext);
     const savedCtx = JSON.parse(fs.readFileSync(ctxPath, 'utf8'));
@@ -651,9 +789,20 @@ async function testAvailableModelsAndTrajectoryPagination() {
     assert.strictEqual(savedCtx.runtime_max_context_tokens, 840000);
     assert.strictEqual(savedCtx.runtime_model_key, 'claudeopus55medium');
     assert.strictEqual(savedCtx.generator_metadata_offset, 257);
+    assert.strictEqual(savedCtx.conversation_title, 'LS Live Conversation Title');
+    assert.ok(savedCtx.conversation_title_updated_at > 0);
+
+    // HTTP 200 with empty title clears stale conversation_title in ctx file
+    const clearCtxPath = join(tempHome, '.gemini', 'tmp', 'ctx_conv-empty-title.json');
+    fs.writeFileSync(clearCtxPath, JSON.stringify({ conversation_title: 'Stale Title' }), 'utf8');
+    const clearCache = await fetchLiveQuotaCache({ conversationId: 'conv-empty-title', includeConversationTitle: true });
+    persistRuntimeContextToCtxFile(clearCtxPath, clearCache._runtimeContext);
+    const clearedCtx = JSON.parse(fs.readFileSync(clearCtxPath, 'utf8'));
+    assert.strictEqual(clearedCtx.conversation_title, undefined);
+    assert.ok(clearedCtx.conversation_title_updated_at > 0);
 
     // 404 from trajectory metadata must not break GetAvailableModels
-    const cache404 = await fetchLiveQuotaCache({ conversationId: 'conv-missing-404' });
+    const cache404 = await fetchLiveQuotaCache({ conversationId: 'conv-missing-404', includeConversationTitle: true });
     assert.strictEqual(cache404.modelLimits['gemini4argonmedium']?.limit, 512000);
     console.log("✅ GetAvailableModels & paginated GetCascadeTrajectoryGeneratorMetadata tests passed.");
   } catch (err) {
@@ -756,15 +905,409 @@ function testParseModelPoolsAndInference() {
   console.log("✅ parseModelPools and inferModelPoolsFromModels tests passed.");
 }
 
+async function testConversationTitleResilienceAndPluginLsEnvFallback() {
+  console.log("Testing GetConversation resilience when GetUserStatus fails and readonly plugin_data ls_env fallback...");
+  let forceAllRpcFail = false;
+  const server = http.createServer((req, res) => {
+    let body = '';
+    req.on('data', chunk => body += chunk);
+    req.on('end', () => {
+      if (forceAllRpcFail) {
+        res.writeHead(500, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: 'simulated outage' }));
+        return;
+      }
+      if (req.url === '/product.v1.ConversationService/GetConversation') {
+        const parsedReq = JSON.parse(body || '{}');
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({
+          annotations: { title: `Resilient Title (${parsedReq.conversationId || 'none'})` }
+        }));
+        return;
+      }
+      res.writeHead(500, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: 'GetUserStatus unavailable' }));
+    });
+  });
+
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  const port = server.address().port;
+  const tempHome = fs.mkdtempSync(join(os.tmpdir(), 'fetch-quota-title-resilience-'));
+  const origHome = process.env.HOME;
+  const origProfile = process.env.USERPROFILE;
+  const origLs = process.env.ANTIGRAVITY_LS_ADDRESS;
+  const origTok = process.env.ANTIGRAVITY_CSRF_TOKEN;
+
+  try {
+    process.env.HOME = tempHome;
+    process.env.USERPROFILE = tempHome;
+    delete process.env.ANTIGRAVITY_LS_ADDRESS;
+    delete process.env.ANTIGRAVITY_CSRF_TOKEN;
+
+    // Trigger EPERM in sandbox early so sandboxed runs skip gracefully like the sibling loopback tests
+    await requestConversation(port, 'tok-probe', 'conv-probe', '127.0.0.1', false);
+
+    const tmpEnvPath = join(tempHome, '.gemini', 'tmp', 'antigravity_ls_env.json');
+    fs.mkdirSync(path.dirname(tmpEnvPath), { recursive: true });
+    fs.writeFileSync(tmpEnvPath, JSON.stringify({
+      ls_address: `127.0.0.1:${port}`,
+      csrf_token: 'tok-tmp',
+      prefer_https: false
+    }), 'utf8');
+
+    const resWithTmp = await fetchLiveQuotaCache({
+      conversationId: 'conv-userstatus-500',
+      includeConversationTitle: true
+    });
+    assert.ok(resWithTmp, 'fetchLiveQuotaCache must succeed when GetConversation succeeds even if GetUserStatus returns HTTP 500');
+    assert.strictEqual(resWithTmp._runtimeContext?.conversationTitleFetched, true);
+    assert.strictEqual(resWithTmp._runtimeContext?.conversationTitle, 'Resilient Title (conv-userstatus-500)');
+    assert.strictEqual(fs.existsSync(tmpEnvPath), true, 'antigravity_ls_env.json must NOT be deleted when GetConversation succeeded');
+
+    // Remove tmp env and fall back to readonly plugin_data/antigravity-cli-statusline/ls_env.json
+    fs.unlinkSync(tmpEnvPath);
+    const cliPluginLsEnv = join(tempHome, '.gemini', 'antigravity-cli', 'plugin_data', 'antigravity-cli-statusline', 'ls_env.json');
+    fs.mkdirSync(path.dirname(cliPluginLsEnv), { recursive: true });
+    fs.writeFileSync(cliPluginLsEnv, JSON.stringify({
+      ls_address: `127.0.0.1:${port}`,
+      csrf_token: 'tok-cli-plugin',
+      prefer_https: false
+    }), 'utf8');
+
+    const resWithPluginEnv = await fetchLiveQuotaCache({
+      conversationId: 'conv-plugin-ls-env',
+      includeConversationTitle: true
+    });
+    assert.ok(resWithPluginEnv, 'fetchLiveQuotaCache must fall back to readonly plugin_data ls_env.json');
+    assert.strictEqual(resWithPluginEnv._runtimeContext?.conversationTitleFetched, true);
+    assert.strictEqual(resWithPluginEnv._runtimeContext?.conversationTitle, 'Resilient Title (conv-plugin-ls-env)');
+
+    // Even when all RPCs fail, plugin_data ls_env.json must remain untouched
+    forceAllRpcFail = true;
+    const resFailed = await fetchLiveQuotaCache({
+      conversationId: 'conv-plugin-ls-env',
+      includeConversationTitle: true
+    });
+    assert.strictEqual(resFailed, null);
+    assert.strictEqual(fs.existsSync(cliPluginLsEnv), true, 'Readonly plugin_data ls_env.json must never be deleted on RPC failure');
+    console.log("✅ GetConversation resilience & readonly plugin_data ls_env fallback tests passed.");
+  } catch (err) {
+    if (err.code === 'EPERM' || err.message?.includes('EPERM')) {
+      console.log("⚠️ Sandbox network restriction detected (EPERM). Title resilience test skipped.");
+      return;
+    }
+    throw err;
+  } finally {
+    if (origHome === undefined) delete process.env.HOME; else process.env.HOME = origHome;
+    if (origProfile === undefined) delete process.env.USERPROFILE; else process.env.USERPROFILE = origProfile;
+    if (origLs === undefined) delete process.env.ANTIGRAVITY_LS_ADDRESS; else process.env.ANTIGRAVITY_LS_ADDRESS = origLs;
+    if (origTok === undefined) delete process.env.ANTIGRAVITY_CSRF_TOKEN; else process.env.ANTIGRAVITY_CSRF_TOKEN = origTok;
+    try { fs.rmSync(tempHome, { recursive: true, force: true }); } catch (_) {}
+    await new Promise(resolve => server.close(resolve));
+  }
+}
+
+function testAccountSwitchingCacheIsolation() {
+  console.log("Testing normalizeAccountEmail, isDifferentAccount, and mergeQuotaCacheSnapshots account isolation (Issue #49)...");
+  assert.strictEqual(normalizeAccountEmail('  AccountA@Example.com '), 'accounta@example.com');
+  assert.strictEqual(normalizeAccountEmail(null), '');
+  assert.strictEqual(normalizeAccountEmail(undefined), '');
+  assert.strictEqual(isDifferentAccount('AccountA@Example.com', 'accounta@example.com'), false, 'Case/whitespace differences must be treated as same account');
+  assert.strictEqual(isDifferentAccount('accountA@example.com', 'accountB@example.com'), true, 'Different non-empty emails must return true');
+  assert.strictEqual(isDifferentAccount('accountA@example.com', ''), false, 'Empty next email must not trigger account switch');
+  assert.strictEqual(isDifferentAccount('', 'accountB@example.com'), false, 'Empty prev email must not trigger account switch');
+
+  const now = Date.now();
+  const accountAResetWeekly = new Date(now + (6 * 24 + 2) * 3600 * 1000).toISOString();
+  const accountBResetWeekly = new Date(now + (4 * 24 + 11) * 3600 * 1000).toISOString();
+  const accountAResetShort = new Date(now + 4 * 3600 * 1000).toISOString();
+  const accountBResetShort = new Date(now + 2 * 3600 * 1000).toISOString();
+
+  const prevAccountA = {
+    email: 'accountA@example.com',
+    planTier: 'Google AI Ultra',
+    planStatus: { tier: 'ultra' },
+    shortTerm: {
+      gemini: { remaining_percentage: 95, reset_time: accountAResetShort, refreshes_in: '4h' }
+    },
+    weekly: {
+      gemini: { remaining_percentage: 100, reset_time: accountAResetWeekly, refreshes_in: '6d 2h', window: 'weekly' },
+      '3p': { remaining_percentage: 40, reset_time: accountAResetWeekly, refreshes_in: '6d 2h', window: 'weekly' }
+    },
+    models: {
+      gemini38flashhigh: { name: 'Gemini 3.8 Flash (High)', remaining_percentage: 95, reset_time: accountAResetShort }
+    },
+    modelPools: { gemini38flashhigh: 'gemini', oldonlymodel: '3p' },
+    modelLimits: { oldonlymodel: { limit: 512000, maxTokens: 1048576 } },
+    modelLimitsUpdatedAt: now - 5000,
+    lastAgentState: 'working',
+    lastOutputTokens: 250,
+    lastTotalTokens: 4200,
+    lastModelKey: 'gemini38flashhigh',
+    lastModelLimitAttemptAt: now - 3000,
+    lastPollAttemptAt: 12345
+  };
+
+  const nextAccountB = {
+    email: 'accountB@example.com',
+    planTier: 'Google AI Pro',
+    planStatus: {},
+    shortTerm: {
+      gemini: { remaining_percentage: 80, reset_time: accountBResetShort }
+    },
+    weekly: {
+      gemini: { remaining_percentage: 33.8, reset_time: accountBResetWeekly, window: 'weekly' }
+    },
+    models: {
+      gemini4argonmedium: { name: 'Gemini 4 Argon (Medium)', remaining_percentage: 80, reset_time: accountBResetShort }
+    },
+    modelPools: { gemini4argonmedium: 'gemini' },
+    modelLimits: {}
+  };
+
+  const switchedMerged = mergeQuotaCacheSnapshots(prevAccountA, nextAccountB, now);
+  assert.strictEqual(switchedMerged.email, 'accountB@example.com');
+  assert.strictEqual(switchedMerged.weekly.gemini.remaining_percentage, 33.8, 'Account B earlier-reset 33.8% must replace Account A 100%');
+  assert.strictEqual(switchedMerged.weekly.gemini.reset_time, accountBResetWeekly);
+  assert.strictEqual(switchedMerged.weekly['3p'], undefined, 'Account A 3p weekly bucket must be discarded');
+  assert.strictEqual(switchedMerged.shortTerm.gemini.remaining_percentage, 80);
+  assert.strictEqual(switchedMerged.models.gemini38flashhigh, undefined, 'Account A models must be discarded');
+  assert.ok(switchedMerged.models.gemini4argonmedium, 'Account B models must be kept');
+  assert.strictEqual(switchedMerged.modelPools.oldonlymodel, undefined, 'Account A modelPools must be discarded');
+  assert.strictEqual(switchedMerged.modelLimits.oldonlymodel, undefined, 'Account A modelLimits must be discarded');
+  assert.strictEqual(switchedMerged.modelLimitsUpdatedAt, undefined, 'Account A modelLimitsUpdatedAt must not leak');
+  assert.strictEqual(switchedMerged.planTier, 'Google AI Pro');
+  assert.deepStrictEqual(switchedMerged.planStatus, {}, 'Account A planStatus must not leak');
+  assert.strictEqual(switchedMerged.lastAgentState, undefined, 'Account A lastAgentState must not leak');
+  assert.strictEqual(switchedMerged.lastPollAttemptAt, 12345, 'Local lastPollAttemptAt throttling timestamp must be preserved');
+
+  // Same account (case-insensitive) still preserves anti-jitter merge
+  const sameAccountCaseDiff = mergeQuotaCacheSnapshots(
+    prevAccountA,
+    {
+      email: 'AccountA@Example.COM',
+      shortTerm: { gemini: { remaining_percentage: 100, reset_time: accountAResetShort } },
+      weekly: { gemini: { remaining_percentage: 100, reset_time: accountAResetWeekly, window: 'weekly' } }
+    },
+    now
+  );
+  assert.strictEqual(sameAccountCaseDiff.shortTerm.gemini.remaining_percentage, 95, 'Same account (case-insensitive) must preserve lower 95%');
+  assert.strictEqual(sameAccountCaseDiff.weekly['3p'].remaining_percentage, 40, 'Same account must preserve missing 3p bucket');
+
+  // Empty next email must preserve prev cache (defensive against transient GetUserStatus omission)
+  const emptyNextEmailMerged = mergeQuotaCacheSnapshots(
+    prevAccountA,
+    {
+      email: '',
+      shortTerm: { gemini: { remaining_percentage: 100, reset_time: accountAResetShort } },
+      weekly: {}
+    },
+    now
+  );
+  assert.strictEqual(emptyNextEmailMerged.email, 'accountA@example.com');
+  assert.strictEqual(emptyNextEmailMerged.weekly.gemini.remaining_percentage, 100);
+  assert.strictEqual(emptyNextEmailMerged.shortTerm.gemini.remaining_percentage, 95);
+
+  // Earlier-reset incoming window (>24h earlier, e.g. 5d 10h 34.86% -> 4d 4h 21.94%) must win instead of sticking at 35%
+  const earlierResetNewAccount = new Date(now + (4 * 24 + 4) * 3600 * 1000).toISOString();
+  const laterResetOldAccount = new Date(now + (5 * 24 + 10) * 3600 * 1000).toISOString();
+  const expiredArgonReset = new Date(now - 3 * 24 * 3600 * 1000).toISOString();
+  const mergedEarlierWindow = mergeQuotaBuckets(
+    { gemini: { remaining_percentage: 34.85624, reset_time: laterResetOldAccount, refreshes_in: '5d 10h', window: 'weekly' } },
+    { gemini: { remaining_percentage: 21.93538, reset_time: earlierResetNewAccount, refreshes_in: '4d 4h', window: 'weekly' } },
+    true
+  );
+  assert.strictEqual(mergedEarlierWindow.gemini.remaining_percentage, 21.93538, 'Earlier-reset new account 21.94% must replace 34.86% even across >24h earlier reset jump');
+  assert.strictEqual(mergedEarlierWindow.gemini.reset_time, earlierResetNewAccount);
+  assert.strictEqual(
+    hasQuotaWindowBackwardJump(
+      { gemini: { remaining_percentage: 34.85624, reset_time: laterResetOldAccount, window: 'weekly' } },
+      { gemini: { remaining_percentage: 21.93538, reset_time: earlierResetNewAccount, window: 'weekly' } },
+      now
+    ),
+    true
+  );
+
+  // Same-account polluted snapshot self-heals AND prunes expired missing ghost pools (e.g. expired gemini-argon-wtu)
+  const pollutedDiskSnapshot = {
+    email: 'user@example.com',
+    weekly: {
+      gemini: { remaining_percentage: 34.85624, reset_time: laterResetOldAccount, refreshes_in: '5d 10h', window: 'weekly' },
+      '3p': { remaining_percentage: 100, reset_time: '1970-01-01T00:00:00Z', refreshes_in: 'now', window: 'weekly' },
+      'gemini-argon-wtu': { remaining_percentage: 94.3, reset_time: expiredArgonReset, refreshes_in: 'now', window: 'weekly' }
+    },
+    shortTerm: {
+      gemini: { remaining_percentage: 97.8, reset_time: new Date(now + 4 * 3600 * 1000).toISOString() },
+      '3p': { remaining_percentage: 100, reset_time: '1970-01-01T00:00:00Z', refreshes_in: 'now' }
+    }
+  };
+  const freshSameEmailQuota = {
+    email: 'user@example.com',
+    weekly: {
+      gemini: { remaining_percentage: 21.93538, reset_time: earlierResetNewAccount, window: 'weekly' },
+      '3p': { remaining_percentage: 100, window: 'weekly' }
+    },
+    shortTerm: {
+      gemini: { remaining_percentage: 97.8, reset_time: new Date(now + 4 * 3600 * 1000).toISOString() },
+      '3p': { remaining_percentage: 100 }
+    }
+  };
+  const healedSameEmail = mergeQuotaCacheSnapshots(pollutedDiskSnapshot, freshSameEmailQuota, now);
+  assert.strictEqual(healedSameEmail.weekly.gemini.remaining_percentage, 21.93538, 'Self-heal must drop 34.86% in favor of 21.94%');
+  assert.strictEqual(healedSameEmail.weekly['3p'].reset_time, undefined, 'Zero epoch 1970 reset_time must be replaced when expired');
+  assert.strictEqual(healedSameEmail.weekly['gemini-argon-wtu'], undefined, 'Expired missing ghost pool must be pruned when incoming weekly is non-empty');
+
+  // Epoch zero resetTime ("1970-01-01T00:00:00Z") must be ignored by all parsers
+  const epochSummary = {
+    groups: [{
+      buckets: [
+        { bucketId: '3p-weekly', window: 'weekly', remainingFraction: 1.0, resetTime: '1970-01-01T00:00:00Z' },
+        { bucketId: '3p-5h', window: '5h', remainingFraction: 1.0, resetTime: '1970-01-01T00:00:00Z' }
+      ]
+    }]
+  };
+  assert.strictEqual(parseWeeklyBuckets(epochSummary)['3p'].reset_time, undefined);
+  assert.strictEqual(parseShortTermBuckets(epochSummary)['3p'].reset_time, undefined);
+  const parsedModelsEpoch = parseUserStatusModels({
+    cascadeModelConfigData: {
+      clientModelConfigs: [{ label: 'Claude Opus 5.5 (High)', quotaInfo: { remainingFraction: 1.0, resetTime: '1970-01-01T00:00:00Z' } }]
+    }
+  }, now);
+  assert.strictEqual(parsedModelsEpoch.claudeopus55high.reset_time, undefined);
+  const parsedMetaEpoch = parseMetaQuota({ quota: { '3p-weekly': { remaining_fraction: 1.0, reset_time: '1970-01-01T00:00:00Z' } } });
+  assert.strictEqual(parsedMetaEpoch.weekly['3p'].reset_time, undefined);
+
+  console.log("✅ Account switching isolation unit tests passed.");
+}
+
+async function testMultiCandidateLsEnvFallbackAndTitleLookup() {
+  console.log("Testing multi-candidate LS fallback after dead tmp cache and empty-title follow-up GetConversation...");
+  const serverEmpty = http.createServer((req, res) => {
+    req.resume();
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    if (req.url === '/exa.language_server_pb.LanguageServerService/GetUserStatus') {
+      res.end(JSON.stringify({ userStatus: { email: 'multi@example.com', userTier: { name: 'Pro' }, cascadeModelConfigData: { clientModelConfigs: [] } } }));
+      return;
+    }
+    if (req.url === '/exa.language_server_pb.LanguageServerService/RetrieveUserQuotaSummary') {
+      res.end(JSON.stringify({ groups: [{ buckets: [{ bucketId: 'gemini-5h', window: '5h', remainingFraction: 0.9 }] }] }));
+      return;
+    }
+    if (req.url === '/product.v1.ConversationService/GetConversation') {
+      res.end(JSON.stringify({ annotations: { title: '' }, state: { summary: '' } }));
+      return;
+    }
+    res.end(JSON.stringify({}));
+  });
+
+  const serverTitle = http.createServer((req, res) => {
+    req.resume();
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    if (req.url === '/exa.language_server_pb.LanguageServerService/GetUserStatus') {
+      res.end(JSON.stringify({ userStatus: { email: 'multi@example.com', userTier: { name: 'Pro' }, cascadeModelConfigData: { clientModelConfigs: [] } } }));
+      return;
+    }
+    if (req.url === '/product.v1.ConversationService/GetConversation') {
+      res.end(JSON.stringify({ annotations: { title: 'Multi Candidate Title' } }));
+      return;
+    }
+    res.end(JSON.stringify({}));
+  });
+
+  const deadServer = http.createServer((_req, res) => res.end('{}'));
+  await new Promise(resolve => serverEmpty.listen(0, '127.0.0.1', resolve));
+  await new Promise(resolve => serverTitle.listen(0, '127.0.0.1', resolve));
+  await new Promise(resolve => deadServer.listen(0, '127.0.0.1', resolve));
+  const emptyPort = serverEmpty.address().port;
+  const titlePort = serverTitle.address().port;
+  const deadPort = deadServer.address().port;
+  await new Promise(resolve => deadServer.close(resolve));
+
+  const tempHome = fs.mkdtempSync(join(os.tmpdir(), 'fetch-quota-multicand-'));
+  const origHome = process.env.HOME;
+  const origProfile = process.env.USERPROFILE;
+  const origLs = process.env.ANTIGRAVITY_LS_ADDRESS;
+  const origTok = process.env.ANTIGRAVITY_CSRF_TOKEN;
+
+  try {
+    process.env.HOME = tempHome;
+    process.env.USERPROFILE = tempHome;
+    delete process.env.ANTIGRAVITY_LS_ADDRESS;
+    delete process.env.ANTIGRAVITY_CSRF_TOKEN;
+
+    await requestConversation(titlePort, 'probe', 'probe-id', '127.0.0.1', false);
+
+    const tmpEnvPath = join(tempHome, '.gemini', 'tmp', 'antigravity_ls_env.json');
+    const cliPluginEnvPath = join(tempHome, '.gemini', 'antigravity-cli', 'plugin_data', 'antigravity-cli-statusline', 'ls_env.json');
+    fs.mkdirSync(path.dirname(tmpEnvPath), { recursive: true });
+    fs.mkdirSync(path.dirname(cliPluginEnvPath), { recursive: true });
+
+    // A: Dead tmp cache is unlinked and collector continues to cli plugin_data ls_env.json
+    fs.writeFileSync(tmpEnvPath, JSON.stringify({ ls_address: `127.0.0.1:${deadPort}`, csrf_token: 'dead', prefer_https: false }), 'utf8');
+    fs.writeFileSync(cliPluginEnvPath, JSON.stringify({ ls_address: `127.0.0.1:${titlePort}`, csrf_token: 'tok-title', prefer_https: false }), 'utf8');
+
+    const resA = await fetchLiveQuotaCache({ conversationId: 'conv-multi-a', includeConversationTitle: true });
+    assert.ok(resA);
+    assert.strictEqual(fs.existsSync(tmpEnvPath), false, 'Dead tmp antigravity_ls_env.json must be removed after continuing to next candidate');
+    assert.strictEqual(resA.email, 'multi@example.com');
+    assert.strictEqual(resA._runtimeContext?.conversationTitle, 'Multi Candidate Title');
+
+    // B: Live primary candidate returns HTTP 200 empty title -> still checks remaining candidates for non-empty title
+    fs.writeFileSync(tmpEnvPath, JSON.stringify({ ls_address: `127.0.0.1:${emptyPort}`, csrf_token: 'tok-empty', prefer_https: false }), 'utf8');
+    const resB = await fetchLiveQuotaCache({ conversationId: 'conv-multi-b', includeConversationTitle: true });
+    assert.ok(resB);
+    assert.strictEqual(resB.shortTerm?.gemini?.remaining_percentage, 90);
+    assert.strictEqual(resB._runtimeContext?.conversationTitle, 'Multi Candidate Title');
+
+    // C: Fallback to Antigravity 2.0 plugin_data/ls_env.json (isAppOnly) gets quota WITHOUT querying GetConversation on 2.0 LS
+    fs.rmSync(tmpEnvPath, { force: true });
+    fs.rmSync(cliPluginEnvPath, { force: true });
+    const appPluginEnvPath = join(tempHome, '.gemini', 'antigravity', 'plugin_data', 'antigravity-cli-statusline', 'ls_env.json');
+    fs.mkdirSync(path.dirname(appPluginEnvPath), { recursive: true });
+    fs.writeFileSync(appPluginEnvPath, JSON.stringify({ ls_address: `127.0.0.1:${emptyPort}`, csrf_token: 'tok-app-only', prefer_https: false }), 'utf8');
+
+    const resC = await fetchLiveQuotaCache({ conversationId: 'conv-app-only-c', includeConversationTitle: true });
+    assert.ok(resC);
+    assert.strictEqual(resC.shortTerm?.gemini?.remaining_percentage, 90);
+    assert.strictEqual(resC._runtimeContext?.conversationTitleFetched, undefined, 'isAppOnly LS must NOT run GetConversation with CLI convId');
+
+    // D: Unchanged conversationTitle past 15s refreshes conversation_title_updated_at
+    const staleCtxPath = join(tempHome, '.gemini', 'tmp', 'ctx_conv-stale-ts.json');
+    const oldTs = Date.now() - 20000;
+    fs.writeFileSync(staleCtxPath, JSON.stringify({ conversation_title: 'Same Title', conversation_title_updated_at: oldTs }), 'utf8');
+    persistRuntimeContextToCtxFile(staleCtxPath, { conversationTitleFetched: true, conversationTitle: 'Same Title' });
+    const refreshedCtx = JSON.parse(fs.readFileSync(staleCtxPath, 'utf8'));
+    assert.ok(refreshedCtx.conversation_title_updated_at > oldTs, 'Unchanged title older than 15s must refresh conversation_title_updated_at');
+    console.log("✅ Multi-candidate LS fallback & empty-title follow-up tests passed.");
+  } catch (err) {
+    if (err.code === 'EPERM' || err.message?.includes('EPERM')) {
+      console.log("⚠️ Sandbox network restriction detected (EPERM). Multi-candidate test skipped.");
+      return;
+    }
+    throw err;
+  } finally {
+    if (origHome === undefined) delete process.env.HOME; else process.env.HOME = origHome;
+    if (origProfile === undefined) delete process.env.USERPROFILE; else process.env.USERPROFILE = origProfile;
+    if (origLs === undefined) delete process.env.ANTIGRAVITY_LS_ADDRESS; else process.env.ANTIGRAVITY_LS_ADDRESS = origLs;
+    if (origTok === undefined) delete process.env.ANTIGRAVITY_CSRF_TOKEN; else process.env.ANTIGRAVITY_CSRF_TOKEN = origTok;
+    try { fs.rmSync(tempHome, { recursive: true, force: true }); } catch (_) {}
+    await new Promise(resolve => serverEmpty.close(resolve));
+    await new Promise(resolve => serverTitle.close(resolve));
+  }
+}
+
 async function runAll() {
   try {
     testParseWeeklyBucketsUnwrapped();
     testParseWeeklyBucketsWrappedAndCamelCase();
     testMergeQuotaBuckets();
+    testAccountSwitchingCacheIsolation();
     testParseModelLimitsAndGeneratorContext();
     testParseModelPoolsAndInference();
     await testHttpEndpointAndEnvDiscovery();
     await testAvailableModelsAndTrajectoryPagination();
+    await testConversationTitleResilienceAndPluginLsEnvFallback();
+    await testMultiCandidateLsEnvFallbackAndTitleLookup();
     console.log("✅ All R0 tests passed successfully!");
   } catch (err) {
     console.error("❌ R0 test failed:", err);

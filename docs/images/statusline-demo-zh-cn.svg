@@ -257,8 +257,10 @@
   <text x="44" y="244" fill="#39c5cf">[✓] 🧠 上下文用量长条图（context-used-bar）</text>
   <text x="44" y="262" fill="#39c5cf">[✓] 💰 当前会话消耗的精确令牌数量（token-count）</text>
   <text x="44" y="280" fill="#39c5cf">[✓] 💰 令牌数长条图（token-count-bar）</text>
-  <text x="44" y="318" fill="#8b949e">⎿ 分页进度：[ 第 3 / 5 页 ] · 累计选取 19 项指标</text>
-  <text x="24" y="340" fill="#6e7681">Space 勾选/取消 · Enter 进入下一分页 (4/5 工作区) · 终端分页免滚动零截断</text>
+  <text x="44" y="298" fill="#39c5cf">[✓] 🎯 当前对话最近一轮的提示缓存命中率（cache-hit）</text>
+  <text x="44" y="316" fill="#39c5cf">[✓] 🎯 缓存命中率长条图（cache-hit-bar）</text>
+  <text x="44" y="354" fill="#8b949e">⎿ 分页进度：[ 第 3 / 5 页 ] · 累计选取 21 项指标</text>
+  <text x="24" y="376" fill="#6e7681">Space 勾选/取消 · Enter 进入下一分页 (4/5 工作区) · 终端分页免滚动零截断</text>
 
   <!-- Default CLI Single-Line Footer (prior to Statusline deployment) -->
   <line x1="24" y1="535" x2="936" y2="535" stroke="#383e5a" stroke-width="1"/>
@@ -266,7 +268,7 @@
   <text x="936" y="554" fill="#6e7681" text-anchor="end">Gemini 3.8 Flash (Low)</text>
 
   <!-- Caption -->
-  <text class="cap" x="480" y="608" fill="#e6edf3" text-anchor="middle">④ 指标分页勾选 (3/5 上下文与令牌) · 勾选上下文消耗比例、上下文长条图、精确令牌数与长条图</text>
+  <text class="cap" x="480" y="608" fill="#e6edf3" text-anchor="middle">④ 指标分页勾选 (3/5 上下文与令牌) · 勾选上下文比例、令牌数、缓存命中率与长条图等 6 项</text>
 </g>
 
 <!-- ============================================================== -->
@@ -286,7 +288,7 @@
   <text x="44" y="262" fill="#39c5cf">[✓] 🔀 当前工作区项目的 Git 分支（git-branch）</text>
   <text x="44" y="280" fill="#39c5cf">[✓] 🔍 工作区是否有未提交变更（vcs-dirty）</text>
   <text x="44" y="298" fill="#39c5cf">[✓] 🗃️ 版本控制类型（vcs-type）</text>
-  <text x="44" y="336" fill="#8b949e">⎿ 分页进度：[ 第 4 / 5 页 ] · 累计选取 24 项指标</text>
+  <text x="44" y="336" fill="#8b949e">⎿ 分页进度：[ 第 4 / 5 页 ] · 累计选取 26 项指标</text>
   <text x="24" y="358" fill="#6e7681">Space 勾选/取消 · Enter 进入下一分页 (5/5 系统任务) · 终端分页免滚动零截断</text>
 
   <!-- Default CLI Single-Line Footer (prior to Statusline deployment) -->
@@ -313,17 +315,18 @@
   <text x="44" y="226" fill="#39c5cf">[✓] 💾 命令行界面进程所消耗的随机存取内存量（memory-usage）</text>
   <text x="44" y="244" fill="#39c5cf">[✓] 🚀 Antigravity 命令行界面版本号（cli-version）</text>
   <text x="44" y="262" fill="#39c5cf">[✓] 💬 当前对话标识码（conversation-id）</text>
-  <text x="44" y="280" fill="#39c5cf">[✓] 🛡️ 沙箱模式状态（sandbox-status）</text>
-  <text x="44" y="298" fill="#39c5cf">[✓] 🔔 是否有等你响应的工具确认对话框（tool-confirmation）</text>
-  <text x="44" y="316" fill="#39c5cf">[✓] 📥 队列中待处理的用户输入数（pending-input）</text>
-  <text x="44" y="334" fill="#39c5cf">[✓] 🔄 进行中的后台任务数（background-tasks）</text>
-  <text x="44" y="352" fill="#39c5cf">[✓] 👥 活跃子代理数（subagents）</text>
-  <text x="44" y="370" fill="#39c5cf">[✓] 📄 本次对话人工智能累计产出的文件数量（artifacts）</text>
-  <text x="44" y="388" fill="#39c5cf">[✓] 🧩 状态栏版本号（plugin-version）</text>
-  <text x="44" y="406" fill="#39c5cf">[✓] 🆕 状态栏新版本更新提醒（plugin-update）</text>
-  <text x="44" y="424" fill="#39c5cf">[✓] 💻 Antigravity 2.0 应用程序版本号（app-version）</text>
-  <text x="44" y="462" fill="#5cdb6d">★ 全部五大分类共 36 项指标已全数选取完成！</text>
-  <text x="24" y="484" fill="#6e7681">Space 勾选/取消 · Enter 确认并前往手动排序 (Write-in) · 零截断勾选完毕</text>
+  <text x="44" y="280" fill="#39c5cf">[✓] 📝 当前对话标题（conversation-title）</text>
+  <text x="44" y="298" fill="#39c5cf">[✓] 🛡️ 沙箱模式状态（sandbox-status）</text>
+  <text x="44" y="316" fill="#39c5cf">[✓] 🔔 是否有等你响应的工具确认对话框（tool-confirmation）</text>
+  <text x="44" y="334" fill="#39c5cf">[✓] 📥 队列中待处理的用户输入数（pending-input）</text>
+  <text x="44" y="352" fill="#39c5cf">[✓] 🔄 进行中的后台任务数（background-tasks）</text>
+  <text x="44" y="370" fill="#39c5cf">[✓] 👥 活跃子代理数（subagents）</text>
+  <text x="44" y="388" fill="#39c5cf">[✓] 📄 本次对话人工智能累计产出的文件数量（artifacts）</text>
+  <text x="44" y="406" fill="#39c5cf">[✓] 🧩 状态栏版本号（plugin-version）</text>
+  <text x="44" y="424" fill="#39c5cf">[✓] 🆕 状态栏新版本更新提醒（plugin-update）</text>
+  <text x="44" y="442" fill="#39c5cf">[✓] 💻 Antigravity 2.0 应用程序版本号（app-version）</text>
+  <text x="44" y="480" fill="#5cdb6d">★ 全部五大分类共 39 项指标已全数选取完成！</text>
+  <text x="24" y="502" fill="#6e7681">Space 勾选/取消 · Enter 确认并前往手动排序 (Write-in) · 零截断勾选完毕</text>
 
   <!-- Default CLI Single-Line Footer (prior to Statusline deployment) -->
   <line x1="24" y1="535" x2="936" y2="535" stroke="#383e5a" stroke-width="1"/>
@@ -331,7 +334,7 @@
   <text x="936" y="554" fill="#6e7681" text-anchor="end">Gemini 3.8 Flash (Low)</text>
 
   <!-- Caption -->
-  <text class="cap" x="480" y="608" fill="#e6edf3" text-anchor="middle">⑥ 指标分页勾选 (5/5 系统与后台任务) · 勾选 RAM、Agy CLI 版本、状态栏版本与更新提醒、子代理与产出等 11 项</text>
+  <text class="cap" x="480" y="608" fill="#e6edf3" text-anchor="middle">⑥ 指标分页勾选 (5/5 系统与后台任务) · 勾选 RAM、Agy CLI 版本、状态栏版本与更新提醒、子代理与产出等 13 项</text>
 </g>
 
 <!-- ============================================================== -->
@@ -340,14 +343,14 @@
 <g class="f f6">
   <!-- 3-Column Reference Table & Question 3: Manual Order & Styles Write-in -->
   <text x="24" y="156" fill="#8b949e">📋</text>
-  <text x="44" y="156" fill="#c9d1d9" font-weight="700">目前已选取的状态栏指标（共 36 项）</text>
+  <text x="44" y="156" fill="#c9d1d9" font-weight="700">目前已选取的状态栏指标（共 39 项）</text>
   <text x="290" y="156" fill="#8b949e">— 于 Write-in 输入自定义顺序（e: 为 Emoji，n 为换行，n,n 为空白行）：</text>
   
   <text x="24" y="174" fill="#383e5a">┌────┬────────────────────────┬────┬────────────────────────┬────┬────────────────────────┐</text>
-  <text x="24" y="192" fill="#c9d1d9">│ <tspan fill="#57caff" font-weight="700"> 1</tspan> │ 🤖 模型 (model-name)   │ <tspan fill="#57caff" font-weight="700">13</tspan> │ 🗓️ 每周时间 (time)     │ <tspan fill="#57caff" font-weight="700">25</tspan> │ 💾 内存用量 (memory)   │</text>
-  <text x="24" y="210" fill="#c9d1d9">│ <tspan fill="#57caff" font-weight="700"> 2</tspan> │ 🪪 代理 (profile)      │ <tspan fill="#57caff" font-weight="700">14</tspan> │ 💎 订阅计划 (plan)     │ <tspan fill="#57caff" font-weight="700">26</tspan> │ 🚀 Agy CLI (cli-ver)   │</text>
-  <text x="24" y="228" fill="#c9d1d9">│ <tspan fill="#57caff" font-weight="700"> 3</tspan> │ ⚡ 状态 (agent-state)  │ <tspan fill="#57caff" font-weight="700">15</tspan> │ 📧 账号邮箱 (email)    │ <tspan fill="#57caff" font-weight="700">27</tspan> │ 💬 对话 ID (conv-id)   │</text>
-  <text x="24" y="246" fill="#c9d1d9">│ <tspan fill="#57caff" font-weight="700"> 4</tspan> │ ⚙️ 模式 (mode)         │ <tspan fill="#57caff" font-weight="700">16</tspan> │ 🧠 上下文 (context)    │ <tspan fill="#57caff" font-weight="700">28</tspan> │ 🛡️ 沙箱状态 (sandbox)  │</text>
+  <text x="24" y="192" fill="#c9d1d9">│ <tspan fill="#57caff" font-weight="700"> 1</tspan> │ 🤖 模型 (model-name)   │ <tspan fill="#57caff" font-weight="700">14</tspan> │ 💎 订阅计划 (plan)     │ <tspan fill="#57caff" font-weight="700">27</tspan> │ 💾 内存用量 (memory)   │</text>
+  <text x="24" y="210" fill="#c9d1d9">│ <tspan fill="#57caff" font-weight="700"> 2</tspan> │ 🪪 代理 (profile)      │ <tspan fill="#57caff" font-weight="700">15</tspan> │ 📧 账号邮箱 (email)    │ <tspan fill="#57caff" font-weight="700">28</tspan> │ 🚀 Agy CLI (cli-ver)   │</text>
+  <text x="24" y="228" fill="#c9d1d9">│ <tspan fill="#57caff" font-weight="700"> 3</tspan> │ ⚡ 状态 (agent-state)  │ <tspan fill="#57caff" font-weight="700">16</tspan> │ 🧠 上下文 (context)    │ <tspan fill="#57caff" font-weight="700">29</tspan> │ 💬 对话 ID (conv-id)   │</text>
+  <text x="24" y="246" fill="#c9d1d9">│ <tspan fill="#57caff" font-weight="700"> 4</tspan> │ ⚙️ 模式 (mode)         │ <tspan fill="#57caff" font-weight="700">17</tspan> │ 🧠 上下文条 (ctx-bar)  │ <tspan fill="#57caff" font-weight="700">30</tspan> │ 📝 对话标题 (title)    │</text>
   <text x="24" y="264" fill="#383e5a">└────┴────────────────────────┴────┴────────────────────────┴────┴────────────────────────┘</text>
 
   <text x="24" y="290" fill="#57caff" font-weight="700">?</text>
@@ -402,7 +405,7 @@
   <text x="24" y="465"> </text>
   <text x="24" y="484"><tspan fill="#ffffff">版控状态:</tspan><tspan fill="#c9d1d9"> </tspan><tspan fill="#5cdb6d" font-weight="700">✓ 无变更</tspan><tspan fill="#c9d1d9"> </tspan><tspan fill="#6e7681">│</tspan><tspan fill="#c9d1d9"> </tspan><tspan fill="#ffffff">版控类型: </tspan><tspan fill="#ffffff" font-weight="700">git</tspan><tspan fill="#c9d1d9"> </tspan><tspan fill="#6e7681">│</tspan><tspan fill="#c9d1d9"> </tspan><tspan fill="#ffffff">🔀 </tspan><tspan fill="#ffffff" font-weight="700">main</tspan></text>
   <text x="24" y="503"><tspan fill="#ffffff">📁 </tspan><tspan fill="#ffffff" font-weight="700">antigravity-cli-statusline</tspan><tspan fill="#c9d1d9"> </tspan><tspan fill="#6e7681">│</tspan><tspan fill="#c9d1d9"> </tspan><tspan fill="#ffffff">完整路径: </tspan><tspan fill="#ffffff" font-weight="700">~/Project/antigravity-cli-statusline</tspan></text>
-  <text x="24" y="522"><tspan fill="#ffffff">⚙️</tspan><tspan fill="#c9d1d9"> </tspan><tspan fill="#57caff" font-weight="700">Default</tspan><tspan fill="#c9d1d9"> </tspan><tspan fill="#6e7681">│</tspan><tspan fill="#c9d1d9"> </tspan><tspan fill="#ffffff">💬 </tspan><tspan fill="#ffffff" font-weight="700">557d1ccd</tspan><tspan fill="#c9d1d9"> </tspan><tspan fill="#6e7681">│</tspan><tspan fill="#c9d1d9"> </tspan><tspan fill="#ffffff">💾</tspan><tspan fill="#c9d1d9"> </tspan><tspan fill="#57caff" font-weight="700">204MB</tspan><tspan fill="#c9d1d9"> </tspan><tspan fill="#6e7681">│</tspan><tspan fill="#c9d1d9"> </tspan><tspan fill="#ffffff">Agy CLI 版本: </tspan><tspan fill="#ffffff" font-weight="700">v1.5.10</tspan><tspan fill="#c9d1d9"> </tspan><tspan fill="#6e7681">│</tspan><tspan fill="#c9d1d9"> </tspan><tspan fill="#ffffff">Agy 2.0 版本: </tspan><tspan fill="#ffffff" font-weight="700">v2.34.0</tspan><tspan fill="#c9d1d9"> </tspan><tspan fill="#6e7681">│</tspan><tspan fill="#c9d1d9"> </tspan><tspan fill="#ffffff">状态栏版本: </tspan><tspan fill="#ffffff" font-weight="700">v2.1.4</tspan></text>
+  <text x="24" y="522"><tspan fill="#ffffff">⚙️</tspan><tspan fill="#c9d1d9"> </tspan><tspan fill="#57caff" font-weight="700">Default</tspan><tspan fill="#c9d1d9"> </tspan><tspan fill="#6e7681">│</tspan><tspan fill="#c9d1d9"> </tspan><tspan fill="#ffffff">💬 </tspan><tspan fill="#ffffff" font-weight="700">557d1ccd</tspan><tspan fill="#c9d1d9"> </tspan><tspan fill="#6e7681">│</tspan><tspan fill="#c9d1d9"> </tspan><tspan fill="#ffffff">💾</tspan><tspan fill="#c9d1d9"> </tspan><tspan fill="#57caff" font-weight="700">204MB</tspan><tspan fill="#c9d1d9"> </tspan><tspan fill="#6e7681">│</tspan><tspan fill="#c9d1d9"> </tspan><tspan fill="#ffffff">Agy CLI 版本: </tspan><tspan fill="#ffffff" font-weight="700">v1.5.10</tspan><tspan fill="#c9d1d9"> </tspan><tspan fill="#6e7681">│</tspan><tspan fill="#c9d1d9"> </tspan><tspan fill="#ffffff">Agy 2.0 版本: </tspan><tspan fill="#ffffff" font-weight="700">v2.34.0</tspan><tspan fill="#c9d1d9"> </tspan><tspan fill="#6e7681">│</tspan><tspan fill="#c9d1d9"> </tspan><tspan fill="#ffffff">状态栏版本: </tspan><tspan fill="#ffffff" font-weight="700">v2.2.0</tspan></text>
 
   <!-- Caption -->
   <text class="cap" x="480" y="608" fill="#e6edf3" text-anchor="middle">⑧ 设置部署与即时热重载 · 三层 settings.json 同步，立即呈现 10 列自订状态栏</text>
@@ -441,7 +444,7 @@
   <text x="24" y="465"> </text>
   <text x="24" y="484"><tspan fill="#ffffff">版控状态:</tspan><tspan fill="#c9d1d9"> </tspan><tspan fill="#ff7daf" font-weight="700">✘ 未提交 (+3)</tspan><tspan fill="#c9d1d9"> </tspan><tspan fill="#6e7681">│</tspan><tspan fill="#c9d1d9"> </tspan><tspan fill="#ffffff">版控类型: </tspan><tspan fill="#ffffff" font-weight="700">git</tspan><tspan fill="#c9d1d9"> </tspan><tspan fill="#6e7681">│</tspan><tspan fill="#c9d1d9"> </tspan><tspan fill="#ffffff">🔀 </tspan><tspan fill="#ffffff" font-weight="700">main</tspan></text>
   <text x="24" y="503"><tspan fill="#ffffff">📁 </tspan><tspan fill="#ffffff" font-weight="700">antigravity-cli-statusline</tspan><tspan fill="#c9d1d9"> </tspan><tspan fill="#6e7681">│</tspan><tspan fill="#c9d1d9"> </tspan><tspan fill="#ffffff">完整路径: </tspan><tspan fill="#ffffff" font-weight="700">~/Project/antigravity-cli-statusline</tspan></text>
-  <text x="24" y="522"><tspan fill="#ffffff">⚙️</tspan><tspan fill="#c9d1d9"> </tspan><tspan fill="#57caff" font-weight="700">Default</tspan><tspan fill="#c9d1d9"> </tspan><tspan fill="#6e7681">│</tspan><tspan fill="#c9d1d9"> </tspan><tspan fill="#ffffff">💬 </tspan><tspan fill="#ffffff" font-weight="700">557d1ccd</tspan><tspan fill="#c9d1d9"> </tspan><tspan fill="#6e7681">│</tspan><tspan fill="#c9d1d9"> </tspan><tspan fill="#ffffff">💾</tspan><tspan fill="#c9d1d9"> </tspan><tspan fill="#57caff" font-weight="700">288MB</tspan><tspan fill="#c9d1d9"> </tspan><tspan fill="#6e7681">│</tspan><tspan fill="#c9d1d9"> </tspan><tspan fill="#ffffff">Agy CLI 版本: </tspan><tspan fill="#ffffff" font-weight="700">v1.5.10</tspan><tspan fill="#c9d1d9"> </tspan><tspan fill="#6e7681">│</tspan><tspan fill="#c9d1d9"> </tspan><tspan fill="#ffffff">Agy 2.0 版本: </tspan><tspan fill="#ffffff" font-weight="700">v2.34.0</tspan><tspan fill="#c9d1d9"> </tspan><tspan fill="#6e7681">│</tspan><tspan fill="#c9d1d9"> </tspan><tspan fill="#ffffff">状态栏版本: </tspan><tspan fill="#ffffff" font-weight="700">v2.1.4</tspan></text>
+  <text x="24" y="522"><tspan fill="#ffffff">⚙️</tspan><tspan fill="#c9d1d9"> </tspan><tspan fill="#57caff" font-weight="700">Default</tspan><tspan fill="#c9d1d9"> </tspan><tspan fill="#6e7681">│</tspan><tspan fill="#c9d1d9"> </tspan><tspan fill="#ffffff">💬 </tspan><tspan fill="#ffffff" font-weight="700">557d1ccd</tspan><tspan fill="#c9d1d9"> </tspan><tspan fill="#6e7681">│</tspan><tspan fill="#c9d1d9"> </tspan><tspan fill="#ffffff">💾</tspan><tspan fill="#c9d1d9"> </tspan><tspan fill="#57caff" font-weight="700">288MB</tspan><tspan fill="#c9d1d9"> </tspan><tspan fill="#6e7681">│</tspan><tspan fill="#c9d1d9"> </tspan><tspan fill="#ffffff">Agy CLI 版本: </tspan><tspan fill="#ffffff" font-weight="700">v1.5.10</tspan><tspan fill="#c9d1d9"> </tspan><tspan fill="#6e7681">│</tspan><tspan fill="#c9d1d9"> </tspan><tspan fill="#ffffff">Agy 2.0 版本: </tspan><tspan fill="#ffffff" font-weight="700">v2.34.0</tspan><tspan fill="#c9d1d9"> </tspan><tspan fill="#6e7681">│</tspan><tspan fill="#c9d1d9"> </tspan><tspan fill="#ffffff">状态栏版本: </tspan><tspan fill="#ffffff" font-weight="700">v2.2.0</tspan></text>
 
   <!-- Caption -->
   <text class="cap" x="480" y="608" fill="#e6edf3" text-anchor="middle">⑨ 完整状态栏即时遥测运作 · 依指定排序即时追踪长条图、令牌用量与子代理</text>

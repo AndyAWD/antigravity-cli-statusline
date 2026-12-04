@@ -125,3 +125,24 @@ export function formatTokens(num) {
   if (num >= 1000) return (num / 1000).toFixed(1) + 'k';
   return num.toString();
 }
+
+/**
+ * 將帳號電子郵件地址正規化（去除前後空白並轉小寫），無效輸入回傳空字串。
+ * @param {unknown} email
+ * @returns {string}
+ */
+export function normalizeAccountEmail(email) {
+  return typeof email === 'string' ? email.trim().toLowerCase() : '';
+}
+
+/**
+ * 判斷前後兩筆電子郵件是否明確屬於不同帳號（僅雙方皆為非空字串且正規化後相異時回傳 true）。
+ * @param {unknown} prevEmail
+ * @param {unknown} nextEmail
+ * @returns {boolean}
+ */
+export function isDifferentAccount(prevEmail, nextEmail) {
+  const prevNorm = normalizeAccountEmail(prevEmail);
+  const nextNorm = normalizeAccountEmail(nextEmail);
+  return Boolean(prevNorm && nextNorm && prevNorm !== nextNorm);
+}

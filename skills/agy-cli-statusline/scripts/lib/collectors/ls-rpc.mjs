@@ -1,5 +1,10 @@
-import { normalizeModelName } from '../core/normalize.mjs';
-import { inferModelPoolsFromModels, mergeQuotaBuckets, parseModelPools } from './quota.mjs';
+import { promises as fsPromises } from 'node:fs';
+import http from 'node:http';
+import https from 'node:https';
+import path from 'node:path';
+import { isDifferentAccount, normalizeModelName, sanitizeConversationId } from '../core/normalize.mjs';
+import { sanitizeConversationTitle } from '../renderers/ansi.mjs';
+import { inferModelPoolsFromModels, mergeQuotaBuckets, parseModelPools, parsePositiveResetMs } from './quota.mjs';
 import { formatResetTime } from './time-format.mjs';
 
 const MAX_METADATA_PAGES = 5;
@@ -54,7 +59,7 @@ export function parseUserStatusModels(userStatus, nowMs = Date.now()) {
       name: label,
       remaining_percentage: remaining
     };
-    if (quotaInfo.resetTime) {
+    if (parsePositiveResetMs(quotaInfo.resetTime) > 0) {
       entry.reset_time = quotaInfo.resetTime;
       entry.refreshes_in = formatResetTime(quotaInfo.resetTime, nowMs);
     }
@@ -67,6 +72,22 @@ export function parseUserStatusModels(userStatus, nowMs = Date.now()) {
   return allModels;
 }
 
+function pruneExpiredMissingPools(prevBuckets, incomingBuckets, nowMs) {
+  if (!prevBuckets || typeof prevBuckets !== 'object' || Array.isArray(prevBuckets)) return {};
+  if (!incomingBuckets || typeof incomingBuckets !== 'object' || Object.keys(incomingBuckets).length === 0) {
+    return prevBuckets;
+  }
+  const filtered = {};
+  for (const [pool, entry] of Object.entries(prevBuckets)) {
+    if (!entry || typeof entry !== 'object') continue;
+    const resetMs = parsePositiveResetMs(entry.reset_time);
+    if (incomingBuckets[pool] || !(resetMs > 0 && resetMs <= nowMs)) {
+      filtered[pool] = entry;
+    }
+  }
+  return filtered;
+}
+
 /**
  * 合併前後兩份 Language Server 配額快取快照（短週期、週額度、過期模型過濾、池對應與帳戶中繼資料）。
  * @param {object|null} prev
@@ -77,6 +98,18 @@ export function parseUserStatusModels(userStatus, nowMs = Date.now()) {
 export function mergeQuotaCacheSnapshots(prev, next, nowMs = Date.now()) {
   const merged = { ...(next || {}) };
   if (!prev || typeof prev !== 'object') return merged;
+
+  if (isDifferentAccount(prev.email, merged.email)) {
+    if (prev.lastPollAttemptAt !== undefined && merged.lastPollAttemptAt === undefined) {
+      merged.lastPollAttemptAt = prev.lastPollAttemptAt;
+    }
+    merged.shortTerm = mergeQuotaBuckets({}, merged.shortTerm, true);
+    merged.weekly = mergeQuotaBuckets({}, merged.weekly, true);
+    merged.models = { ...(merged.models || {}) };
+    merged.modelPools = { ...(merged.modelPools || {}) };
+    merged.modelLimits = { ...(merged.modelLimits || {}) };
+    return merged;
+  }
 
   if (prev.lastAgentState !== undefined && merged.lastAgentState === undefined) {
     merged.lastAgentState = prev.lastAgentState;
@@ -97,8 +130,10 @@ export function mergeQuotaCacheSnapshots(prev, next, nowMs = Date.now()) {
     merged.lastModelLimitAttemptAt = prev.lastModelLimitAttemptAt;
   }
 
-  merged.shortTerm = mergeQuotaBuckets(prev.shortTerm, merged.shortTerm, true);
-  merged.weekly = mergeQuotaBuckets(prev.weekly, merged.weekly, true);
+  const cleanPrevShortTerm = pruneExpiredMissingPools(prev.shortTerm, merged.shortTerm, nowMs);
+  const cleanPrevWeekly = pruneExpiredMissingPools(prev.weekly, merged.weekly, nowMs);
+  merged.shortTerm = mergeQuotaBuckets(cleanPrevShortTerm, merged.shortTerm, true);
+  merged.weekly = mergeQuotaBuckets(cleanPrevWeekly, merged.weekly, true);
 
   const validPrevModels = {};
   for (const [k, v] of Object.entries(prev.models || {})) {
@@ -124,22 +159,71 @@ export function mergeQuotaCacheSnapshots(prev, next, nowMs = Date.now()) {
   return merged;
 }
 
+export function normalizeRawUsageFields(usage) {
+  if (!usage || typeof usage !== 'object' || Array.isArray(usage)) return null;
+  return {
+    inputTokens: Math.max(0, Number(usage.inputTokens ?? usage.input_tokens ?? 0) || 0),
+    outputTokens: Math.max(0, Number(usage.outputTokens ?? usage.output_tokens ?? 0) || 0),
+    thinkingOutputTokens: Math.max(0, Number(usage.thinkingOutputTokens ?? usage.thinking_output_tokens ?? 0) || 0),
+    responseOutputTokens: Math.max(0, Number(usage.responseOutputTokens ?? usage.response_output_tokens ?? 0) || 0),
+    cacheReadTokens: Math.max(0, Number(usage.cacheReadTokens ?? usage.cache_read_input_tokens ?? usage.cache_read_tokens ?? 0) || 0),
+    cacheCreationTokens: Math.max(
+      0,
+      Number(usage.cacheCreationTokens ?? usage.cache_creation_input_tokens ?? usage.cache_creation_tokens ?? usage.cacheWriteTokens ?? usage.cache_write_tokens ?? 0) || 0
+    )
+  };
+}
+
 /**
  * 判斷 usage 物件是否包含任一正值權杖統計。
  * @param {object|null|undefined} usage
  * @returns {boolean}
  */
 export function hasPositiveUsage(usage) {
-  if (!usage || typeof usage !== 'object') return false;
+  const norm = normalizeRawUsageFields(usage);
+  if (!norm) return false;
   return (
-    Number(usage.inputTokens || 0) > 0 ||
-    Number(usage.cacheReadTokens || 0) > 0 ||
-    Number(usage.outputTokens || 0) > 0
+    norm.inputTokens > 0 ||
+    norm.cacheReadTokens > 0 ||
+    norm.cacheCreationTokens > 0 ||
+    norm.outputTokens > 0
   );
 }
 
 /**
- * 合併兩筆脈絡遙測，避免串流進行中的不完整步驟（例如只有 maxContextTokens、尚未回填 usage）洗掉既有數值。
+ * 判斷 usage 物件是否包含任一正值提示輸入／快取權杖（不含純輸出權杖）。
+ * @param {object|null|undefined} usage
+ * @returns {boolean}
+ */
+export function hasPromptInputUsage(usage) {
+  const norm = normalizeRawUsageFields(usage);
+  if (!norm) return false;
+  return (norm.inputTokens + norm.cacheReadTokens + norm.cacheCreationTokens) > 0;
+}
+
+/**
+ * 比較兩份 usage 快照在正規化後的六個非負權杖欄位是否完全一致。
+ * @param {unknown} a
+ * @param {unknown} b
+ * @returns {boolean}
+ */
+export function isSameUsageSnapshot(a, b) {
+  const na = normalizeRawUsageFields(a);
+  const nb = normalizeRawUsageFields(b);
+  if (!na && !nb) return true;
+  if (!na || !nb) return false;
+  return (
+    na.inputTokens === nb.inputTokens &&
+    na.outputTokens === nb.outputTokens &&
+    na.thinkingOutputTokens === nb.thinkingOutputTokens &&
+    na.responseOutputTokens === nb.responseOutputTokens &&
+    na.cacheReadTokens === nb.cacheReadTokens &&
+    na.cacheCreationTokens === nb.cacheCreationTokens
+  );
+}
+
+/**
+ * 合併兩筆脈絡遙測，避免串流進行中的不完整步驟（例如只有 maxContextTokens、尚未回填 usage 或只有 outputTokens）洗掉既有數值。
  * @param {object|null} prev
  * @param {object|null} next
  * @returns {object|null}
@@ -155,7 +239,9 @@ export function mergeRuntimeTelemetry(prev, next) {
   const prevEst = Number(prev.estimatedTokensUsed || 0) || 0;
 
   let usage = prev.usage || null;
-  if (hasPositiveUsage(next.usage) || (!usage && next.usage)) {
+  if (hasPromptInputUsage(next.usage)) {
+    usage = next.usage;
+  } else if (!hasPromptInputUsage(prev.usage) && (hasPositiveUsage(next.usage) || (!usage && next.usage))) {
     usage = next.usage;
   }
 
@@ -186,6 +272,7 @@ export function extractDetailedRuntimeContext(genMetaResponse) {
   let model = '';
   let estimatedTokensUsed = 0;
   let usage = null;
+  let fallbackOutputUsage = null;
   let fallbackZeroUsage = null;
   let tokenBreakdown = [];
 
@@ -226,15 +313,11 @@ export function extractDetailedRuntimeContext(genMetaResponse) {
       }
 
       if (cm.usage && typeof cm.usage === 'object') {
-        const parsedUsage = {
-          inputTokens: Math.max(0, Number(cm.usage.inputTokens || 0) || 0),
-          outputTokens: Math.max(0, Number(cm.usage.outputTokens || 0) || 0),
-          thinkingOutputTokens: Math.max(0, Number(cm.usage.thinkingOutputTokens || 0) || 0),
-          responseOutputTokens: Math.max(0, Number(cm.usage.responseOutputTokens || 0) || 0),
-          cacheReadTokens: Math.max(0, Number(cm.usage.cacheReadTokens || 0) || 0)
-        };
-        if (hasPositiveUsage(parsedUsage)) {
+        const parsedUsage = normalizeRawUsageFields(cm.usage);
+        if (hasPromptInputUsage(parsedUsage)) {
           if (!usage) usage = parsedUsage;
+        } else if (hasPositiveUsage(parsedUsage)) {
+          if (!fallbackOutputUsage) fallbackOutputUsage = parsedUsage;
         } else if (!fallbackZeroUsage) {
           fallbackZeroUsage = parsedUsage;
         }
@@ -258,7 +341,7 @@ export function extractDetailedRuntimeContext(genMetaResponse) {
     estimatedTokensUsed,
     modelDisplayName,
     model,
-    usage: usage || fallbackZeroUsage,
+    usage: usage || fallbackOutputUsage || fallbackZeroUsage,
     tokenBreakdown,
     count: Array.isArray(list) ? list.length : 0
   };
@@ -318,6 +401,221 @@ export async function fetchPaginatedTrajectoryMetadataAsync({
   }
 
   return { telemetry: latestTelemetry, nextOffset: offset, notFound, rpcOk };
+}
+
+/**
+ * 自 protobuf text format (.pbtxt) 內容擷取並解碼頂層 title 欄位，支援 UTF-8 明文、八進位／十六進位／Unicode 跳脫與相鄰字串串接。
+ * @param {string} content
+ * @returns {string}
+ */
+export function parseAnnotationPbtxtTitle(content) {
+  if (typeof content !== 'string' || !content) return '';
+  const fieldMatch = /(?:^|[\s{,])title\s*:\s*/.exec(content);
+  if (!fieldMatch) return '';
+
+  let pos = fieldMatch.index + fieldMatch[0].length;
+  const len = content.length;
+  const byteChunks = [];
+  let parsedAnyLiteral = false;
+
+  const pushUtf8 = (str) => {
+    if (str) byteChunks.push(Buffer.from(str, 'utf8'));
+  };
+
+  while (pos < len) {
+    while (pos < len && /\s/.test(content[pos])) pos++;
+    const quote = content[pos];
+    if (quote !== '"' && quote !== "'") break;
+    parsedAnyLiteral = true;
+    pos++;
+
+    while (pos < len) {
+      const ch = content[pos];
+      if (ch === quote) {
+        pos++;
+        break;
+      }
+      if (ch === '\\') {
+        pos++;
+        if (pos >= len) break;
+        const esc = content[pos];
+        if (esc >= '0' && esc <= '7') {
+          let oct = esc;
+          if (pos + 1 < len && content[pos + 1] >= '0' && content[pos + 1] <= '7') {
+            oct += content[pos + 1];
+            if (pos + 2 < len && content[pos + 2] >= '0' && content[pos + 2] <= '7') {
+              oct += content[pos + 2];
+            }
+          }
+          pos += oct.length;
+          byteChunks.push(Buffer.from([parseInt(oct, 8) & 0xff]));
+          continue;
+        }
+        if ((esc === 'x' || esc === 'X') && pos + 1 < len && /[0-9a-fA-F]/.test(content[pos + 1])) {
+          let hex = content[pos + 1];
+          if (pos + 2 < len && /[0-9a-fA-F]/.test(content[pos + 2])) {
+            hex += content[pos + 2];
+          }
+          pos += 1 + hex.length;
+          byteChunks.push(Buffer.from([parseInt(hex, 16) & 0xff]));
+          continue;
+        }
+        if (esc === 'u' && pos + 4 < len && /^[0-9a-fA-F]{4}$/.test(content.slice(pos + 1, pos + 5))) {
+          const codeUnit = parseInt(content.slice(pos + 1, pos + 5), 16);
+          pos += 5;
+          if (
+            codeUnit >= 0xd800 && codeUnit <= 0xdbff &&
+            pos + 5 < len && content[pos] === '\\' && content[pos + 1] === 'u' &&
+            /^[0-9a-fA-F]{4}$/.test(content.slice(pos + 2, pos + 6))
+          ) {
+            const lowUnit = parseInt(content.slice(pos + 2, pos + 6), 16);
+            if (lowUnit >= 0xdc00 && lowUnit <= 0xdfff) {
+              pos += 6;
+              pushUtf8(String.fromCharCode(codeUnit, lowUnit));
+              continue;
+            }
+          }
+          pushUtf8(String.fromCharCode(codeUnit));
+          continue;
+        }
+        if (esc === 'U' && pos + 8 < len && /^[0-9a-fA-F]{8}$/.test(content.slice(pos + 1, pos + 9))) {
+          const cp = parseInt(content.slice(pos + 1, pos + 9), 16);
+          pos += 9;
+          if (cp >= 0 && cp <= 0x10ffff) {
+            pushUtf8(String.fromCodePoint(cp));
+          }
+          continue;
+        }
+        const simpleEscapes = {
+          a: '\x07',
+          b: '\b',
+          f: '\f',
+          n: '\n',
+          r: '\r',
+          t: '\t',
+          v: '\v',
+          '\\': '\\',
+          '"': '"',
+          "'": "'",
+          '?': '?'
+        };
+        pos++;
+        pushUtf8(Object.prototype.hasOwnProperty.call(simpleEscapes, esc) ? simpleEscapes[esc] : esc);
+        continue;
+      }
+      if (ch === '\n' || ch === '\r') break;
+      pushUtf8(ch);
+      pos++;
+    }
+  }
+
+  if (!parsedAnyLiteral || byteChunks.length === 0) return '';
+  return sanitizeConversationTitle(Buffer.concat(byteChunks).toString('utf8'));
+}
+
+/**
+ * 唯讀讀取 ~/.gemini/<product>/annotations/<conversationId>.pbtxt 中的對話標題與檔案更新時間戳。
+ * @param {string} homeDir
+ * @param {string} conversationId
+ * @param {string} [product='antigravity']
+ * @returns {Promise<{ title: string, updatedAt: number }>}
+ */
+export async function readAnnotationTitleAsync(homeDir, conversationId, product = 'antigravity') {
+  const safeId = sanitizeConversationId(conversationId);
+  if (!homeDir || !safeId || safeId === 'default') {
+    return { title: '', updatedAt: 0 };
+  }
+  const productDir = product === 'antigravity-cli'
+    ? 'antigravity-cli'
+    : (product === 'antigravity-ide' ? 'antigravity-ide' : 'antigravity');
+  const pbtxtPath = path.join(homeDir, '.gemini', productDir, 'annotations', `${safeId}.pbtxt`);
+
+  const [rawContent, st] = await Promise.all([
+    fsPromises.readFile(pbtxtPath, 'utf8').catch(() => ''),
+    fsPromises.stat(pbtxtPath).catch(() => null)
+  ]);
+  if (!rawContent) return { title: '', updatedAt: 0 };
+  const title = parseAnnotationPbtxtTitle(rawContent);
+  const updatedAt = (st && Number.isFinite(st.mtimeMs)) ? Math.round(st.mtimeMs) : 0;
+  return { title, updatedAt: title ? updatedAt : 0 };
+}
+
+/**
+ * 自 GetConversation 回應擷取並清理對話標題（優先取 annotations.title，為空時退讓至 state.summary）。
+ * @param {object|null|undefined} convResponse
+ * @returns {string}
+ */
+export function extractConversationTitle(convResponse) {
+  if (!convResponse || typeof convResponse !== 'object') return '';
+  const conv = (convResponse.conversation && typeof convResponse.conversation === 'object' && !Array.isArray(convResponse.conversation))
+    ? convResponse.conversation
+    : convResponse;
+  if (!conv || typeof conv !== 'object') return '';
+
+  const customTitle = sanitizeConversationTitle(conv.annotations?.title);
+  if (customTitle) return customTitle;
+  return sanitizeConversationTitle(conv.state?.summary);
+}
+
+function sendConversationRpcOnce(host, port, csrfToken, conversationId, useHttps = false) {
+  return new Promise((resolve, reject) => {
+    const client = useHttps ? https : http;
+    const postData = JSON.stringify({ conversationId });
+    const options = {
+      hostname: host || '127.0.0.1',
+      port,
+      path: '/product.v1.ConversationService/GetConversation',
+      method: 'POST',
+      rejectUnauthorized: false,
+      timeout: 2000,
+      headers: {
+        'Accept': 'application/json',
+        'Content-Type': 'application/json',
+        'Connect-Protocol-Version': '1',
+        'x-antigravity-csrf-token': csrfToken || '',
+        'X-Codeium-Csrf-Token': csrfToken || '',
+        'Content-Length': Buffer.byteLength(postData)
+      }
+    };
+
+    const req = client.request(options, (res) => {
+      let data = '';
+      res.on('data', (chunk) => { data += chunk; });
+      res.on('end', () => {
+        if (res.statusCode >= 200 && res.statusCode < 300) {
+          try {
+            resolve(JSON.parse(data));
+          } catch (e) {
+            reject(e);
+          }
+        } else {
+          reject(new Error(`HTTP ${res.statusCode}`));
+        }
+      });
+    });
+    req.on('error', (e) => reject(e));
+    req.on('timeout', () => { req.destroy(); reject(new Error('timeout')); });
+    req.write(postData);
+    req.end();
+  });
+}
+
+/**
+ * 向本機 Language Server 請求單一對話的中繼資料與標題（帶 x-antigravity-csrf-token）。
+ * @param {number} port
+ * @param {string} csrfToken
+ * @param {string} conversationId
+ * @param {string} [host='127.0.0.1']
+ * @param {boolean} [preferHttps=true]
+ * @returns {Promise<object>}
+ */
+export function requestConversation(port, csrfToken, conversationId, host = '127.0.0.1', preferHttps = true) {
+  return sendConversationRpcOnce(host, port, csrfToken, conversationId, preferHttps).catch((err) => {
+    if (err?.message && err.message.startsWith('HTTP ')) {
+      throw err;
+    }
+    return sendConversationRpcOnce(host, port, csrfToken, conversationId, !preferHttps);
+  });
 }
 
 export { inferModelPoolsFromModels, parseModelPools };

@@ -67,6 +67,11 @@ test('scripts/mcp/statusline-app.html is up-to-date, BOM-free, self-contained, a
   assert.equal(/\bfunction\s+formatLiveCountdown\b/.test(mainJs), false, 'main.js must not reimplement duplicate formatLiveCountdown logic');
   assert.equal(/\bfunction\s+computeDraftOrderExpressions\b/.test(mainJs), false, 'main.js must use shared formatOrderExpressions instead of duplicate computeDraftOrderExpressions');
   assert.equal(/getPercentageTier/.test(mainJs), true, 'main.js must use shared getPercentageTier from ansi.mjs');
+  assert.equal(mainJs.includes('breakdownOpen'), true, 'main.js must persist token breakdown details open state across refreshes');
+  assert.equal(mainJs.includes('advDetailsOpen'), true, 'main.js must persist advanced drawer details open state across re-renders');
+  assert.equal(mainJs.includes("saveConfigAction('save-lang')"), true, 'main.js language selector must use save-lang instead of save-panel');
+  assert.equal(html.includes('breakdownOpen'), true, 'statusline-app.html must include breakdownOpen state');
+  assert.equal(html.includes('save-lang'), true, 'statusline-app.html must include save-lang action');
 
   const m = html.match(/<!--\s*source-sha256:\s*([a-f0-9]{64})\s*-->/i);
   assert.ok(m, 'statusline-app.html must embed source-sha256 comment');

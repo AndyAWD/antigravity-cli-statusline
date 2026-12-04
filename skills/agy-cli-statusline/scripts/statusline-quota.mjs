@@ -1,3 +1,4 @@
+import { spawn } from 'child_process';
 import { promises as fs } from 'fs';
 import { dirname, join, resolve as resolvePath } from 'path';
 import os from 'os';
@@ -11,9 +12,9 @@ import {
   PLUGIN_REPO_URL,
   STEP_UP_INTERMEDIATE_THRESHOLD
 } from './lib/core/constants.mjs';
-import { maybeAutoSyncCliHooksSync } from './lib/core/cli-deploy.mjs';
 import { isDirectExecution, readJsonSafeAsync, writeFileAndVerifyNoBOM } from './lib/core/fs-utils.mjs';
 import {
+  isDifferentAccount,
   normalizeLabelStyle,
   normalizeLanguage,
   sanitizeConversationId
@@ -31,6 +32,7 @@ import { manageAccountMetaCacheAsync } from './lib/collectors/account.mjs';
 import {
   calculateContextUsageAsync,
   computeSteppedCeiling,
+  extractMetaCurrentUsage,
   extractModelCandidateKeys,
   parseCeilingValue,
   resolveCatalogEntry
@@ -48,6 +50,7 @@ import {
   resolveAgySessionAsync,
   tokenizeCommandLine
 } from './lib/collectors/plugin-update.mjs';
+import { readAnnotationTitleAsync } from './lib/collectors/ls-rpc.mjs';
 import {
   isOrchestratorModelName,
   isOrchestratorSession,
@@ -59,6 +62,7 @@ import {
 } from './lib/collectors/runtime-model.mjs';
 import { extractMetricsAsync, getGitBranch, getGitDirty, startIndependentProbes } from './lib/collectors/probes.mjs';
 import {
+  hasQuotaWindowBackwardJump,
   mergeQuotaBuckets,
   parseMetaQuota,
   resolveModelQuota,
@@ -73,7 +77,7 @@ import {
 } from './lib/collectors/time-format.mjs';
 import { buildI18nDict, formatPluginUpdateNoticeLines } from './lib/metrics/i18n.mjs';
 import { ADJACENT_PAIRS, EMOJI_MAP } from './lib/metrics/registry.mjs';
-import { getDisplayWidth, renderBarGraph, stripAnsi } from './lib/renderers/ansi.mjs';
+import { getDisplayWidth, renderBarGraph, sanitizeConversationTitle, stripAnsi } from './lib/renderers/ansi.mjs';
 import { getRenderer } from './lib/renderers/index.mjs';
 import { preprocessAdjacentItems, renderStatusLine } from './lib/renderers/standard.mjs';
 
@@ -211,7 +215,7 @@ async function resolveCliRuntimePlannerFallbackAsync({ homeDir, projectPath, con
 }
 
 /**
- * 非同步輕量檢查已部署掛鉤是否過舊；僅於版本不同步或缺少版本中繼時才呼叫完整同步，避免每次刷新掃描全體外掛目錄。
+ * 非同步輕量檢查已部署掛鉤是否過舊；僅於版本不同步或缺少版本中繼時，於背景獨立子行程執行同步，絕不阻塞主執行緒事件迴圈。
  * @param {string} homeDir
  * @param {string} projectPath
  * @param {string} deployedHooksDir
@@ -228,12 +232,88 @@ async function maybeAutoSyncCliHooksIfStaleAsync(homeDir, projectPath, deployedH
     if (hookVer && hookVer !== 'unknown' && stdVer && hookVer === stdVer) {
       return;
     }
-    maybeAutoSyncCliHooksSync({
-      homeDir,
-      workspacePath: projectPath,
-      verifyContentHashes: false
+    const cliDeployPath = resolvePath(dirname(fileURLToPath(import.meta.url)), 'lib', 'core', 'cli-deploy.mjs');
+    const proc = spawn(process.execPath, [cliDeployPath, '--auto-sync'], {
+      env: {
+        ...process.env,
+        DISABLE_QUOTA_HOOK: '1',
+        STATUSLINE_AUTO_SYNC_HOME: homeDir,
+        STATUSLINE_AUTO_SYNC_WORKSPACE: projectPath || ''
+      },
+      stdio: 'ignore',
+      detached: true,
+      windowsHide: true
     });
+    proc.on('error', () => {});
+    proc.unref();
   } catch (_) {}
+}
+
+/**
+ * 唯讀讀取目前對話於 CLI ctx、Hook sessions 與 2.0 context_cache 之快取對話標題。
+ * @param {string} homeDir
+ * @param {string} conversationId
+ * @returns {Promise<{ title: string, updatedAt: number, source: string }>}
+ */
+async function readCachedConversationTitleAsync(homeDir, conversationId) {
+  if (!homeDir || !conversationId || conversationId === 'default') {
+    return { title: '', updatedAt: 0, source: '' };
+  }
+  const ctxPath = join(homeDir, '.gemini', 'tmp', `ctx_${conversationId}.json`);
+  const cliSessionsPath = join(homeDir, '.gemini', 'antigravity-cli', 'plugin_data', PLUGIN_PACKAGE_NAME, 'sessions.json');
+  const appSessionsPath = join(homeDir, '.gemini', 'antigravity', 'plugin_data', PLUGIN_PACKAGE_NAME, 'sessions.json');
+  const appContextCachePath = join(homeDir, '.gemini', 'antigravity', 'plugin_data', PLUGIN_PACKAGE_NAME, 'context_cache.json');
+
+  const [ctxData, cliSessions, appSessions, appContextCache, annInfo] = await Promise.all([
+    readJsonSafeAsync(ctxPath),
+    readJsonSafeAsync(cliSessionsPath),
+    readJsonSafeAsync(appSessionsPath),
+    readJsonSafeAsync(appContextCachePath),
+    readAnnotationTitleAsync(homeDir, conversationId, 'antigravity-cli')
+  ]);
+
+  const candidates = [
+    {
+      source: 'annotation',
+      priority: 0,
+      title: annInfo?.title || '',
+      updatedAt: Number(annInfo?.updatedAt || 0) || 0
+    },
+    {
+      source: 'ctx',
+      priority: 1,
+      title: sanitizeConversationTitle(ctxData?.conversation_title),
+      updatedAt: Number(ctxData?.conversation_title_updated_at || 0) || 0
+    },
+    {
+      source: 'cli_sessions',
+      priority: 2,
+      title: sanitizeConversationTitle(cliSessions?.sessions?.[conversationId]?.conversationTitle),
+      updatedAt: Number(cliSessions?.sessions?.[conversationId]?.updatedAt || 0) || 0
+    },
+    {
+      source: 'app_sessions',
+      priority: 3,
+      title: sanitizeConversationTitle(appSessions?.sessions?.[conversationId]?.conversationTitle),
+      updatedAt: Number(appSessions?.sessions?.[conversationId]?.updatedAt || 0) || 0
+    },
+    {
+      source: 'context_cache',
+      priority: 4,
+      title: sanitizeConversationTitle(appContextCache?.contexts?.[conversationId]?.conversationTitle),
+      updatedAt: Number(appContextCache?.contexts?.[conversationId]?.updatedAt || 0) || 0
+    }
+  ].filter(c => Boolean(c.title));
+
+  if (candidates.length === 0) {
+    return { title: '', updatedAt: 0, source: '' };
+  }
+  candidates.sort((a, b) => (b.updatedAt - a.updatedAt) || (a.priority - b.priority));
+  return {
+    title: candidates[0].title,
+    updatedAt: candidates[0].updatedAt,
+    source: candidates[0].source
+  };
 }
 
 // ==========================================
@@ -241,6 +321,34 @@ async function maybeAutoSyncCliHooksIfStaleAsync(homeDir, projectPath, deployedH
 // ==========================================
 async function main() {
   if (process.env.DISABLE_QUOTA_HOOK) process.exit(0);
+  const mainStartedAt = Date.now();
+  const SOFT_DEADLINE_MS = 1000;
+  const getRemainingBudgetMs = (floorMs = 40) => Math.max(floorMs, SOFT_DEADLINE_MS - (Date.now() - mainStartedAt));
+  const envPluginWaitRaw = parseInt(process.env.STATUSLINE_PLUGIN_UPDATE_WAIT_MS || '', 10);
+  const hasExplicitPluginWait = !isNaN(envPluginWaitRaw) && envPluginWaitRaw > 0;
+  const envQuotaWaitRaw = parseInt(process.env.STATUSLINE_QUOTA_WAIT_MS || '', 10);
+  const hasExplicitQuotaWait = !isNaN(envQuotaWaitRaw) && envQuotaWaitRaw > 0;
+  const hasExplicitWaitOverride = hasExplicitPluginWait || hasExplicitQuotaWait;
+  const envHardTimeout = parseInt(process.env.STATUSLINE_HARD_TIMEOUT_MS || '', 10);
+  const hardTimeoutMs = (!isNaN(envHardTimeout) && envHardTimeout > 0)
+    ? envHardTimeout
+    : (hasExplicitWaitOverride
+        ? Math.max(4200, (hasExplicitQuotaWait ? envQuotaWaitRaw : 0) + (hasExplicitPluginWait ? envPluginWaitRaw : 0) + 2000)
+        : 3200);
+  let renderedAndExiting = false;
+  let latestFallbackModel = 'Gemini 3.5 Flash (High)';
+  let latestTermWidth = 80;
+  const hardWatchdog = setTimeout(() => {
+    if (renderedAndExiting) return;
+    renderedAndExiting = true;
+    const leftText = '? for shortcuts';
+    const rightText = latestFallbackModel || 'Gemini 3.5 Flash (High)';
+    const width = latestTermWidth || 80;
+    const spacesCount = Math.max(1, width - getDisplayWidth(leftText) - getDisplayWidth(rightText) - 1);
+    console.log(`${leftText}${' '.repeat(spacesCount)}${rightText}`);
+    process.exit(0);
+  }, hardTimeoutMs);
+  if (typeof hardWatchdog.unref === 'function') hardWatchdog.unref();
   let meta = {};
 
   try {
@@ -253,14 +361,18 @@ async function main() {
     ]);
     let cachedAccount = initialCachedAccount;
     const termWidth = resolveTerminalWidth(meta, cachedAccount);
+    latestTermWidth = termWidth;
 
     let fallbackModel = 'Gemini 3.5 Flash (High)';
     if (meta?.model?.display_name) fallbackModel = meta.model.display_name;
     else if (meta?.model?.id) fallbackModel = meta.model.id;
     fallbackModel = resolveEffectiveCliModel(meta, settings, null, fallbackModel);
+    latestFallbackModel = fallbackModel;
 
     // 退讓模式
     if (!settings?.ui?.footer?.items || !Array.isArray(settings.ui.footer.items) || settings.ui.footer.items.length === 0) {
+      renderedAndExiting = true;
+      clearTimeout(hardWatchdog);
       const leftText = '? for shortcuts';
       const rightText = fallbackModel;
       const spacesCount = Math.max(1, termWidth - getDisplayWidth(leftText) - getDisplayWidth(rightText) - 1);
@@ -283,11 +395,13 @@ async function main() {
     } catch (_) {}
     const needsPluginVersion = footerItemsSet.has('plugin-version');
     const needsPluginUpdate = footerItemsSet.has('plugin-update');
-    const envPluginWait = parseInt(process.env.STATUSLINE_PLUGIN_UPDATE_WAIT_MS || '', 10);
-    const pluginUpdateCapMs = (!isNaN(envPluginWait) && envPluginWait > 0) ? (envPluginWait + 800) : 1250;
+    const pluginUpdateCapMs = hasExplicitPluginWait ? (envPluginWaitRaw + 800) : 500;
+    const pluginUpdateOpts = hasExplicitPluginWait
+      ? { enabled: true, workspacePath: projectPath }
+      : { enabled: true, workspacePath: projectPath, foregroundBudgetMs: 420, sessionTimeoutMs: 320 };
     const pluginUpdatePromise = needsPluginUpdate
       ? withTimeout(
-          checkPluginUpdateAsync({ enabled: true, workspacePath: projectPath }).catch(() => null),
+          checkPluginUpdateAsync(pluginUpdateOpts).catch(() => null),
           pluginUpdateCapMs,
           null
         )
@@ -299,15 +413,26 @@ async function main() {
     const needsQuotaOrAccount = footerItems.some(
       item => typeof item === 'string' && (item.startsWith('quota') || item === 'plan-tier' || item === 'account-email')
     );
-    const needsContext = footerItems.some(
+    const needsCacheHitRate = footerItems.some(
+      item => typeof item === 'string' && item.startsWith('cache-hit')
+    );
+    const needsContextCeiling = footerItems.some(
       item => typeof item === 'string' && (item.startsWith('context-used') || item.startsWith('token-count'))
     );
+    const needsContext = needsContextCeiling || needsCacheHitRate;
+    const hasMetaCurrentUsage = Boolean(extractMetaCurrentUsage(meta));
+    const needsLsCacheForContext = needsContextCeiling || (needsCacheHitRate && !hasMetaCurrentUsage);
     const wantsActiveModel = footerItemsSet.has('active-model');
-    const needsCache = needsQuotaOrAccount || needsContext || wantsActiveModel;
+    const needsConversationTitle = footerItemsSet.has('conversation-title');
+    const nativeConversationTitle = sanitizeConversationTitle(meta?.conversation_title || meta?.conversationTitle);
+    const conversationId = sanitizeConversationId(
+      meta?.conversation_id || meta?.session_id || meta?.conversationId || meta?.sessionId
+    ) || 'default';
+    const needsLsForTitle = Boolean(needsConversationTitle && !nativeConversationTitle && conversationId !== 'default');
+    const needsCache = needsQuotaOrAccount || needsLsCacheForContext || wantsActiveModel || needsLsForTitle;
     if (footerItemsSet.has('account-email') && !cachedAccount.email && !(meta?.email || meta?.account?.email)) {
       cachedAccount = await manageAccountMetaCacheAsync(meta);
     }
-    const conversationId = sanitizeConversationId(meta?.conversation_id) || 'default';
 
     // 讀取快取並優先整合 Antigravity CLI 原生 meta.quota
     const cachePath = join(os.homedir(), '.gemini', 'tmp', 'real_quota_cache.json');
@@ -316,19 +441,37 @@ async function main() {
       /^MODEL_/i.test(String(meta?.model?.id || '')) ||
       hasPlaceholderPlannerRef(settings, meta)
     );
-    let cache = needsCache ? await readJsonSafeAsync(cachePath) : null;
-    const catalogReadOnlyCache = needsCatalogOnlyCache ? await readJsonSafeAsync(cachePath) : null;
-    let effectiveCache = cache || catalogReadOnlyCache;
-    let runtimePlannerModel = await resolveCliRuntimePlannerFallbackAsync({
-      homeDir: os.homedir(),
-      projectPath,
-      conversationId,
-      meta,
-      settings,
-      cache: effectiveCache,
-      fallbackModel
-    });
+    const metaEmail = typeof (meta?.email || meta?.account?.email) === 'string'
+      ? (meta?.email || meta?.account?.email).trim()
+      : '';
+    const metaPlanTier = typeof (meta?.plan_tier || meta?.account?.plan_tier) === 'string'
+      ? (meta?.plan_tier || meta?.account?.plan_tier).trim()
+      : '';
+    const [cacheRead, catalogReadOnlyCacheRaw, cachedTitleInfo] = await Promise.all([
+      needsCache ? readJsonSafeAsync(cachePath) : Promise.resolve(null),
+      needsCatalogOnlyCache ? readJsonSafeAsync(cachePath) : Promise.resolve(null),
+      needsLsForTitle ? readCachedConversationTitleAsync(os.homedir(), conversationId) : Promise.resolve({ title: '', updatedAt: 0, source: '' })
+    ]);
+    const catalogReadOnlyCache = isDifferentAccount(catalogReadOnlyCacheRaw?.email, metaEmail)
+      ? null
+      : catalogReadOnlyCacheRaw;
+    let cache = cacheRead;
+    let effectiveCache = (isDifferentAccount(cache?.email, metaEmail) ? null : cache) || catalogReadOnlyCache;
+    let runtimePlannerModel = await withTimeout(
+      resolveCliRuntimePlannerFallbackAsync({
+        homeDir: os.homedir(),
+        projectPath,
+        conversationId,
+        meta,
+        settings,
+        cache: effectiveCache,
+        fallbackModel
+      }),
+      hasExplicitWaitOverride ? 500 : Math.min(180, getRemainingBudgetMs(40)),
+      ''
+    );
     fallbackModel = resolveEffectiveCliModel(meta, settings, effectiveCache, fallbackModel, runtimePlannerModel);
+    latestFallbackModel = fallbackModel;
 
     const buildEffectiveMetas = (resolvedModel, curCache) => {
       if (!isOrchestratorModelName(resolvedModel, curCache)) {
@@ -400,7 +543,7 @@ async function main() {
     const modelJustChanged = Boolean(primaryModelKey && cache?.lastModelKey && cache.lastModelKey !== primaryModelKey);
     const modelLimitAttemptAgeMs = now - (cache?.lastModelLimitAttemptAt || cache?.lastPollAttemptAt || 0);
     const missingModelLimits = Boolean(
-      needsContext &&
+      needsContextCeiling &&
       currentModelKeys.length > 0 &&
       !hasCatalogCeiling &&
       (modelJustChanged || !cache?.modelLimitsUpdatedAt || modelLimitAttemptAgeMs >= 15000)
@@ -450,50 +593,139 @@ async function main() {
       )
     );
 
+    const accountChangedInMeta = isDifferentAccount(cache?.email, metaEmail);
+    const quotaWindowShiftedInMeta = Boolean(
+      needsQuotaOrAccount &&
+      metaQuota &&
+      cache &&
+      (
+        hasQuotaWindowBackwardJump(cache.weekly, metaQuota.weekly, now) ||
+        hasQuotaWindowBackwardJump(cache.shortTerm, metaQuota.shortTerm, now)
+      )
+    );
+
     const prevPollAttemptAt = cache?.lastPollAttemptAt || 0;
     const needsActiveModel = wantsActiveModel && isOrchestratorSession(effectiveMeta, settings, null, fallbackModel, { cache });
-    const shouldUpdateForQuota = needsQuotaOrAccount && (!isMetaQuotaComplete || stateOrTokensChanged || isCacheStale || hasExpiredActiveQuota);
-    const shouldUpdateForContext = needsContext && (missingModelLimits || stateOrTokensChanged || isCacheStale);
+    const shouldUpdateForQuota = needsQuotaOrAccount && (!isMetaQuotaComplete || stateOrTokensChanged || isCacheStale || hasExpiredActiveQuota || accountChangedInMeta || quotaWindowShiftedInMeta || Boolean(cache?.needsInitialSync));
+    const shouldUpdateForContext =
+      (needsContextCeiling && (missingModelLimits || stateOrTokensChanged || isCacheStale)) ||
+      (needsCacheHitRate && !hasMetaCurrentUsage && (stateOrTokensChanged || isCacheStale));
     const shouldUpdateForActiveModel = needsActiveModel && (stateOrTokensChanged || isCacheStale || (currentState !== '' && currentState !== 'idle'));
-    if (needsCache && (shouldUpdateForQuota || shouldUpdateForContext || shouldUpdateForActiveModel)) {
-      const updateRes = await triggerQuotaUpdateIfNeededAsync(cache, effectiveMeta, {
+    const titleCacheAgeMs = now - (cachedTitleInfo.updatedAt || 0);
+    const shouldUpdateForTitle = Boolean(needsLsForTitle && (!cachedTitleInfo.title || titleCacheAgeMs >= 15000 || stateOrTokensChanged || isCacheStale));
+    let resolvedConversationTitle = nativeConversationTitle || cachedTitleInfo.title || '';
+    if (needsCache && (shouldUpdateForQuota || shouldUpdateForContext || shouldUpdateForActiveModel || shouldUpdateForTitle || accountChangedInMeta || quotaWindowShiftedInMeta || Boolean(cache?.needsInitialSync))) {
+      const missingForUpdate = (needsQuotaOrAccount && missingRequiredBuckets) || missingModelLimits || (needsLsForTitle && !cachedTitleInfo.title);
+      const isUrgentUpdate = Boolean(missingForUpdate || hasExpiredActiveQuota || accountChangedInMeta || quotaWindowShiftedInMeta || cache?.needsInitialSync || !cache || !lastUpdatedAt);
+      const updateOpts = {
         cachePath,
-        missingRequiredBuckets: (needsQuotaOrAccount && missingRequiredBuckets) || missingModelLimits,
+        missingRequiredBuckets: missingForUpdate,
+        forceTitleRefresh: Boolean(needsLsForTitle && cachedTitleInfo.title && titleCacheAgeMs >= 15000),
+        forceAccountSync: quotaWindowShiftedInMeta,
         hasExpiredQuota: hasExpiredActiveQuota,
-        conversationId
-      });
+        conversationId,
+        includeConversationTitle: needsLsForTitle,
+        ...(!hasExplicitQuotaWait
+          ? {
+              waitMs: isUrgentUpdate
+                ? Math.min(250, getRemainingBudgetMs(60))
+                : Math.min(90, getRemainingBudgetMs(40))
+            }
+          : {})
+      };
+      const updateRes = await triggerQuotaUpdateIfNeededAsync(cache, effectiveMeta, updateOpts);
       cache = updateRes.cache;
-      effectiveCache = cache || catalogReadOnlyCache;
+      effectiveCache = (isDifferentAccount(cache?.email, metaEmail) ? null : cache) || catalogReadOnlyCache;
       if (updateRes.freshlyFetchedFromLs) {
-        runtimePlannerModel = await resolveCliRuntimePlannerFallbackAsync({
-          homeDir: os.homedir(),
-          projectPath,
-          conversationId,
-          meta,
-          settings,
-          cache: effectiveCache,
-          fallbackModel
-        });
+        runtimePlannerModel = await withTimeout(
+          resolveCliRuntimePlannerFallbackAsync({
+            homeDir: os.homedir(),
+            projectPath,
+            conversationId,
+            meta,
+            settings,
+            cache: effectiveCache,
+            fallbackModel
+          }),
+          hasExplicitWaitOverride ? 500 : Math.min(180, getRemainingBudgetMs(40)),
+          runtimePlannerModel
+        );
         fallbackModel = resolveEffectiveCliModel(meta, settings, effectiveCache, fallbackModel, runtimePlannerModel);
+        latestFallbackModel = fallbackModel;
         ({ effectiveMeta, quotaMeta } = buildEffectiveMetas(fallbackModel, effectiveCache));
       }
       freshlyFetchedFromLs = updateRes.freshlyFetchedFromLs;
       timedOut = updateRes.timedOut;
+      if (needsLsForTitle) {
+        const homeDir = process.env.HOME || process.env.USERPROFILE || os.homedir();
+        const refreshedCtx = await withTimeout(
+          readJsonSafeAsync(join(homeDir, '.gemini', 'tmp', `ctx_${conversationId}.json`)),
+          40,
+          null
+        );
+        if (refreshedCtx && typeof refreshedCtx === 'object') {
+          const freshCtxTitle = sanitizeConversationTitle(refreshedCtx.conversation_title);
+          const freshCtxTs = Number(refreshedCtx.conversation_title_updated_at || 0) || 0;
+          if (freshCtxTitle) {
+            if (!resolvedConversationTitle || freshCtxTs >= (cachedTitleInfo.updatedAt || 0)) {
+              resolvedConversationTitle = freshCtxTitle;
+            }
+          } else if ((cachedTitleInfo.source === 'ctx' || cachedTitleInfo.source === 'annotation') && freshCtxTs > (cachedTitleInfo.updatedAt || 0)) {
+            resolvedConversationTitle = '';
+          }
+        }
+      }
       if (cache && typeof cache === 'object' && cache.lastPollAttemptAt && cache.lastPollAttemptAt !== prevPollAttemptAt) {
         shouldPersistCache = true;
       }
     }
+    if (resolvedConversationTitle && !nativeConversationTitle) {
+      effectiveMeta = { ...effectiveMeta, conversation_title: resolvedConversationTitle };
+    }
+    const accountChangedAfterUpdate = isDifferentAccount(cache?.email, metaEmail);
+    const polledThisTurn = Boolean(cache && typeof cache === 'object' && cache.lastPollAttemptAt && cache.lastPollAttemptAt !== prevPollAttemptAt);
+    const currentTurnPollAttemptAt = polledThisTurn ? cache.lastPollAttemptAt : undefined;
     if (needsQuotaOrAccount && metaQuota) {
-      if (!cache || typeof cache !== 'object') cache = {};
-      cache.shortTerm = mergeQuotaBuckets(cache.shortTerm, metaQuota.shortTerm, true);
-      cache.weekly = mergeQuotaBuckets(cache.weekly, metaQuota.weekly, true);
-      const planTier = meta?.plan_tier || meta?.account?.plan_tier;
-      const email = meta?.email || meta?.account?.email;
-      if (planTier) cache.planTier = planTier;
-      if (email) cache.email = email;
-      if (freshlyFetchedFromLs || !cache.updatedAt) {
-        cache.updatedAt = Date.now();
+      if (!cache || typeof cache !== 'object' || accountChangedAfterUpdate) {
+        cache = {
+          models: {},
+          shortTerm: mergeQuotaBuckets({}, metaQuota.shortTerm, true),
+          weekly: mergeQuotaBuckets({}, metaQuota.weekly, true),
+          modelPools: {},
+          modelLimits: {},
+          planStatus: {},
+          ...(metaEmail ? { email: metaEmail } : {}),
+          ...(metaPlanTier ? { planTier: metaPlanTier } : {}),
+          ...(currentTurnPollAttemptAt !== undefined ? { lastPollAttemptAt: currentTurnPollAttemptAt } : {}),
+          updatedAt: Date.now()
+        };
+      } else {
+        cache.shortTerm = mergeQuotaBuckets(cache.shortTerm, metaQuota.shortTerm, true);
+        cache.weekly = mergeQuotaBuckets(cache.weekly, metaQuota.weekly, true);
+        if (metaPlanTier) cache.planTier = metaPlanTier;
+        if (metaEmail) cache.email = metaEmail;
+        if (cache.needsInitialSync) delete cache.needsInitialSync;
+        if (freshlyFetchedFromLs || !cache.updatedAt) {
+          cache.updatedAt = Date.now();
+        }
       }
+      effectiveCache = cache || catalogReadOnlyCache;
+      shouldPersistCache = true;
+    } else if (accountChangedAfterUpdate) {
+      cache = {
+        models: {},
+        shortTerm: {},
+        weekly: {},
+        modelPools: {},
+        modelLimits: {},
+        planStatus: {},
+        email: metaEmail,
+        ...(metaPlanTier ? { planTier: metaPlanTier } : {}),
+        ...(currentTurnPollAttemptAt !== undefined ? { lastPollAttemptAt: currentTurnPollAttemptAt } : {}),
+        updatedAt: Date.now(),
+        needsInitialSync: true
+      };
+      effectiveCache = cache;
       shouldPersistCache = true;
     }
 
@@ -518,55 +750,131 @@ async function main() {
         cache.lastModelLimitAttemptAt = now;
         shouldPersistCache = true;
       }
-      if (shouldPersistCache && !timedOut) {
-        try {
-          await writeFileAndVerifyNoBOM(cachePath, JSON.stringify(cache, null, 2));
-        } catch (_) {}
+      if (shouldPersistCache) {
+        let allowDiskWrite = !timedOut;
+        if (timedOut && accountChangedAfterUpdate && cachePath) {
+          const diskNow = await withTimeout(readJsonSafeAsync(cachePath), 60, null);
+          if (diskNow && typeof diskNow === 'object' && diskNow.email && !isDifferentAccount(diskNow.email, metaEmail)) {
+            cache = diskNow;
+            effectiveCache = cache;
+            allowDiskWrite = false;
+          } else {
+            allowDiskWrite = true;
+          }
+        }
+        if (allowDiskWrite) {
+          try {
+            await withTimeout(writeFileAndVerifyNoBOM(cachePath, JSON.stringify(cache, null, 2)), 120, null);
+          } catch (_) {}
+        }
+      }
+      if (cache.email && isDifferentAccount(cachedAccount?.email, cache.email)) {
+        cachedAccount = await manageAccountMetaCacheAsync(
+          { email: cache.email, plan_tier: cache.planTier || '' },
+          { allowCliLogScan: false }
+        );
       }
     }
 
     // 解析核心資料
     const quotaInfo = resolveModelQuota(fallbackModel, effectiveCache, quotaMeta);
     const weeklyInfo = resolveWeeklyQuota(fallbackModel, effectiveCache, quotaMeta);
+    const defaultContextFallback = { totalInput: 0, contextSize: 1048576, effectiveTokenCeiling: DEFAULT_COMPACTION_THRESHOLD, usedPctNum: 0, cacheHitRatePct: null };
     const contextInfo = needsContext
-      ? await calculateContextUsageAsync(effectiveMeta, conversationId, settings, cache)
-      : { totalInput: 0, contextSize: 1048576, effectiveTokenCeiling: DEFAULT_COMPACTION_THRESHOLD, usedPctNum: 0 };
+      ? await withTimeout(
+          calculateContextUsageAsync(effectiveMeta, conversationId, settings, cache, { allowTranscriptFallback: needsCacheHitRate }),
+          hasExplicitWaitOverride ? 800 : Math.min(350, getRemainingBudgetMs(80)),
+          defaultContextFallback
+        )
+      : defaultContextFallback;
 
     const timeFormat = settings?.ui?.footer?.timeFormat || settings?.ui?.timeFormat || 'smart';
     const barLength = settings?.ui?.footer?.barLength || settings?.ui?.barLength || 10;
     const labelStyle = normalizeLabelStyle(settings?.ui?.footer?.labelStyle || settings?.ui?.footer?.style || settings?.ui?.labelStyle || 'text');
     const rawItemStyles = settings?.ui?.footer?.itemStyles;
 
-    // 併行執行更新檢查與系統探測（Bug #2 延遲最佳化），完成後再補回外掛版本標籤
-    const [pluginUpdateInfo, metrics] = await Promise.all([
-      pluginUpdatePromise,
-      extractMetricsAsync(
-        effectiveMeta,
-        lang,
-        fallbackModel,
-        effectiveCache,
-        cachedAccount,
-        quotaInfo,
-        contextInfo,
-        weeklyInfo,
-        {
-          timeFormat,
-          barLength,
-          footerItems: footerItemsSet,
-          workspacePath: projectPath,
-          settings,
-          runtimePlannerModel,
-          prestartedProbes,
-          skipPluginVersionResolve: needsPluginUpdate
-        }
-      )
-    ]);
-    await withTimeout(hookSyncPromise, 80, null);
+    // 併行執行更新檢查與系統探測（Bug #2 延遲最佳化），並為整體收集設硬性時限以避免極端負載下遭 CLI SIGKILL
+    const gatherHardTimeoutMs = hasExplicitWaitOverride
+      ? Math.max(1500, hardTimeoutMs - 1000)
+      : Math.max(300, 2200 - (Date.now() - mainStartedAt));
+    const emptyPrestartedProbes = {
+      gitBranch: lang === 'zh-tw' ? '無版本控制' : (lang === 'zh-cn' ? '无版本控制' : (lang === 'jp' ? 'バージョン管理なし' : 'No VC')),
+      vcsDirtyFlag: false,
+      rssMem: Math.round(process.memoryUsage().rss / 1024 / 1024),
+      pendingInputCount: 0,
+      backgroundTasksCount: 0,
+      subagentsCount: 0,
+      artifactsCount: 0,
+      probedCliVersion: { tag: '' },
+      probedAppVersion: { tag: '' }
+    };
+    const gatherPair = await withTimeout(
+      Promise.all([
+        pluginUpdatePromise,
+        extractMetricsAsync(
+          effectiveMeta,
+          lang,
+          fallbackModel,
+          effectiveCache,
+          cachedAccount,
+          quotaInfo,
+          contextInfo,
+          weeklyInfo,
+          {
+            timeFormat,
+            barLength,
+            termWidth,
+            footerItems: footerItemsSet,
+            workspacePath: projectPath,
+            settings,
+            runtimePlannerModel,
+            prestartedProbes,
+            activeModelTimeoutMs: hasExplicitWaitOverride ? 400 : Math.min(250, getRemainingBudgetMs(80)),
+            skipPluginVersionResolve: needsPluginUpdate
+          }
+        )
+      ]),
+      gatherHardTimeoutMs,
+      null
+    );
+    const pluginUpdateInfo = gatherPair ? gatherPair[0] : null;
+    const metrics = gatherPair
+      ? gatherPair[1]
+      : await extractMetricsAsync(
+          effectiveMeta,
+          lang,
+          fallbackModel,
+          effectiveCache,
+          cachedAccount,
+          quotaInfo,
+          contextInfo,
+          weeklyInfo,
+          {
+            timeFormat,
+            barLength,
+            termWidth,
+            footerItems: new Set(),
+            workspacePath: projectPath,
+            settings,
+            runtimePlannerModel,
+            prestartedProbes: Promise.resolve(emptyPrestartedProbes),
+            activeModelTimeoutMs: 0,
+            skipPluginVersionResolve: true,
+            skipVersionProbes: true
+          }
+        );
+    if (gatherPair) {
+      await withTimeout(hookSyncPromise, 80, null);
+    }
 
-    if (needsPluginVersion && needsPluginUpdate) {
+    if (gatherPair && needsPluginVersion && needsPluginUpdate) {
       let resolvedTag = pluginUpdateInfo?.installedTag || '';
       if (!resolvedTag) {
-        const fallbackPlugin = await resolveInstalledPluginVersionAsync({ workspacePath: projectPath }).catch(() => null);
+        const fallbackPlugin = await withTimeout(
+          resolveInstalledPluginVersionAsync({ workspacePath: projectPath }).catch(() => null),
+          100,
+          null
+        );
         resolvedTag = fallbackPlugin?.tag || '';
       }
       if (resolvedTag) {
@@ -588,6 +896,8 @@ async function main() {
 
     const activeDict = buildI18nDict(lang, metrics, labelStyle, rawItemStyles);
     const renderer = getRenderer('standard');
+    renderedAndExiting = true;
+    clearTimeout(hardWatchdog);
     if (renderer) {
       renderer({
         footerItems,
@@ -602,6 +912,8 @@ async function main() {
       renderStatusLine(footerItems, activeDict, termWidth, fallbackModel, rawItemStyles, labelStyle, extraLines);
     }
   } catch (err) {
+    renderedAndExiting = true;
+    clearTimeout(hardWatchdog);
     try {
       const projectLogDir = join(process.cwd(), '.gemini');
       await fs.access(projectLogDir);
@@ -613,6 +925,8 @@ async function main() {
     else if (meta?.model?.id) fallbackModel = meta.model.id;
     console.log(`? for shortcuts | ${fallbackModel}`);
   }
+  renderedAndExiting = true;
+  clearTimeout(hardWatchdog);
   process.exit(0);
 }
 

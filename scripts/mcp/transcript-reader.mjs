@@ -5,6 +5,10 @@ import {
   isOrchestratorModelName,
   isOrchestratorWorkerModel
 } from '../../skills/agy-cli-statusline/scripts/lib/collectors/runtime-model.mjs';
+import {
+  hasPromptInputUsage,
+  normalizeRawUsageFields
+} from '../../skills/agy-cli-statusline/scripts/lib/collectors/ls-rpc.mjs';
 
 const TAIL_BYTES = 64 * 1024;
 const FALLBACK_TAIL_BYTES = 256 * 1024;
@@ -60,6 +64,8 @@ async function scanTranscriptTailSummaryAsync(fh, size, mtimeMs, tailBytes) {
   let foundUserInputBoundary = false;
   let pendingToolResults = 0;
   let derivedAgentState = 'idle';
+  let lastUsage = null;
+  let lastUsageTimestampMs = 0;
 
   for (let i = lines.length - 1; i >= 0; i--) {
     let step;
@@ -93,6 +99,15 @@ async function scanTranscriptTailSummaryAsync(fh, size, mtimeMs, tailBytes) {
         }
       }
       continue;
+    }
+
+    if (!lastUsage && (step.type === 'PLANNER_RESPONSE' || step.source === 'MODEL')) {
+      const parsedUsage = normalizeRawUsageFields(step);
+      if (hasPromptInputUsage(parsedUsage)) {
+        lastUsage = parsedUsage;
+        const uTs = typeof step.created_at === 'string' && step.created_at.trim() ? new Date(step.created_at).getTime() : 0;
+        lastUsageTimestampMs = (Number.isFinite(uTs) && uTs > 0) ? uTs : Math.round(mtimeMs || 0);
+      }
     }
 
     if (step.type === 'PLANNER_RESPONSE') {
@@ -169,6 +184,8 @@ async function scanTranscriptTailSummaryAsync(fh, size, mtimeMs, tailBytes) {
     lastPlannerModel: resolvedPlannerModel,
     lastPlannerTimestampMs: resolvedPlannerTimestampMs,
     hasOrchestratorSignal,
+    lastUsage,
+    lastUsageTimestampMs,
     mtimeMs
   };
 }
@@ -176,7 +193,7 @@ async function scanTranscriptTailSummaryAsync(fh, size, mtimeMs, tailBytes) {
 /**
  * 僅讀取 transcript.jsonl 尾端 64 KB（必要時退讓精簡版或 256 KB）並容錯解析步驟數、目前代理狀態與底層模型訊號。
  * @param {string} transcriptPath
- * @returns {Promise<{ exists: boolean, stepCount: number, derivedAgentState: string, lastToolName: string, lastToolSummary: string, lastError: string, lastModel: string, lastModelHasThinking: boolean, lastModelTimestampMs: number, lastPlannerModel: string, lastPlannerTimestampMs: number, hasOrchestratorSignal: boolean, mtimeMs: number }>}
+ * @returns {Promise<{ exists: boolean, stepCount: number, derivedAgentState: string, lastToolName: string, lastToolSummary: string, lastError: string, lastModel: string, lastModelHasThinking: boolean, lastModelTimestampMs: number, lastPlannerModel: string, lastPlannerTimestampMs: number, hasOrchestratorSignal: boolean, lastUsage: object|null, lastUsageTimestampMs: number, mtimeMs: number }>}
  */
 export async function readTranscriptSummaryAsync(transcriptPath) {
   const empty = {
@@ -192,6 +209,8 @@ export async function readTranscriptSummaryAsync(transcriptPath) {
     lastPlannerModel: '',
     lastPlannerTimestampMs: 0,
     hasOrchestratorSignal: false,
+    lastUsage: null,
+    lastUsageTimestampMs: 0,
     mtimeMs: 0
   };
   if (!transcriptPath || typeof transcriptPath !== 'string') return empty;
@@ -205,16 +224,39 @@ export async function readTranscriptSummaryAsync(transcriptPath) {
     const summary = await scanTranscriptTailSummaryAsync(fh, size, stat.mtimeMs, TAIL_BYTES);
 
     let fallbackSummary = null;
-    if (!summary.lastModel && /(?:^|[\\/])transcript_full\.jsonl$/i.test(transcriptPath)) {
+    if ((!summary.lastModel || !summary.lastUsage) && /(?:^|[\\/])transcript_full\.jsonl$/i.test(transcriptPath)) {
       const compactPath = transcriptPath.replace(/transcript_full\.jsonl$/i, 'transcript.jsonl');
       const compactRes = await readTranscriptSummaryAsync(compactPath);
-      if (compactRes.exists && (compactRes.lastModel || compactRes.lastPlannerModel || compactRes.hasOrchestratorSignal)) {
+      if (compactRes.exists && (compactRes.lastModel || compactRes.lastPlannerModel || compactRes.hasOrchestratorSignal || compactRes.lastUsage)) {
         fallbackSummary = compactRes;
       }
     }
 
-    if ((!summary.lastModel || !summary.lastPlannerModel) && !fallbackSummary?.lastModel && size > TAIL_BYTES) {
-      fallbackSummary = await scanTranscriptTailSummaryAsync(fh, size, stat.mtimeMs, FALLBACK_TAIL_BYTES);
+    if (
+      (!summary.lastModel || !summary.lastPlannerModel || !summary.lastUsage) &&
+      (!fallbackSummary?.lastModel || !fallbackSummary?.lastPlannerModel || !fallbackSummary?.lastUsage) &&
+      size > TAIL_BYTES
+    ) {
+      const expanded = await scanTranscriptTailSummaryAsync(fh, size, stat.mtimeMs, FALLBACK_TAIL_BYTES);
+      if (fallbackSummary) {
+        const useCompactModel = Boolean(fallbackSummary.lastModel);
+        const useCompactPlanner = Boolean(fallbackSummary.lastPlannerModel);
+        const useCompactUsage = Boolean(fallbackSummary.lastUsage);
+        fallbackSummary = {
+          ...expanded,
+          ...fallbackSummary,
+          lastModel: useCompactModel ? fallbackSummary.lastModel : expanded.lastModel,
+          lastModelHasThinking: useCompactModel ? fallbackSummary.lastModelHasThinking : expanded.lastModelHasThinking,
+          lastModelTimestampMs: useCompactModel ? fallbackSummary.lastModelTimestampMs : expanded.lastModelTimestampMs,
+          lastPlannerModel: useCompactPlanner ? fallbackSummary.lastPlannerModel : expanded.lastPlannerModel,
+          lastPlannerTimestampMs: useCompactPlanner ? fallbackSummary.lastPlannerTimestampMs : expanded.lastPlannerTimestampMs,
+          hasOrchestratorSignal: Boolean(fallbackSummary.hasOrchestratorSignal || expanded.hasOrchestratorSignal),
+          lastUsage: useCompactUsage ? fallbackSummary.lastUsage : expanded.lastUsage,
+          lastUsageTimestampMs: useCompactUsage ? (fallbackSummary.lastUsageTimestampMs || 0) : (expanded.lastUsageTimestampMs || 0)
+        };
+      } else {
+        fallbackSummary = expanded;
+      }
     }
 
     await fh.close();
@@ -232,6 +274,10 @@ export async function readTranscriptSummaryAsync(transcriptPath) {
       }
       if (fallbackSummary.hasOrchestratorSignal) {
         summary.hasOrchestratorSignal = true;
+      }
+      if (!summary.lastUsage && fallbackSummary.lastUsage) {
+        summary.lastUsage = fallbackSummary.lastUsage;
+        summary.lastUsageTimestampMs = fallbackSummary.lastUsageTimestampMs || 0;
       }
     }
 

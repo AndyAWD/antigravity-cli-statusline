@@ -4,11 +4,11 @@ import { join } from 'path';
 import { fileURLToPath } from 'url';
 
 /**
- * 從標準輸入（stdin）讀取中繼資料字串（附帶 150 毫秒逾時與 TTY 防護）。
- * @param {number} [timeoutMs=150]
+ * 從標準輸入（stdin）讀取中繼資料字串（附帶 400 毫秒逾時與 TTY 防護）。
+ * @param {number} [timeoutMs=400]
  * @returns {Promise<string>}
  */
-export async function readStdin(timeoutMs = 150) {
+export async function readStdin(timeoutMs = 400) {
   if (process.stdin.isTTY) {
     return '';
   }

@@ -19,8 +19,15 @@ import {
   extractModelCandidateKeys,
   computeSteppedCeiling,
   calculateContextUsageAsync,
-  extractMetricsAsync
+  extractMetricsAsync,
+  triggerQuotaUpdateIfNeededAsync
 } from '../statusline-quota.mjs';
+import { manageAccountMetaCacheAsync } from '../lib/collectors/account.mjs';
+import {
+  normalizeUsageSnapshot,
+  extractMetaCurrentUsage,
+  computeCacheHitRatePure
+} from '../lib/collectors/context.mjs';
 import {
   EXPIRED_RESET_GRACE_MS,
   normalizeResolvedQuotaEntry,
@@ -28,6 +35,7 @@ import {
   resolveQuotaPool,
   resolveWeeklyQuota
 } from '../lib/collectors/quota.mjs';
+import { readLatestTranscriptUsageAsync } from '../lib/collectors/runtime-model.mjs';
 import {
   runStatusline,
   makeTempHome,
@@ -2045,6 +2053,695 @@ writeFileSync(p, JSON.stringify(next, null, 2), 'utf8');
     assert.strictEqual(resolvedUnitWeekly.remaining_percentage, 33);
 
     console.log("✅ Test R35 passed! (Orchestrator Neon/Argon/Carbon, future model dynamic pools, live countdown, grace period, and expired auto-reset verified)");
+
+    // ----------------------------------------------------
+    // Test Case R36: Prompt Cache Hit Rate Calculation, ctx Persistence & Transcript Fallback
+    // ----------------------------------------------------
+    console.log("\n[Test R36] Verifying normalizeUsageSnapshot, computeCacheHitRatePure, ctx_<id>.json preservation & transcript fallback...");
+    const snakeUsage = normalizeUsageSnapshot({
+      input_tokens: 150,
+      output_tokens: 45,
+      cache_read_input_tokens: 2800,
+      cache_creation_input_tokens: 50
+    });
+    assert.deepStrictEqual(snakeUsage, {
+      inputTokens: 150,
+      outputTokens: 45,
+      thinkingOutputTokens: 0,
+      responseOutputTokens: 0,
+      cacheReadTokens: 2800,
+      cacheCreationTokens: 50
+    });
+
+    const camelUsage = normalizeUsageSnapshot({
+      inputTokens: 100,
+      outputTokens: 20,
+      cacheReadTokens: 700,
+      cacheWriteTokens: 200
+    });
+    assert.strictEqual(camelUsage.cacheCreationTokens, 200);
+    assert.strictEqual(normalizeUsageSnapshot(null), null);
+
+    const extractedMetaUsage = extractMetaCurrentUsage({
+      context_window: {
+        current_usage: {
+          input_tokens: 50,
+          cache_read_input_tokens: 850,
+          cache_creation_input_tokens: 100
+        }
+      }
+    });
+    assert.deepStrictEqual(extractedMetaUsage, {
+      inputTokens: 50,
+      outputTokens: 0,
+      thinkingOutputTokens: 0,
+      responseOutputTokens: 0,
+      cacheReadTokens: 850,
+      cacheCreationTokens: 100
+    });
+
+    const hitRes = computeCacheHitRatePure(extractedMetaUsage);
+    assert.strictEqual(hitRes.hasData, true);
+    assert.strictEqual(hitRes.cacheHitRatePct, 85);
+    assert.strictEqual(hitRes.totalPromptInput, 1000);
+    assert.strictEqual(hitRes.cacheReadTokens, 850);
+    assert.strictEqual(hitRes.uncachedInputTokens, 50);
+    assert.strictEqual(hitRes.cacheCreationTokens, 100);
+
+    const emptyRes = computeCacheHitRatePure({ inputTokens: 0, cacheReadTokens: 0, cacheCreationTokens: 0 });
+    assert.strictEqual(emptyRes.hasData, false);
+    assert.strictEqual(emptyRes.cacheHitRatePct, null);
+    assert.strictEqual(computeCacheHitRatePure(null).cacheHitRatePct, null);
+
+    const homeR36 = makeTempHome({}, { ui: { language: 'us', footer: { items: ['cache-hit', 'cache-hit-bar'] } } });
+    const origHomeR36 = process.env.HOME;
+    const origProfileR36 = process.env.USERPROFILE;
+    try {
+      process.env.HOME = homeR36;
+      process.env.USERPROFILE = homeR36;
+
+      // 36A: Persist current_usage to ctx_<id>.json without overwriting total_input_tokens
+      const ctxDirR36 = join(homeR36, '.gemini', 'tmp');
+      mkdirSync(ctxDirR36, { recursive: true });
+      const convPersist = 'conv-r36-persist';
+      const ctxPersistPath = join(ctxDirR36, `ctx_${convPersist}.json`);
+      writeFileSync(ctxPersistPath, JSON.stringify({ total_input_tokens: 42000, context_window_size: 1048576 }), 'utf8');
+
+      const resWithUsage = await calculateContextUsageAsync({
+        context_window: {
+          context_window_size: 1048576,
+          current_usage: { input_tokens: 100, cache_read_input_tokens: 850, cache_creation_input_tokens: 50 }
+        }
+      }, convPersist, {}, {}, { allowTranscriptFallback: false });
+      assert.strictEqual(resWithUsage.totalInput, 42000, 'current_usage persistence must not clobber total_input_tokens');
+      assert.strictEqual(resWithUsage.cacheHitRatePct, 85);
+
+      const savedPersist = JSON.parse(readFileSync(ctxPersistPath, 'utf8'));
+      assert.strictEqual(savedPersist.total_input_tokens, 42000);
+      assert.strictEqual(savedPersist.current_usage.cacheReadTokens, 850);
+      assert.strictEqual(savedPersist.current_usage.cacheCreationTokens, 50);
+
+      // Next turn without meta.context_window.current_usage reads persisted current_usage from ctx_<id>.json
+      const resFromCtx = await calculateContextUsageAsync({}, convPersist, {}, {}, { allowTranscriptFallback: false });
+      assert.strictEqual(resFromCtx.totalInput, 42000);
+      assert.strictEqual(resFromCtx.cacheHitRatePct, 85);
+
+      // 36B: Legacy ctx_<id>.json (only total_input_tokens) without transcript yields cacheHitRatePct === null
+      const convLegacy = 'conv-r36-legacy';
+      writeFileSync(join(ctxDirR36, `ctx_${convLegacy}.json`), JSON.stringify({ total_input_tokens: 18500 }), 'utf8');
+      const resLegacy = await calculateContextUsageAsync({}, convLegacy, {}, {}, { allowTranscriptFallback: true });
+      assert.strictEqual(resLegacy.totalInput, 18500);
+      assert.strictEqual(resLegacy.cacheHitRatePct, null, 'Legacy ctx without usage breakdown must return null cacheHitRatePct');
+
+      // 36C: Transcript fallback reads latest usage entry when allowTranscriptFallback: true
+      const convTranscript = 'conv-r36-transcript';
+      const logsDirR36 = join(homeR36, '.gemini', 'antigravity-cli', 'brain', convTranscript, '.system_generated', 'logs');
+      mkdirSync(logsDirR36, { recursive: true });
+      const transcriptLines = [
+        JSON.stringify({ type: 'PLANNER_RESPONSE', source: 'MODEL', input_tokens: 500, cache_read_tokens: 500, cache_creation_tokens: 0, created_at: '2026-12-01T10:00:00Z' }),
+        JSON.stringify({ type: 'PLANNER_RESPONSE', source: 'MODEL', input_tokens: 50, cache_read_tokens: 900, cache_creation_tokens: 50, created_at: '2026-12-01T10:01:00Z' })
+      ].join('\n') + '\n';
+      writeFileSync(join(logsDirR36, 'transcript.jsonl'), transcriptLines, 'utf8');
+
+      const resTranscriptOff = await calculateContextUsageAsync({}, convTranscript, {}, {}, { allowTranscriptFallback: false });
+      assert.strictEqual(resTranscriptOff.cacheHitRatePct, null, 'allowTranscriptFallback: false must skip reading transcript.jsonl');
+
+      const resTranscriptOn = await calculateContextUsageAsync({}, convTranscript, {}, {}, { allowTranscriptFallback: true });
+      assert.strictEqual(resTranscriptOn.cacheHitRatePct, 90, 'allowTranscriptFallback: true must compute cacheHitRatePct from last transcript usage');
+
+      // 36D: Identical current_usage must NOT bump current_usage_updated_at on repeated turns
+      const fixedTs = 1700000000000;
+      const diskBeforeRepeat = JSON.parse(readFileSync(ctxPersistPath, 'utf8'));
+      writeFileSync(ctxPersistPath, JSON.stringify({ ...diskBeforeRepeat, current_usage_updated_at: fixedTs }), 'utf8');
+      await calculateContextUsageAsync({
+        context_window: {
+          context_window_size: 1048576,
+          current_usage: { input_tokens: 100, cache_read_input_tokens: 850, cache_creation_input_tokens: 50 }
+        }
+      }, convPersist, {}, {}, { allowTranscriptFallback: false });
+      const diskAfterRepeat = JSON.parse(readFileSync(ctxPersistPath, 'utf8'));
+      assert.strictEqual(diskAfterRepeat.current_usage_updated_at, fixedTs, 'Identical current_usage must not bump current_usage_updated_at');
+
+      // 36E: Explicit meta.transcript_path works even with conversationId='default', supports cache_write_tokens, and sanitizes path traversal
+      const writeAliasUsage = normalizeUsageSnapshot({ input_tokens: 200, cache_read_input_tokens: 600, cache_write_tokens: 200 });
+      assert.strictEqual(writeAliasUsage.cacheCreationTokens, 200);
+      const explicitTrPath = join(logsDirR36, 'explicit_transcript.jsonl');
+      writeFileSync(
+        explicitTrPath,
+        JSON.stringify({ type: 'PLANNER_RESPONSE', input_tokens: 200, cache_read_tokens: 600, cache_write_tokens: 200 }) + '\n',
+        'utf8'
+      );
+      const resExplicitPath = await calculateContextUsageAsync({ transcript_path: explicitTrPath }, 'default', {}, {}, { allowTranscriptFallback: true });
+      assert.strictEqual(resExplicitPath.cacheHitRatePct, 60, 'Explicit meta.transcript_path must work even when conversationId is default');
+
+      await calculateContextUsageAsync({
+        context_window: { current_usage: { input_tokens: 10, cache_read_input_tokens: 90 } }
+      }, '../escaped', {}, {}, { allowTranscriptFallback: false });
+      const sanitizedDisk = JSON.parse(readFileSync(join(ctxDirR36, 'ctx_escaped.json'), 'utf8'));
+      assert.strictEqual(sanitizedDisk.current_usage.cacheReadTokens, 90, 'Path traversal characters in conversationId must be sanitized');
+
+      // 36F: Orphan current_usage_updated_at must NOT beat valid transcript.jsonl, and meta.session_id acts as fallback
+      const convOrphanTs = 'conv-r36-orphan-ts';
+      const orphanLogsDir = join(homeR36, '.gemini', 'antigravity-cli', 'brain', convOrphanTs, '.system_generated', 'logs');
+      mkdirSync(orphanLogsDir, { recursive: true });
+      writeFileSync(join(ctxDirR36, `ctx_${convOrphanTs}.json`), JSON.stringify({
+        context_window_size: 256000,
+        current_usage: { input_tokens: 0, output_tokens: 200 },
+        current_usage_updated_at: 9999999999999
+      }), 'utf8');
+      writeFileSync(
+        join(orphanLogsDir, 'transcript.jsonl'),
+        JSON.stringify({
+          type: 'PLANNER_RESPONSE',
+          source: 'MODEL',
+          input_tokens: 100,
+          cache_read_tokens: 900,
+          output_tokens: 50,
+          created_at: '2026-12-01T10:00:00Z'
+        }) + '\n',
+        'utf8'
+      );
+      const resOrphanTs = await calculateContextUsageAsync({}, convOrphanTs, {}, {}, { allowTranscriptFallback: true });
+      assert.strictEqual(resOrphanTs.cacheHitRatePct, 90, 'Orphan current_usage_updated_at must not suppress valid transcript usage');
+
+      const sessionFallbackUsage = await readLatestTranscriptUsageAsync({
+        meta: { session_id: convTranscript },
+        homeDir: homeR36
+      });
+      assert.strictEqual(sessionFallbackUsage?.cacheReadTokens, 900, 'readLatestTranscriptUsageAsync must fall back to meta.session_id');
+
+      const r36SettingsPath = join(homeR36, '.gemini', 'antigravity-cli', 'settings.json');
+      writeFileSync(r36SettingsPath, JSON.stringify({
+        ui: { language: 'us', footer: { items: ['model-name', 'cache-hit+bar'], labelStyle: 'text' } }
+      }), 'utf8');
+      const sessionStatusRes = await runStatusline(
+        { session_id: convTranscript, model: { display_name: 'Gemini 4 Flash' } },
+        homeR36
+      );
+      assert.strictEqual(sessionStatusRes.code, 0, `runStatusline session_id fallback failed: ${sessionStatusRes.stderr}`);
+      assert.ok(stripAnsi(sessionStatusRes.stdout).includes('90.0%'), `Expected 90.0% from session_id transcript fallback, got: ${stripAnsi(sessionStatusRes.stdout)}`);
+
+      console.log("✅ Test R36 passed! (Cache Hit Rate unit, ctx_<id>.json preservation, legacy null handling, and transcript fallback verified)");
+    } finally {
+      if (origHomeR36 === undefined) delete process.env.HOME; else process.env.HOME = origHomeR36;
+      if (origProfileR36 === undefined) delete process.env.USERPROFILE; else process.env.USERPROFILE = origProfileR36;
+      try { rmSync(homeR36, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); } catch (_) {}
+    }
+
+    // =========================================================================
+    // Test R37: Account switching quota cache isolation (Issue #49)
+    // =========================================================================
+    console.log("\n[Test R37] Verifying account switching quota cache isolation across triggerQuotaUpdateIfNeededAsync, statusline-quota.mjs, account.mjs, and probes.mjs...");
+    const nowR37 = Date.now();
+    const accAResetR37 = new Date(nowR37 + (6 * 24 + 2) * 3600 * 1000).toISOString();
+    const accBResetR37 = new Date(nowR37 + (4 * 24 + 11) * 3600 * 1000 - 30 * 1000).toISOString();
+    const accAShortR37 = new Date(nowR37 + 4 * 3600 * 1000).toISOString();
+    const accBShortR37 = new Date(nowR37 + 2 * 3600 * 1000 - 30 * 1000).toISOString();
+
+    // 37A: E2E statusline-quota.mjs + triggerQuotaUpdateIfNeededAsync with mock fetch-local-quota.mjs
+    const cacheAccountAR37 = {
+      email: 'accountA@example.com',
+      planTier: 'Google AI Ultra',
+      updatedAt: nowR37 - 3000, // within 15s cooldown -> must still trigger on account change
+      lsUpdatedAt: nowR37 - 3000,
+      shortTerm: { gemini: { remaining_percentage: 98, reset_time: accAShortR37, refreshes_in: '4h' } },
+      weekly: {
+        gemini: { remaining_percentage: 100, reset_time: accAResetR37, refreshes_in: '6d 2h', window: 'weekly' },
+        '3p': { remaining_percentage: 25, reset_time: accAResetR37, refreshes_in: '6d 2h', window: 'weekly' }
+      }
+    };
+    const settingsR37 = {
+      ui: {
+        language: 'us',
+        footer: { items: ['quota', 'quota-weekly', 'quota-weekly-countdown', 'plan-tier', 'account-email'] }
+      }
+    };
+    const homeR37A = makeTempHome(cacheAccountAR37, settingsR37);
+    try {
+      const hooksDirR37 = join(homeR37A, '.gemini', 'antigravity-cli', 'hooks');
+      mkdirSync(hooksDirR37, { recursive: true });
+      const targetCacheR37 = join(homeR37A, '.gemini', 'tmp', 'real_quota_cache.json').replace(/\\/g, '/');
+      writeFileSync(join(hooksDirR37, 'fetch-local-quota.mjs'), `
+import { writeFileSync } from 'fs';
+const now = Date.now();
+writeFileSync("${targetCacheR37}", JSON.stringify({
+  email: 'accountB@example.com',
+  planTier: 'Google AI Pro',
+  updatedAt: now,
+  lsUpdatedAt: now,
+  shortTerm: { gemini: { remaining_percentage: 72, reset_time: ${JSON.stringify(accBShortR37)} } },
+  weekly: { gemini: { remaining_percentage: 33.8, reset_time: ${JSON.stringify(accBResetR37)}, window: 'weekly' } },
+  models: {},
+  modelPools: {},
+  modelLimits: {}
+}, null, 2), 'utf8');
+`, 'utf8');
+
+      const resR37A = await runStatusline({
+        email: 'accountB@example.com',
+        model: { display_name: 'Gemini 3.8 Flash (High)' },
+        terminal_width: 220
+      }, homeR37A);
+      const plainR37A = stripAnsi(resR37A.stdout).trim();
+      assert.strictEqual(resR37A.code, 0);
+      assert.ok(plainR37A.includes('72%'), `Must show Account B 5h 72%, got: "${plainR37A}"`);
+      assert.ok(plainR37A.includes('34%'), `Must show Account B weekly 34% instead of Account A 100%, got: "${plainR37A}"`);
+      assert.ok(plainR37A.includes('4d 11h'), `Must show Account B 4d 11h instead of Account A 6d 2h, got: "${plainR37A}"`);
+      assert.ok(plainR37A.includes('Google AI Pro'), `Must show Account B planTier, got: "${plainR37A}"`);
+      assert.ok(!plainR37A.includes('Google AI Ultra'), `Must not leak Account A planTier, got: "${plainR37A}"`);
+
+      // Direct unit check on triggerQuotaUpdateIfNeededAsync in-memory merge
+      const inMemAccA = {
+        email: 'accountA@example.com',
+        planTier: 'Google AI Ultra',
+        updatedAt: nowR37 - 2000,
+        lsUpdatedAt: nowR37 - 2000,
+        shortTerm: { gemini: { remaining_percentage: 98, reset_time: accAShortR37 } },
+        weekly: {
+          gemini: { remaining_percentage: 100, reset_time: accAResetR37, window: 'weekly' },
+          '3p': { remaining_percentage: 25, reset_time: accAResetR37, window: 'weekly' }
+        },
+        models: { oldm: { remaining_percentage: 10 } }
+      };
+      const triggerResR37 = await triggerQuotaUpdateIfNeededAsync(
+        inMemAccA,
+        { email: 'accountB@example.com' },
+        {
+          cachePath: join(homeR37A, '.gemini', 'tmp', 'real_quota_cache.json'),
+          updaterScript: join(hooksDirR37, 'fetch-local-quota.mjs'),
+          waitMs: 800
+        }
+      );
+      assert.strictEqual(triggerResR37.freshlyFetchedFromLs, true);
+      assert.strictEqual(triggerResR37.cache.email, 'accountB@example.com');
+      assert.strictEqual(triggerResR37.cache.weekly.gemini.remaining_percentage, 33.8);
+      assert.strictEqual(triggerResR37.cache.weekly['3p'], undefined, 'triggerQuotaUpdateIfNeededAsync must not merge Account A 3p bucket into Account B');
+      assert.strictEqual(triggerResR37.cache.models.oldm, undefined, 'triggerQuotaUpdateIfNeededAsync must not merge Account A models into Account B');
+    } finally {
+      try { rmSync(homeR37A, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); } catch (_) {}
+    }
+
+    // 37B: E2E meta.quota + meta.email switching replaces old cache immediately without merging
+    const homeR37B = makeTempHome({
+      email: 'accountA@example.com',
+      planTier: 'Google AI Ultra',
+      updatedAt: nowR37 - 1000,
+      shortTerm: { gemini: { remaining_percentage: 99, reset_time: accAShortR37 } },
+      weekly: {
+        gemini: { remaining_percentage: 100, reset_time: accAResetR37, window: 'weekly' },
+        '3p': { remaining_percentage: 15, reset_time: accAResetR37, window: 'weekly' }
+      }
+    }, settingsR37);
+    try {
+      const resR37B = await runStatusline({
+        email: 'accountB@example.com',
+        plan_tier: 'Google AI Pro',
+        model: { display_name: 'Claude Opus 5.5 (Medium)' },
+        quota: {
+          'gemini-5h': { remaining_fraction: 0.65, reset_in_seconds: 7200 },
+          'gemini-weekly': { remaining_fraction: 0.338, reset_in_seconds: (4 * 24 + 11) * 3600 }
+        },
+        terminal_width: 220
+      }, homeR37B);
+      const plainR37B = stripAnsi(resR37B.stdout).trim();
+      assert.strictEqual(resR37B.code, 0);
+      assert.ok(plainR37B.includes('34%'), `meta.quota switch must render 34%, got: "${plainR37B}"`);
+      assert.ok(plainR37B.includes('4d 11h'), `meta.quota switch must render 4d 11h, got: "${plainR37B}"`);
+      assert.ok(!plainR37B.includes('15%'), `Account A 3p 15% must not leak to Claude model after switch, got: "${plainR37B}"`);
+      assert.ok(plainR37B.includes('Google AI Pro'), `Must display Account B planTier, got: "${plainR37B}"`);
+
+      const diskR37B = JSON.parse(readFileSync(join(homeR37B, '.gemini', 'tmp', 'real_quota_cache.json'), 'utf8'));
+      assert.strictEqual(diskR37B.email, 'accountB@example.com');
+      assert.strictEqual(diskR37B.weekly['3p'], undefined, 'Disk cache must discard Account A 3p bucket');
+      assert.ok(Math.abs(diskR37B.weekly.gemini.remaining_percentage - 33.8) < 1e-6);
+    } finally {
+      try { rmSync(homeR37B, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); } catch (_) {}
+    }
+
+    // 37C: E2E meta.email switch WITHOUT meta.quota and WITHOUT LS updater must not leak Account A quota or planTier
+    const homeR37C = makeTempHome({
+      email: 'accountA@example.com',
+      planTier: 'Google AI Ultra',
+      updatedAt: nowR37 - 1000,
+      shortTerm: { gemini: { remaining_percentage: 55, reset_time: accAShortR37 } },
+      weekly: { gemini: { remaining_percentage: 100, reset_time: accAResetR37, refreshes_in: '6d 2h', window: 'weekly' } }
+    }, settingsR37);
+    try {
+      writeFileSync(join(homeR37C, '.gemini', 'tmp', 'account_meta_cache.json'), JSON.stringify({
+        email: 'accountA@example.com',
+        planTier: 'Google AI Ultra'
+      }), 'utf8');
+      const resR37C = await runStatusline({
+        email: 'accountB@example.com',
+        model: { display_name: 'Gemini 3.8 Flash (High)' },
+        terminal_width: 220
+      }, homeR37C);
+      const plainR37C = stripAnsi(resR37C.stdout).trim();
+      assert.strictEqual(resR37C.code, 0);
+      assert.ok(!plainR37C.includes('55%'), `Must not leak Account A 5h 55%, got: "${plainR37C}"`);
+      assert.ok(!plainR37C.includes('6d 2h'), `Must not leak Account A 6d 2h, got: "${plainR37C}"`);
+      assert.ok(!plainR37C.includes('Google AI Ultra'), `Must not leak Account A planTier, got: "${plainR37C}"`);
+      assert.ok(plainR37C.includes('accountB@example.com'), `Must display new account email, got: "${plainR37C}"`);
+    } finally {
+      try { rmSync(homeR37C, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); } catch (_) {}
+    }
+
+    // 37D: Unit test manageAccountMetaCacheAsync & extractMetricsAsync cross-account planTier guard
+    const homeR37D = mkdtempSync(join(os.tmpdir(), 'statusline-r37d-'));
+    const origHomeR37D = process.env.HOME;
+    const origProfileR37D = process.env.USERPROFILE;
+    try {
+      process.env.HOME = homeR37D;
+      process.env.USERPROFILE = homeR37D;
+      mkdirSync(join(homeR37D, '.gemini', 'tmp'), { recursive: true });
+      writeFileSync(join(homeR37D, '.gemini', 'tmp', 'account_meta_cache.json'), JSON.stringify({
+        email: 'accountA@example.com',
+        planTier: 'Google AI Ultra'
+      }), 'utf8');
+
+      const updatedAcct = await manageAccountMetaCacheAsync(
+        { email: 'accountB@example.com' },
+        { allowCliLogScan: false }
+      );
+      assert.strictEqual(updatedAcct.email, 'accountB@example.com');
+      assert.strictEqual(updatedAcct.planTier, undefined, 'manageAccountMetaCacheAsync must clear stale planTier on account switch');
+
+      const metricsCrossAcct = await extractMetricsAsync(
+        { email: 'accountB@example.com' },
+        'us',
+        'Gemini 3.8 Flash',
+        { email: 'accountB@example.com' },
+        { email: 'accountA@example.com', planTier: 'Google AI Ultra' },
+        { remaining_percentage: 100, refreshes_in: '' },
+        { totalInput: 0, contextSize: 1048576, effectiveTokenCeiling: 256000, usedPctNum: 0, cacheHitRatePct: null },
+        { remaining_percentage: 100, refreshes_in: '' },
+        { homeDir: homeR37D, footerItems: ['plan-tier', 'account-email'] }
+      );
+      assert.strictEqual(metricsCrossAcct.planTier, 'Unknown', 'extractMetricsAsync must not fall back to stale cachedAccount.planTier from another account');
+      assert.strictEqual(metricsCrossAcct.accountEmail, 'accountB@example.com');
+
+      // 37E: extractMetricsAsync must prefer meta.email/plan_tier over unpurged cache from another account
+      const metricsMetaPriority = await extractMetricsAsync(
+        { email: 'accountB@example.com', plan_tier: 'Google AI Pro' },
+        'us',
+        'Gemini 3.8 Flash',
+        { email: 'accountA@example.com', planTier: 'Google AI Ultra' },
+        { email: 'accountA@example.com', planTier: 'Google AI Ultra' },
+        { remaining_percentage: 100, refreshes_in: '' },
+        { totalInput: 0, contextSize: 1048576, effectiveTokenCeiling: 256000, usedPctNum: 0, cacheHitRatePct: null },
+        { remaining_percentage: 100, refreshes_in: '' },
+        { homeDir: homeR37D, footerItems: ['plan-tier', 'account-email'] }
+      );
+      assert.strictEqual(metricsMetaPriority.accountEmail, 'accountB@example.com', 'meta.email must override stale cache.email');
+      assert.strictEqual(metricsMetaPriority.planTier, 'Google AI Pro', 'meta.plan_tier must override stale cache.planTier');
+    } finally {
+      if (origHomeR37D === undefined) delete process.env.HOME; else process.env.HOME = origHomeR37D;
+      if (origProfileR37D === undefined) delete process.env.USERPROFILE; else process.env.USERPROFILE = origProfileR37D;
+      try { rmSync(homeR37D, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); } catch (_) {}
+    }
+
+    // 37F: Stale Account A cache (>15s) with recent lastPollAttemptAt (2s ago) must NOT shadow accountChangedInMeta
+    const homeR37F = makeTempHome({
+      email: 'accountA@example.com',
+      updatedAt: nowR37 - 30000,
+      lsUpdatedAt: nowR37 - 30000,
+      lastPollAttemptAt: nowR37 - 2000,
+      weekly: { gemini: { remaining_percentage: 100, reset_time: accAResetR37, window: 'weekly' } }
+    }, settingsR37);
+    try {
+      const hooksDirR37F = join(homeR37F, '.gemini', 'antigravity-cli', 'hooks');
+      mkdirSync(hooksDirR37F, { recursive: true });
+      const targetCacheR37F = join(homeR37F, '.gemini', 'tmp', 'real_quota_cache.json').replace(/\\/g, '/');
+      writeFileSync(join(hooksDirR37F, 'fetch-local-quota.mjs'), `
+import { writeFileSync } from 'fs';
+const now = Date.now();
+writeFileSync("${targetCacheR37F}", JSON.stringify({
+  email: 'accountB@example.com',
+  planTier: 'Google AI Pro',
+  updatedAt: now,
+  lsUpdatedAt: now,
+  shortTerm: { gemini: { remaining_percentage: 66, reset_time: ${JSON.stringify(accBShortR37)} } },
+  weekly: { gemini: { remaining_percentage: 42, reset_time: ${JSON.stringify(accBResetR37)}, window: 'weekly' } }
+}, null, 2), 'utf8');
+`, 'utf8');
+      const triggerR37F = await triggerQuotaUpdateIfNeededAsync(
+        {
+          email: 'accountA@example.com',
+          updatedAt: nowR37 - 30000,
+          lsUpdatedAt: nowR37 - 30000,
+          lastPollAttemptAt: nowR37 - 2000
+        },
+        { email: 'accountB@example.com' },
+        {
+          cachePath: join(homeR37F, '.gemini', 'tmp', 'real_quota_cache.json'),
+          updaterScript: join(hooksDirR37F, 'fetch-local-quota.mjs'),
+          waitMs: 800
+        }
+      );
+      assert.strictEqual(triggerR37F.freshlyFetchedFromLs, true, 'accountChangedInMeta must not be shadowed by stale ageMs>=15000 + recent lastPollAttemptAt');
+      assert.strictEqual(triggerR37F.cache.email, 'accountB@example.com');
+      assert.strictEqual(triggerR37F.cache.weekly.gemini.remaining_percentage, 42);
+    } finally {
+      try { rmSync(homeR37F, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); } catch (_) {}
+    }
+
+    // 37G: Account switch with timedOut updater writes clean Account B skeleton (with updatedAt + needsInitialSync) instead of leaving Account A on disk
+    const homeR37G = makeTempHome({
+      email: 'accountA@example.com',
+      planTier: 'Google AI Ultra',
+      updatedAt: nowR37 - 2000,
+      lsUpdatedAt: nowR37 - 2000,
+      lastPollAttemptAt: nowR37 - 500,
+      shortTerm: { gemini: { remaining_percentage: 99, reset_time: accAShortR37 } },
+      weekly: { gemini: { remaining_percentage: 100, reset_time: accAResetR37, window: 'weekly' } }
+    }, settingsR37);
+    try {
+      const hooksDirR37G = join(homeR37G, '.gemini', 'antigravity-cli', 'hooks');
+      mkdirSync(hooksDirR37G, { recursive: true });
+      // Updater sleeps longer than waitMs so timedOut=true, and exits without writing
+      writeFileSync(join(hooksDirR37G, 'fetch-local-quota.mjs'), `
+setTimeout(() => process.exit(0), 600);
+`, 'utf8');
+      const resR37G = await runStatusline(
+        { email: 'accountB@example.com', model: { display_name: 'Gemini 3.8 Flash' }, terminal_width: 200 },
+        homeR37G,
+        SCRIPT_PATH,
+        { STATUSLINE_QUOTA_WAIT_MS: '60' }
+      );
+      assert.strictEqual(resR37G.code, 0);
+      const diskR37G = JSON.parse(readFileSync(join(homeR37G, '.gemini', 'tmp', 'real_quota_cache.json'), 'utf8'));
+      assert.strictEqual(diskR37G.email, 'accountB@example.com', 'Timed-out account switch must overwrite stale Account A on disk');
+      assert.strictEqual(diskR37G.needsInitialSync, true, 'Skeleton cache must carry needsInitialSync=true');
+      assert.ok(typeof diskR37G.updatedAt === 'number' && diskR37G.updatedAt > 0, 'Skeleton cache must have updatedAt for 2.0 offline arbitration');
+      assert.deepStrictEqual(diskR37G.weekly, {}, 'Skeleton cache must clear Account A weekly buckets');
+
+      // Next frame (even within 15s, after 1.5s poll cooldown) with needsInitialSync must immediately accept fresh LS cache
+      const targetCacheR37G = join(homeR37G, '.gemini', 'tmp', 'real_quota_cache.json').replace(/\\/g, '/');
+      writeFileSync(join(hooksDirR37G, 'fetch-local-quota.mjs'), `
+import { writeFileSync } from 'fs';
+const now = Date.now();
+writeFileSync("${targetCacheR37G}", JSON.stringify({
+  email: 'accountB@example.com',
+  updatedAt: now,
+  lsUpdatedAt: now,
+  weekly: { gemini: { remaining_percentage: 51, reset_time: ${JSON.stringify(accBResetR37)}, window: 'weekly' } }
+}, null, 2), 'utf8');
+`, 'utf8');
+      const skeletonExpiredPoll = { ...diskR37G, lastPollAttemptAt: Date.now() - 2000 };
+      const triggerFollowup = await triggerQuotaUpdateIfNeededAsync(
+        skeletonExpiredPoll,
+        { email: 'accountB@example.com' },
+        {
+          cachePath: join(homeR37G, '.gemini', 'tmp', 'real_quota_cache.json'),
+          updaterScript: join(hooksDirR37G, 'fetch-local-quota.mjs'),
+          waitMs: 800
+        }
+      );
+      assert.strictEqual(triggerFollowup.freshlyFetchedFromLs, true, 'needsInitialSync skeleton must trigger LS sync after 1.5s without 15s lock');
+      assert.strictEqual(triggerFollowup.cache.weekly.gemini.remaining_percentage, 51);
+    } finally {
+      try { rmSync(homeR37G, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); } catch (_) {}
+    }
+
+    // 37H: Context-only footer (needsQuotaOrAccount=false, needsCache=true) must also isolate Account A cache/modelLimits on switch
+    const homeR37H = makeTempHome({
+      email: 'accountA@example.com',
+      updatedAt: nowR37 - 1000,
+      lsUpdatedAt: nowR37 - 1000,
+      modelLimits: { gemini38flash: { limit: 777000, maxTokens: 1048576, slug: 'gemini-3.8-flash' } },
+      weekly: { gemini: { remaining_percentage: 100, reset_time: accAResetR37, window: 'weekly' } }
+    }, {
+      ui: { language: 'us', footer: { items: ['model-name', 'token-count'] } }
+    });
+    try {
+      const resR37H = await runStatusline({
+        email: 'accountB@example.com',
+        model: { display_name: 'Gemini 3.8 Flash' },
+        context_window: { total_input_tokens: 5000, context_window_size: 1048576 },
+        terminal_width: 160
+      }, homeR37H);
+      const plainR37H = stripAnsi(resR37H.stdout).trim();
+      assert.strictEqual(resR37H.code, 0);
+      assert.ok(!plainR37H.includes('777.0k'), `Context-only footer must not use Account A modelLimits after switch, got: "${plainR37H}"`);
+      const diskR37H = JSON.parse(readFileSync(join(homeR37H, '.gemini', 'tmp', 'real_quota_cache.json'), 'utf8'));
+      assert.strictEqual(diskR37H.email, 'accountB@example.com', 'Context-only footer must update disk cache email to Account B');
+      assert.deepStrictEqual(diskR37H.modelLimits, {}, 'Context-only footer must clear Account A modelLimits');
+      assert.deepStrictEqual(diskR37H.weekly, {}, 'Context-only footer must clear Account A weekly quota');
+    } finally {
+      try { rmSync(homeR37H, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); } catch (_) {}
+    }
+
+    console.log("✅ Test R37 passed! (Account switching quota cache isolation verified end-to-end)");
+
+    // =========================================================================
+    // Test R38: Conversation title polling & timedOut ctx re-read resilience
+    // =========================================================================
+    console.log("\n[Test R38] Verifying missingRequiredBuckets & forceTitleRefresh polling and timedOut ctx_<id>.json re-read...");
+    const nowR38 = Date.now();
+    const homeR38 = makeTempHome({
+      email: 'title@example.com',
+      updatedAt: nowR38 - 30000,
+      lsUpdatedAt: nowR38 - 30000,
+      lastPollAttemptAt: nowR38 - 3000,
+      shortTerm: { gemini: { remaining_percentage: 88, reset_time: accAShortR37 } },
+      weekly: { gemini: { remaining_percentage: 92, reset_time: accAResetR37, window: 'weekly' } }
+    }, {
+      ui: { language: 'us', footer: { items: ['model-name', 'conversation-title'] } }
+    });
+    try {
+      const hooksDirR38 = join(homeR38, '.gemini', 'antigravity-cli', 'hooks');
+      mkdirSync(hooksDirR38, { recursive: true });
+      const targetCacheR38 = join(homeR38, '.gemini', 'tmp', 'real_quota_cache.json').replace(/\\/g, '/');
+      const targetCtxR38 = join(homeR38, '.gemini', 'tmp', 'ctx_conv-r38-timed.json').replace(/\\/g, '/');
+      writeFileSync(join(hooksDirR38, 'fetch-local-quota.mjs'), `
+import { writeFileSync } from 'fs';
+const now = Date.now();
+writeFileSync("${targetCacheR38}", JSON.stringify({
+  email: 'title@example.com',
+  updatedAt: now,
+  lsUpdatedAt: now,
+  shortTerm: { gemini: { remaining_percentage: 88 } },
+  weekly: { gemini: { remaining_percentage: 92, window: 'weekly' } }
+}), 'utf8');
+writeFileSync("${targetCtxR38}", JSON.stringify({
+  conversation_title: 'TimedOut But Written Title',
+  conversation_title_updated_at: now
+}), 'utf8');
+setTimeout(() => process.exit(0), 250);
+`, 'utf8');
+
+      // 38A: ageMs >= 15000 + recent lastPollAttemptAt (3s ago) + missingRequiredBuckets -> must still trigger
+      const triggerR38A = await triggerQuotaUpdateIfNeededAsync(
+        {
+          email: 'title@example.com',
+          updatedAt: nowR38 - 30000,
+          lsUpdatedAt: nowR38 - 30000,
+          lastPollAttemptAt: nowR38 - 3000
+        },
+        { email: 'title@example.com' },
+        {
+          cachePath: join(homeR38, '.gemini', 'tmp', 'real_quota_cache.json'),
+          updaterScript: join(hooksDirR38, 'fetch-local-quota.mjs'),
+          missingRequiredBuckets: true,
+          waitMs: 800
+        }
+      );
+      assert.strictEqual(triggerR38A.freshlyFetchedFromLs, true, 'missingRequiredBuckets must not be swallowed when ageMs >= 15000 and attemptAgeMs >= 1500');
+
+      // 38B: ageMs < 15000 + attemptAgeMs >= 15000 + forceTitleRefresh -> must trigger
+      const triggerR38B = await triggerQuotaUpdateIfNeededAsync(
+        {
+          email: 'title@example.com',
+          updatedAt: Date.now() - 2000,
+          lsUpdatedAt: Date.now() - 2000,
+          lastPollAttemptAt: Date.now() - 20000
+        },
+        { email: 'title@example.com' },
+        {
+          cachePath: join(homeR38, '.gemini', 'tmp', 'real_quota_cache.json'),
+          updaterScript: join(hooksDirR38, 'fetch-local-quota.mjs'),
+          forceTitleRefresh: true,
+          waitMs: 800
+        }
+      );
+      assert.strictEqual(triggerR38B.freshlyFetchedFromLs, true, 'forceTitleRefresh must trigger when cache is fresh (<15s) but attemptAgeMs >= 15s');
+
+      // 38C: statusline-quota.mjs re-reads ctx_<id>.json even when waitMs expires (timedOut=true)
+      const resR38C = await runStatusline(
+        { conversation_id: 'conv-r38-timed', email: 'title@example.com', model: { display_name: 'Gemini 4 Neon' }, terminal_width: 200 },
+        homeR38,
+        SCRIPT_PATH,
+        { STATUSLINE_QUOTA_WAIT_MS: '90' }
+      );
+      const plainR38C = stripAnsi(resR38C.stdout).trim();
+      assert.strictEqual(resR38C.code, 0);
+      assert.ok(plainR38C.includes('TimedOut But Written Title'), `Must recover written ctx_<id>.json title after waitMs timeout, got: "${plainR38C}"`);
+    } finally {
+      try { rmSync(homeR38, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); } catch (_) {}
+    }
+
+    console.log("✅ Test R38 passed!");
+
+    // =========================================================================
+    // Test R39: Issue #49 self-healing & email-less account switch detection via backward reset window jump
+    // =========================================================================
+    console.log("\n[Test R39] Verifying email-less account switch (34.86% -> 21.94% with earlier reset) & polluted cache self-heal...");
+    const nowR39 = Date.now();
+    const laterOldWeeklyResetR39 = new Date(nowR39 + (5 * 24 + 10) * 3600 * 1000).toISOString();
+    const earlierNewWeeklyResetSecR39 = Math.floor((4 * 24 + 4) * 3600);
+    const homeR39 = makeTempHome({
+      email: 'new-account@example.com',
+      planTier: 'Google AI Pro',
+      updatedAt: nowR39 - 2000,
+      lsUpdatedAt: nowR39 - 2000,
+      lastPollAttemptAt: nowR39 - 2000,
+      shortTerm: { gemini: { remaining_percentage: 98, reset_time: new Date(nowR39 + 4 * 3600 * 1000).toISOString() } },
+      weekly: {
+        gemini: { remaining_percentage: 34.85624, reset_time: laterOldWeeklyResetR39, refreshes_in: '5d 10h', window: 'weekly' }
+      }
+    }, {
+      ui: { language: 'zh-tw', footer: { items: ['quota-weekly', 'account-email'] } }
+    });
+    try {
+      const hooksDirR39 = join(homeR39, '.gemini', 'antigravity-cli', 'hooks');
+      mkdirSync(hooksDirR39, { recursive: true });
+      const targetCacheR39 = join(homeR39, '.gemini', 'tmp', 'real_quota_cache.json').replace(/\\/g, '/');
+      writeFileSync(join(hooksDirR39, 'fetch-local-quota.mjs'), `
+import { writeFileSync } from 'fs';
+const now = Date.now();
+writeFileSync("${targetCacheR39}", JSON.stringify({
+  email: 'new-account@example.com',
+  planTier: 'Google AI Pro',
+  updatedAt: now,
+  lsUpdatedAt: now,
+  shortTerm: { gemini: { remaining_percentage: 98 } },
+  weekly: {
+    gemini: { remaining_percentage: 21.93538, reset_time: new Date(now + ${earlierNewWeeklyResetSecR39} * 1000).toISOString(), window: 'weekly' }
+  },
+  models: {}
+}, null, 2), 'utf8');
+`, 'utf8');
+
+      // CLI passes NO meta.email, only meta.quota with earlier reset (4d 4h) and 21.94%
+      const resR39 = await runStatusline({
+        model: { display_name: 'Gemini 4 Neon (High)' },
+        quota: {
+          'gemini-5h': { remaining_fraction: 0.98, reset_in_seconds: 14400 },
+          'gemini-weekly': { remaining_fraction: 0.2193538, reset_in_seconds: earlierNewWeeklyResetSecR39 }
+        },
+        terminal_width: 220
+      }, homeR39);
+      const plainR39 = stripAnsi(resR39.stdout).trim();
+      assert.strictEqual(resR39.code, 0);
+      assert.ok(plainR39.includes('22%'), `Must immediately render 22% instead of staying stuck at 35%, got: "${plainR39}"`);
+      assert.ok(!plainR39.includes('35%'), `Must not keep stale 35%, got: "${plainR39}"`);
+      const diskR39 = JSON.parse(readFileSync(join(homeR39, '.gemini', 'tmp', 'real_quota_cache.json'), 'utf8'));
+      assert.ok(diskR39.weekly.gemini.remaining_percentage < 22.5, `Disk cache must self-heal from 34.86% to 21.94%, got: ${diskR39.weekly.gemini.remaining_percentage}`);
+    } finally {
+      try { rmSync(homeR39, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); } catch (_) {}
+    }
+
+    console.log("✅ Test R39 passed!");
   } catch (err) {
     console.error("Test execution failed:", err);
     testsPassed = false;

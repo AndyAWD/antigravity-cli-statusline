@@ -1,13 +1,19 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { hasBOM } from '../../skills/agy-cli-statusline/scripts/lib/core/fs-utils.mjs';
+import {
+  extractConversationTitle,
+  parseAnnotationPbtxtTitle,
+  readAnnotationTitleAsync
+} from '../../skills/agy-cli-statusline/scripts/lib/collectors/ls-rpc.mjs';
 import { parseMetricRenderPayload } from '../mcp/ansi-segments.mjs';
-import { collectLsTelemetryAsync, resetLsTelemetryMemoryCache } from '../mcp/ls-telemetry.mjs';
+import { collectLsTelemetryAsync, requestConversation, resetLsTelemetryMemoryCache } from '../mcp/ls-telemetry.mjs';
 import { StatuslineMcpHandler } from '../mcp/server.mjs';
 import { isOutdatedCliHookSync, StatuslineService } from '../mcp/statusline-service.mjs';
 
@@ -1321,6 +1327,1513 @@ test('StatuslineService resolves 2.0 orchestrator_model (Carbon/Argon) from anti
     const resAppConfigJson = await svc.getDashboardSnapshot({ conversationId: appConvId, hostLocale: 'zh-tw', forceRefresh: true });
     assert.equal(resAppConfigJson.snapshot.renderedItems.text['model-name'].plainText, '模型: Orchestrator (Carbon)');
   } finally {
+    fs.rmSync(tmpHome, { recursive: true, force: true });
+  }
+});
+
+test('extractConversationTitle prefers annotations.title and falls back to sanitized state.summary', () => {
+  assert.equal(
+    extractConversationTitle({
+      annotations: { title: '  Explicit Title  ' },
+      state: { summary: 'Fallback Summary' }
+    }),
+    'Explicit Title'
+  );
+  assert.equal(
+    extractConversationTitle({
+      annotations: { title: '   \n  ' },
+      state: { summary: '\x1b[32mFallback\nSummary\tLine' }
+    }),
+    'Fallback'
+  );
+  assert.equal(extractConversationTitle({}), '');
+  assert.equal(extractConversationTitle(null), '');
+});
+
+test('collectLsTelemetryAsync fetches conversationTitle when enabled, caches in pluginDataDir only, and gates correctly', async () => {
+  const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-ls-title-test-'));
+  const pluginData = path.join(tmpHome, 'plugin_data');
+  resetLsTelemetryMemoryCache();
+  try {
+    const convId = 'conv-title-ls-001';
+    fs.mkdirSync(pluginData, { recursive: true });
+    fs.writeFileSync(path.join(pluginData, 'ls_env.json'), JSON.stringify({
+      ls_address: '127.0.0.1:44444',
+      csrf_token: 'csrf-title-token'
+    }), 'utf8');
+
+    let getConvCalls = 0;
+
+    // 1. Disabled -> must not call requestConversationFn
+    const resDisabled = await collectLsTelemetryAsync({
+      homeDir: tmpHome,
+      pluginDataDir: pluginData,
+      conversationId: convId,
+      env: {},
+      includeConversationTitle: false,
+      requestTrajectoryGeneratorMetadataFn: async () => ({ generatorMetadata: [] }),
+      requestConversationFn: async () => {
+        getConvCalls += 1;
+        return { annotations: { title: 'Should Not Fetch' } };
+      }
+    });
+    assert.equal(getConvCalls, 0);
+    assert.equal(resDisabled.conversationTitle, '');
+
+    // 2. Enabled -> calls GetConversation, picks state.summary fallback, writes context_cache.json in pluginDataDir only
+    const resTitle = await collectLsTelemetryAsync({
+      homeDir: tmpHome,
+      pluginDataDir: pluginData,
+      conversationId: convId,
+      env: {},
+      includeConversationTitle: true,
+      sessionProduct: 'antigravity',
+      requestTrajectoryGeneratorMetadataFn: async () => ({ generatorMetadata: [] }),
+      requestConversationFn: async (_port, csrf, id) => {
+        getConvCalls += 1;
+        assert.equal(csrf, 'csrf-title-token');
+        assert.equal(id, convId);
+        return {
+          annotations: { title: '' },
+          state: { summary: 'Fallback Summary Title' }
+        };
+      }
+    });
+    assert.equal(getConvCalls, 1);
+    assert.equal(resTitle.conversationTitle, 'Fallback Summary Title');
+    assert.equal(fs.existsSync(path.join(tmpHome, '.gemini', 'tmp')), false, 'Must never create ~/.gemini/tmp');
+    const cachedRaw = JSON.parse(fs.readFileSync(path.join(pluginData, 'context_cache.json'), 'utf8'));
+    assert.equal(cachedRaw.contexts[convId].conversationTitle, 'Fallback Summary Title');
+
+    // 3. GetConversation 404 preserves cached title and must NOT flip conversationNotFound
+    const res404 = await collectLsTelemetryAsync({
+      homeDir: tmpHome,
+      pluginDataDir: pluginData,
+      conversationId: convId,
+      env: {},
+      includeConversationTitle: true,
+      sessionProduct: 'antigravity',
+      requestTrajectoryGeneratorMetadataFn: async () => ({ generatorMetadata: [] }),
+      requestConversationFn: async () => { throw new Error('HTTP 404'); }
+    });
+    assert.equal(res404.conversationNotFound, false);
+    assert.equal(res404.conversationTitle, 'Fallback Summary Title');
+
+    // 3b. GetConversation HTTP 200 with empty title/summary clears stale cached title
+    const resCleared = await collectLsTelemetryAsync({
+      homeDir: tmpHome,
+      pluginDataDir: pluginData,
+      conversationId: convId,
+      env: {},
+      includeConversationTitle: true,
+      sessionProduct: 'antigravity',
+      requestTrajectoryGeneratorMetadataFn: async () => ({ generatorMetadata: [] }),
+      requestConversationFn: async () => ({ annotations: { title: '' }, state: { summary: '' } })
+    });
+    assert.equal(resCleared.conversationTitle, '');
+    const cacheAfterClear = JSON.parse(fs.readFileSync(path.join(pluginData, 'context_cache.json'), 'utf8'));
+    assert.equal(cacheAfterClear.contexts?.[convId]?.conversationTitle || '', '');
+
+    // 3c. titleOnly: true only calls requestConversationFn, skips trajectory/quota RPC, and never writes quota_cache.json
+    let titleOnlyCalls = 0;
+    const resTitleOnly = await collectLsTelemetryAsync({
+      homeDir: tmpHome,
+      pluginDataDir: pluginData,
+      conversationId: convId,
+      env: {},
+      includeConversationTitle: true,
+      titleOnly: true,
+      sessionProduct: 'antigravity',
+      requestTrajectoryGeneratorMetadataFn: async () => {
+        throw new Error('requestTrajectoryGeneratorMetadataFn must not run in titleOnly mode');
+      },
+      requestConversationFn: async () => {
+        titleOnlyCalls += 1;
+        return { annotations: { title: 'Title Only Fast Path' } };
+      }
+    });
+    assert.equal(titleOnlyCalls, 1);
+    assert.equal(resTitleOnly.conversationTitle, 'Title Only Fast Path');
+    assert.equal(fs.existsSync(path.join(pluginData, 'quota_cache.json')), false, 'titleOnly mode must not touch quota_cache.json');
+
+    // 4. sessionProduct === 'antigravity' gates out cli_ls_env for GetConversation
+    fs.rmSync(path.join(pluginData, 'ls_env.json'), { force: true });
+    fs.mkdirSync(path.join(tmpHome, '.gemini', 'tmp'), { recursive: true });
+    fs.writeFileSync(path.join(tmpHome, '.gemini', 'tmp', 'antigravity_ls_env.json'), JSON.stringify({
+      ls_address: '127.0.0.1:44445',
+      csrf_token: 'cli-csrf-token'
+    }), 'utf8');
+    let cliCandConvCalls = 0;
+    await collectLsTelemetryAsync({
+      homeDir: tmpHome,
+      pluginDataDir: pluginData,
+      conversationId: convId,
+      env: {},
+      includeConversationTitle: true,
+      sessionProduct: 'antigravity',
+      requestTrajectoryGeneratorMetadataFn: async () => ({ generatorMetadata: [] }),
+      requestConversationFn: async () => {
+        cliCandConvCalls += 1;
+        return { annotations: { title: 'Should Not Call CLI LS' } };
+      }
+    });
+    assert.equal(cliCandConvCalls, 0);
+
+    // 5. Title-only context_cache entry must NOT block readCliCtxTelemetryFallbackAsync
+    fs.writeFileSync(path.join(tmpHome, '.gemini', 'tmp', `ctx_${convId}.json`), JSON.stringify({
+      total_input_tokens: 12345,
+      runtime_max_context_tokens: 256000,
+      runtime_model_display_name: 'Gemini 4 Flash'
+    }), 'utf8');
+    const resCliFallback = await collectLsTelemetryAsync({
+      homeDir: tmpHome,
+      pluginDataDir: pluginData,
+      conversationId: convId,
+      env: {},
+      includeConversationTitle: true,
+      sessionProduct: 'cli',
+      requestTrajectoryGeneratorMetadataFn: async () => ({ generatorMetadata: [] }),
+      requestConversationFn: async () => { throw new Error('HTTP 404'); }
+    });
+    assert.equal(resCliFallback.conversationTitle, 'Title Only Fast Path');
+    assert.equal(resCliFallback.runtimeTelemetry?.estimatedTokensUsed, 12345);
+    assert.equal(resCliFallback.runtimeTelemetry?.maxContextTokens, 256000);
+  } finally {
+    resetLsTelemetryMemoryCache();
+    fs.rmSync(tmpHome, { recursive: true, force: true });
+  }
+});
+
+test('requestConversation sends x-antigravity-csrf-token header and POSTs GetConversation', async () => {
+  let receivedMethod = null;
+  let receivedUrl = null;
+  let receivedHeaders = null;
+  let receivedBody = '';
+
+  const server = http.createServer((req, res) => {
+    receivedMethod = req.method;
+    receivedUrl = req.url;
+    receivedHeaders = req.headers;
+    req.on('data', (chunk) => { receivedBody += chunk.toString('utf8'); });
+    req.on('end', () => {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ annotations: { title: 'Loopback Title' } }));
+    });
+  });
+
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  try {
+    const addr = server.address();
+    const res = await requestConversation(addr.port, 'csrf-abc-123', 'conv-loop-1', '127.0.0.1', false);
+    assert.equal(receivedMethod, 'POST');
+    assert.equal(receivedUrl, '/product.v1.ConversationService/GetConversation');
+    assert.equal(receivedHeaders['x-antigravity-csrf-token'], 'csrf-abc-123');
+    assert.equal(receivedHeaders['x-codeium-csrf-token'], 'csrf-abc-123');
+    assert.deepEqual(JSON.parse(receivedBody), { conversationId: 'conv-loop-1' });
+    assert.equal(res.annotations.title, 'Loopback Title');
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+  }
+});
+
+test('StatuslineService gates conversation-title, renders Session/📝 cleanly, and StatuslineMcpHandler reads root_conversation_id', async () => {
+  const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-svc-title-test-'));
+  const pluginData = path.join(tmpHome, 'plugin_data');
+  try {
+    const cliSettingsPath = path.join(tmpHome, '.gemini', 'antigravity-cli', 'settings.json');
+    fs.mkdirSync(path.dirname(cliSettingsPath), { recursive: true });
+    fs.writeFileSync(cliSettingsPath, JSON.stringify({
+      ui: {
+        language: 'us',
+        footer: {
+          labelStyle: 'text',
+          items: ['model-name', 'conversation-title'],
+          itemStyles: {}
+        }
+      }
+    }), 'utf8');
+
+    const observedFlags = [];
+    const svc = new StatuslineService({
+      homeDir: tmpHome,
+      pluginRootDir: ROOT,
+      pluginDataDir: pluginData,
+      fetchReleaseFn: async () => ({ ok: true, latestVersion: '2.1.4', latestTag: 'v2.1.4' }),
+      collectLsTelemetryFn: async (opts) => {
+        observedFlags.push(Boolean(opts.includeConversationTitle));
+        return {
+          cache: {
+            shortTerm: { gemini: { remaining_percentage: 85, reset_time: '2026-12-01T00:00:00Z' } },
+            weekly: { gemini: { remaining_percentage: 90, reset_time: '2026-12-07T00:00:00Z' } },
+            email: 'dev@example.com',
+            planTier: 'Pro'
+          },
+          runtimeTelemetry: { modelDisplayName: 'Gemini 4 Carbon' },
+          conversationTitle: 'fix: auth bug',
+          lsReachable: true,
+          conversationNotFound: false,
+          telemetryStatus: { lsConnected: true, lsEnvSource: 'plugin_data', source: 'live', warning: '' }
+        };
+      }
+    });
+
+    const snap = await svc.getDashboardSnapshot({ conversationId: 'conv-svc-1', hostLocale: 'en', forceRefresh: true });
+    assert.equal(observedFlags[0], true);
+    assert.equal(snap.snapshot.session.conversationTitle, 'fix: auth bug');
+    assert.equal(snap.snapshot.renderedItems.text['conversation-title'].plainText, 'Session: fix: auth bug');
+    assert.equal(snap.snapshot.renderedItems.text['conversation-title'].label, 'Session');
+    assert.equal(snap.snapshot.renderedItems.emoji['conversation-title'].plainText, '📝 fix: auth bug');
+
+    // Empty title renders gray None cleanly (mirroring active-model pending style)
+    const svcEmpty = new StatuslineService({
+      homeDir: tmpHome,
+      pluginRootDir: ROOT,
+      pluginDataDir: pluginData,
+      fetchReleaseFn: async () => ({ ok: true, latestVersion: '2.1.4', latestTag: 'v2.1.4' }),
+      collectLsTelemetryFn: async () => ({
+        cache: { shortTerm: {}, weekly: {}, email: 'dev@example.com', planTier: 'Pro' },
+        runtimeTelemetry: { modelDisplayName: 'Gemini 4 Carbon' },
+        conversationTitle: '',
+        lsReachable: true,
+        conversationNotFound: false,
+        telemetryStatus: { lsConnected: true, lsEnvSource: 'plugin_data', source: 'live', warning: '' }
+      })
+    });
+    const snapEmpty = await svcEmpty.getDashboardSnapshot({ conversationId: 'conv-svc-empty', hostLocale: 'en', forceRefresh: true });
+    assert.equal(snapEmpty.snapshot.session.conversationTitle, '');
+    assert.equal(snapEmpty.snapshot.renderedItems.text['conversation-title'].plainText, 'Session: None');
+    assert.equal(snapEmpty.snapshot.renderedItems.text['conversation-title'].label, 'Session');
+    assert.equal(snapEmpty.snapshot.renderedItems.text['conversation-title'].valueText, 'None');
+    assert.equal(snapEmpty.snapshot.renderedItems.text['conversation-title'].valueSegments[0]?.color, '#6e7b8f');
+    assert.equal(snapEmpty.snapshot.renderedItems.emoji['conversation-title'].plainText, '📝 None');
+
+    // Disabled metric in footer -> includeConversationTitle: false
+    fs.writeFileSync(cliSettingsPath, JSON.stringify({
+      ui: { language: 'us', footer: { labelStyle: 'text', items: ['model-name'] } }
+    }), 'utf8');
+    const gatedFlags = [];
+    const svcGated = new StatuslineService({
+      homeDir: tmpHome,
+      pluginRootDir: ROOT,
+      pluginDataDir: pluginData,
+      fetchReleaseFn: async () => ({ ok: true, latestVersion: '2.1.4', latestTag: 'v2.1.4' }),
+      collectLsTelemetryFn: async (opts) => {
+        gatedFlags.push(Boolean(opts.includeConversationTitle));
+        return {
+          cache: { shortTerm: {}, weekly: {} },
+          runtimeTelemetry: {},
+          conversationTitle: '',
+          lsReachable: true,
+          telemetryStatus: { lsConnected: true, lsEnvSource: 'plugin_data', source: 'live', warning: '' }
+        };
+      }
+    });
+    await svcGated.getDashboardSnapshot({ conversationId: 'conv-svc-gated', hostLocale: 'en', forceRefresh: true });
+    assert.equal(gatedFlags[0], false);
+
+    // Workspace-level settings enabling conversation-title triggers lightweight titleOnly follow-up probe,
+    // and hook conversationTitle fallback is sanitized in snapshot.session.conversationTitle
+    const wsDir = path.join(tmpHome, 'workspace-proj');
+    fs.mkdirSync(path.join(wsDir, '.gemini'), { recursive: true });
+    fs.writeFileSync(path.join(wsDir, '.gemini', 'settings.json'), JSON.stringify({
+      ui: { language: 'us', footer: { labelStyle: 'text', items: ['model-name', 'conversation-title'] } }
+    }), 'utf8');
+    fs.writeFileSync(path.join(pluginData, 'sessions.json'), JSON.stringify({
+      version: 1,
+      sessions: {
+        'conv-ws-title': {
+          conversationId: 'conv-ws-title',
+          product: 'antigravity',
+          workspacePaths: [wsDir],
+          conversationTitle: '\x1b[31mHook\tRaw\nSecondLine',
+          agentState: 'idle',
+          updatedAt: Date.now()
+        }
+      }
+    }), 'utf8');
+
+    const wsCalls = [];
+    const svcWs = new StatuslineService({
+      homeDir: tmpHome,
+      pluginRootDir: ROOT,
+      pluginDataDir: pluginData,
+      fetchReleaseFn: async () => ({ ok: true, latestVersion: '2.1.4', latestTag: 'v2.1.4' }),
+      collectLsTelemetryFn: async (opts) => {
+        wsCalls.push({ includeConversationTitle: Boolean(opts.includeConversationTitle), titleOnly: Boolean(opts.titleOnly) });
+        if (opts.titleOnly) {
+          return { conversationTitle: 'Workspace Fallback Title' };
+        }
+        return {
+          cache: { shortTerm: {}, weekly: {} },
+          runtimeTelemetry: {},
+          conversationTitle: '',
+          lsReachable: true,
+          telemetryStatus: { lsConnected: true, lsEnvSource: 'plugin_data', source: 'live', warning: '' }
+        };
+      }
+    });
+    const snapWs = await svcWs.getDashboardSnapshot({ conversationId: 'conv-ws-title', hostLocale: 'en', forceRefresh: true });
+    assert.deepEqual(wsCalls, [
+      { includeConversationTitle: false, titleOnly: false },
+      { includeConversationTitle: true, titleOnly: true }
+    ]);
+    assert.equal(snapWs.snapshot.session.conversationTitle, 'Workspace Fallback Title');
+    assert.equal(snapWs.snapshot.renderedItems.text['conversation-title'].plainText, 'Session: Workspace Fallback Title');
+
+    const svcHookFallback = new StatuslineService({
+      homeDir: tmpHome,
+      pluginRootDir: ROOT,
+      pluginDataDir: pluginData,
+      fetchReleaseFn: async () => ({ ok: true, latestVersion: '2.1.4', latestTag: 'v2.1.4' }),
+      collectLsTelemetryFn: async () => ({
+        cache: { shortTerm: {}, weekly: {} },
+        runtimeTelemetry: {},
+        conversationTitle: '',
+        lsReachable: true,
+        telemetryStatus: { lsConnected: true, lsEnvSource: 'plugin_data', source: 'live', warning: '' }
+      })
+    });
+    const snapHook = await svcHookFallback.getDashboardSnapshot({ conversationId: 'conv-ws-title', hostLocale: 'en', forceRefresh: true });
+    assert.equal(snapHook.snapshot.session.conversationTitle, 'Hook Raw');
+
+    // MCP _meta['antigravity.google/root_conversation_id'] fallback
+    let seenMetaConvId = null;
+    const handler = new StatuslineMcpHandler({
+      service: {
+        getDashboardSnapshot: async (opts) => {
+          seenMetaConvId = opts.metaConversationId;
+          return { snapshot: { activeWorkspace: null, config: { language: 'us' }, session: {} }, uiSessionToken: 'tok' };
+        },
+        getCachedSnapshot: async () => null
+      },
+      uiHtml: '<html></html>'
+    });
+    await handler.handleMessage({
+      jsonrpc: '2.0',
+      id: 99,
+      method: 'tools/call',
+      params: {
+        name: 'statusline_dashboard',
+        arguments: {},
+        _meta: { 'antigravity.google/root_conversation_id': 'root-conv-xyz' }
+      }
+    });
+    assert.equal(seenMetaConvId, 'root-conv-xyz');
+
+    // Verify parseMetricRenderPayload + src/app/main.js empty rowGrid guard
+    const parsedEmojiColon = parseMetricRenderPayload('\x1b[37m📝 \x1b[1mfix: auth bug\x1b[0m');
+    assert.equal(parsedEmojiColon.plainText, '📝 fix: auth bug');
+    const mainJsSrc = fs.readFileSync(path.join(ROOT, 'src', 'app', 'main.js'), 'utf8');
+    assert.match(mainJsSrc, /if\s*\(\s*rowGrid\.childNodes\.length\s*>\s*0\s*\)\s*\{\s*container\.appendChild\(rowGrid\);\s*\}/);
+  } finally {
+    fs.rmSync(tmpHome, { recursive: true, force: true });
+  }
+});
+
+test('StatuslineService computes cacheHitRate via 3-tier fallback, timestamp arbitration, normalized usage fields, and plainText summary', async () => {
+  const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-cache-hit-svc-'));
+  try {
+    const convId = '11223344-5566-7788-99aa-bbccddeeff00';
+    const logsDir = path.join(tmpHome, '.gemini', 'antigravity', 'brain', convId, '.system_generated', 'logs');
+    fs.mkdirSync(logsDir, { recursive: true });
+    const trOlderTs = Date.parse('2026-12-01T10:00:00Z');
+    const trNewerTs = Date.parse('2026-12-01T10:10:00Z');
+    fs.writeFileSync(path.join(logsDir, 'transcript.jsonl'), JSON.stringify({
+      type: 'PLANNER_RESPONSE',
+      model: 'MODEL_PLACEHOLDER_M401',
+      input_tokens: 100,
+      output_tokens: 30,
+      cache_read_tokens: 850,
+      cache_creation_tokens: 50,
+      created_at: new Date(trOlderTs).toISOString()
+    }) + '\n', 'utf8');
+
+    let telemetryMode = 'ls-with-usage';
+    const svc = new StatuslineService({
+      homeDir: tmpHome,
+      pluginRootDir: ROOT,
+      fetchReleaseFn: async () => ({ tag: '' }),
+      resolveCliVersionFn: async () => ({ tag: 'v2.1.4' }),
+      resolveAppVersionFn: async () => ({ tag: 'v2.34.0' }),
+      execFn: async () => ({ stdout: '', ok: false, notFound: true }),
+      collectLsTelemetryFn: async () => {
+        if (telemetryMode === 'ls-with-usage') {
+          return {
+            cache: { models: {}, weekly: {}, shortTerm: {}, updatedAt: Date.now() },
+            telemetryStatus: { lsConnected: true, lsEnvSource: 'env', source: 'live', warning: '' },
+            runtimeTelemetry: {
+              conversationId: convId,
+              modelDisplayName: 'Gemini 3.8 Flash (High)',
+              usage: {
+                inputTokens: 40,
+                outputTokens: 20,
+                cacheReadTokens: 900,
+                cacheCreationTokens: 60
+              },
+              hasCacheBreakdown: true,
+              estimatedTokensUsed: 42000,
+              maxContextTokens: 256000,
+              tokenBreakdown: [{ name: 'Messages', type: 'CHAT', numTokens: 42000 }]
+            }
+          };
+        }
+        if (telemetryMode === 'cli-ctx-without-breakdown') {
+          return {
+            cache: { models: {}, weekly: {}, shortTerm: {}, updatedAt: Date.now() },
+            telemetryStatus: { lsConnected: false, lsEnvSource: 'none', source: 'cli_cache', warning: 'LS offline' },
+            runtimeTelemetry: {
+              conversationId: convId,
+              modelDisplayName: 'Gemini 3.8 Flash (High)',
+              usage: { inputTokens: 18500, outputTokens: 0, cacheReadTokens: 0, cacheCreationTokens: 0 },
+              hasCacheBreakdown: false,
+              estimatedTokensUsed: 18500,
+              maxContextTokens: 256000,
+              tokenBreakdown: []
+            }
+          };
+        }
+        if (telemetryMode === 'stale-disk-cache') {
+          return {
+            cache: { models: {}, weekly: {}, shortTerm: {}, updatedAt: Date.now() },
+            telemetryStatus: { lsConnected: false, lsEnvSource: 'none', source: 'plugin_cache', warning: 'LS offline' },
+            runtimeTelemetry: {
+              conversationId: convId,
+              modelDisplayName: 'Gemini 3.8 Flash (High)',
+              usage: { inputTokens: 500, outputTokens: 10, cacheReadTokens: 500, cacheCreationTokens: 0 },
+              hasCacheBreakdown: true,
+              usageUpdatedAt: trOlderTs,
+              updatedAt: trNewerTs + 60000, // titleOnly bump must not fool timestamp arbitration
+              estimatedTokensUsed: 20000,
+              maxContextTokens: 256000,
+              tokenBreakdown: []
+            }
+          };
+        }
+        return {
+          cache: { models: {}, weekly: {}, shortTerm: {}, updatedAt: Date.now() },
+          telemetryStatus: { lsConnected: false, lsEnvSource: 'none', source: 'cli_cache', warning: 'LS offline' },
+          runtimeTelemetry: {
+            conversationId: convId,
+            modelDisplayName: 'Gemini 3.8 Flash (High)',
+            usage: { inputTokens: 200, outputTokens: 10, cacheReadTokens: 600, cacheCreationTokens: 200 },
+            hasCacheBreakdown: true,
+            usageUpdatedAt: trNewerTs + 1000,
+            estimatedTokensUsed: 25000,
+            maxContextTokens: 256000,
+            tokenBreakdown: []
+          }
+        };
+      }
+    });
+
+    // Tier 1: LS live telemetry usage (900 / (40 + 900 + 60) = 90.0%) + all 6 usage fields normalized
+    const resLs = await svc.getDashboardSnapshot({ conversationId: convId, forceRefresh: true });
+    assert.equal(resLs.snapshot.context.cacheHitRate, 90);
+    assert.equal(resLs.snapshot.context.cacheReadTokens, 900);
+    assert.equal(resLs.snapshot.context.uncachedInputTokens, 40);
+    assert.equal(resLs.snapshot.context.cacheCreationTokens, 60);
+    assert.deepEqual(resLs.snapshot.context.usage, {
+      inputTokens: 40,
+      outputTokens: 20,
+      thinkingOutputTokens: 0,
+      responseOutputTokens: 0,
+      cacheReadTokens: 900,
+      cacheCreationTokens: 60
+    });
+    assert.ok(resLs.snapshot.renderedItems.text['cache-hit']?.plainText.includes('90.0%'));
+    assert.ok(resLs.snapshot.renderedItems.text['cache-hit-bar']?.plainText.includes('█'));
+    assert.ok(resLs.snapshot.renderedItems.text['cache-hit+bar']?.plainText.includes('90.0%'));
+    assert.ok(resLs.plainText.includes(' | Cache Hit: 90.0%'), `Expected Cache Hit in plainText, got:\n${resLs.plainText}`);
+
+    // Tier 2: cli-ctx legacy (hasCacheBreakdown: false) falls back to transcript.jsonl lastUsage (850 / 1000 = 85.0%)
+    telemetryMode = 'cli-ctx-without-breakdown';
+    const resTranscriptFallback = await svc.getDashboardSnapshot({ conversationId: convId, forceRefresh: true });
+    assert.equal(resTranscriptFallback.snapshot.context.cacheHitRate, 85);
+    assert.equal(resTranscriptFallback.snapshot.context.cacheReadTokens, 850);
+    assert.ok(resTranscriptFallback.plainText.includes(' | Cache Hit: 85.0%'));
+
+    // Tier 2b: Offline timestamp arbitration — newer transcript (trNewerTs) beats stale disk cache (usageUpdatedAt = trOlderTs) even if updatedAt was bumped
+    fs.writeFileSync(path.join(logsDir, 'transcript.jsonl'), JSON.stringify({
+      type: 'PLANNER_RESPONSE',
+      model: 'MODEL_PLACEHOLDER_M401',
+      input_tokens: 100,
+      output_tokens: 30,
+      cache_read_tokens: 850,
+      cache_creation_tokens: 50,
+      created_at: new Date(trNewerTs).toISOString()
+    }) + '\n', 'utf8');
+    telemetryMode = 'stale-disk-cache';
+    const resNewerTranscript = await svc.getDashboardSnapshot({ conversationId: convId, forceRefresh: true });
+    assert.equal(resNewerTranscript.snapshot.context.cacheHitRate, 85, 'Newer transcript must supersede stale disk cache usageUpdatedAt');
+
+    // Tier 3: Newer cli-ctx breakdown (usageUpdatedAt > trNewerTs) beats older transcript (600 / (200 + 600 + 200) = 60.0%)
+    telemetryMode = 'cli-ctx-with-breakdown';
+    const resCliBreakdown = await svc.getDashboardSnapshot({ conversationId: convId, forceRefresh: true });
+    assert.equal(resCliBreakdown.snapshot.context.cacheHitRate, 60);
+    assert.ok(resCliBreakdown.plainText.includes(' | Cache Hit: 60.0%'));
+
+    // Legacy CLI ctx without breakdown AND no transcript usage -> cacheHitRate === null, UI displays '--', plainText omits Cache Hit
+    fs.rmSync(logsDir, { recursive: true, force: true });
+    telemetryMode = 'cli-ctx-without-breakdown';
+    const resLegacyNull = await svc.getDashboardSnapshot({ conversationId: convId, forceRefresh: true });
+    assert.equal(resLegacyNull.snapshot.context.cacheHitRate, null);
+    assert.ok(resLegacyNull.snapshot.renderedItems.text['cache-hit']?.plainText.endsWith('--'));
+    assert.ok(!resLegacyNull.plainText.includes('Cache Hit:'), `Expected no Cache Hit when null, got:\n${resLegacyNull.plainText}`);
+  } finally {
+    fs.rmSync(tmpHome, { recursive: true, force: true });
+  }
+});
+
+test('collectLsTelemetryAsync ignores orphan current_usage_updated_at when current_usage lacks input breakdown', async () => {
+  const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-ls-orphan-ts-'));
+  try {
+    const pluginData = path.join(tmpHome, 'plugin_data');
+    const tmpDir = path.join(tmpHome, '.gemini', 'tmp');
+    fs.mkdirSync(tmpDir, { recursive: true });
+    fs.mkdirSync(pluginData, { recursive: true });
+    const convId = 'conv-orphan-ts';
+    fs.writeFileSync(path.join(tmpDir, `ctx_${convId}.json`), JSON.stringify({
+      context_window_size: 256000,
+      current_usage: { input_tokens: 0, output_tokens: 50 },
+      current_usage_updated_at: 9999999999999,
+      runtime_usage: { inputTokens: 15, cacheReadTokens: 85, cacheCreationTokens: 0 },
+      runtime_usage_updated_at: 1700000001000
+    }), 'utf8');
+
+    const res = await collectLsTelemetryAsync({
+      homeDir: tmpHome,
+      pluginDataDir: pluginData,
+      conversationId: convId,
+      env: {}
+    });
+    assert.equal(res.runtimeTelemetry?.usage?.cacheReadTokens, 85);
+    assert.equal(res.runtimeTelemetry?.usageUpdatedAt, 1700000001000);
+  } finally {
+    resetLsTelemetryMemoryCache();
+    fs.rmSync(tmpHome, { recursive: true, force: true });
+  }
+});
+
+test('StatuslineService arbitrates transcript over stale runtimeTelemetrySource cli_ctx even when quota telemetryStatus is live', async () => {
+  const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-live-quota-stale-ctx-'));
+  try {
+    const convId = '22334455-6677-8899-aabb-ccddeeff0011';
+    const logsDir = path.join(tmpHome, '.gemini', 'antigravity', 'brain', convId, '.system_generated', 'logs');
+    fs.mkdirSync(logsDir, { recursive: true });
+    const trOlderTs = Date.parse('2026-12-01T10:00:00Z');
+    const trNewerTs = Date.parse('2026-12-01T10:15:00Z');
+    fs.writeFileSync(path.join(logsDir, 'transcript.jsonl'), JSON.stringify({
+      type: 'PLANNER_RESPONSE',
+      model: 'MODEL_PLACEHOLDER_M401',
+      input_tokens: 150,
+      output_tokens: 25,
+      cache_read_tokens: 850,
+      cache_creation_tokens: 0,
+      created_at: new Date(trNewerTs).toISOString()
+    }) + '\n', 'utf8');
+
+    const svc = new StatuslineService({
+      homeDir: tmpHome,
+      pluginRootDir: ROOT,
+      fetchReleaseFn: async () => ({ tag: '' }),
+      resolveCliVersionFn: async () => ({ tag: 'v2.1.4' }),
+      resolveAppVersionFn: async () => ({ tag: 'v2.34.0' }),
+      execFn: async () => ({ stdout: '', ok: false, notFound: true }),
+      collectLsTelemetryFn: async () => ({
+        cache: { models: {}, weekly: {}, shortTerm: {}, updatedAt: Date.now() },
+        telemetryStatus: { lsConnected: true, lsEnvSource: 'env', source: 'live', warning: '' },
+        runtimeTelemetrySource: 'cli_ctx',
+        runtimeTelemetry: {
+          conversationId: convId,
+          modelDisplayName: 'Gemini 3.8 Flash (High)',
+          usage: { inputTokens: 500, outputTokens: 10, cacheReadTokens: 500, cacheCreationTokens: 0 },
+          hasCacheBreakdown: true,
+          usageUpdatedAt: trOlderTs,
+          estimatedTokensUsed: 20000,
+          maxContextTokens: 256000,
+          tokenBreakdown: []
+        }
+      })
+    });
+
+    const res = await svc.getDashboardSnapshot({ conversationId: convId, forceRefresh: true });
+    assert.equal(res.snapshot.context.cacheHitRate, 85, 'Newer transcript must win when quota RPC is live but runtimeTelemetrySource is cli_ctx');
+  } finally {
+    fs.rmSync(tmpHome, { recursive: true, force: true });
+  }
+});
+
+test('collectLsTelemetryAsync enriches empty-usage plugin_cache from cli_ctx and reports runtimeTelemetrySource accurately', async () => {
+  const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-ls-source-enrich-'));
+  try {
+    const pluginData = path.join(tmpHome, 'plugin_data');
+    const tmpDir = path.join(tmpHome, '.gemini', 'tmp');
+    fs.mkdirSync(tmpDir, { recursive: true });
+    fs.mkdirSync(pluginData, { recursive: true });
+    const convId = 'conv-source-enrich';
+    const ctxCachePath = path.join(pluginData, 'context_cache.json');
+    fs.writeFileSync(ctxCachePath, JSON.stringify({
+      contexts: {
+        [convId]: {
+          maxContextTokens: 256000,
+          estimatedTokensUsed: 12000,
+          updatedAt: 1700000000000
+        }
+      }
+    }), 'utf8');
+    fs.writeFileSync(path.join(tmpDir, `ctx_${convId}.json`), JSON.stringify({
+      context_window_size: 256000,
+      current_usage: { input_tokens: 100, cache_read_tokens: 900 },
+      current_usage_updated_at: 1700000002000
+    }), 'utf8');
+
+    const resPlugin = await collectLsTelemetryAsync({
+      homeDir: tmpHome,
+      pluginDataDir: pluginData,
+      conversationId: convId,
+      env: {}
+    });
+    assert.equal(resPlugin.runtimeTelemetrySource, 'plugin_cache');
+    assert.equal(resPlugin.runtimeTelemetry?.hasCacheBreakdown, true);
+    assert.equal(resPlugin.runtimeTelemetry?.usage?.cacheReadTokens, 900);
+    assert.equal(resPlugin.runtimeTelemetry?.usageUpdatedAt, 1700000002000);
+
+    fs.rmSync(ctxCachePath, { force: true });
+    resetLsTelemetryMemoryCache();
+    const resCliCtx = await collectLsTelemetryAsync({
+      homeDir: tmpHome,
+      pluginDataDir: pluginData,
+      conversationId: convId,
+      env: {}
+    });
+    assert.equal(resCliCtx.runtimeTelemetrySource, 'cli_ctx');
+    assert.equal(resCliCtx.runtimeTelemetry?.hasCacheBreakdown, true);
+    assert.equal(resCliCtx.runtimeTelemetry?.usage?.cacheReadTokens, 900);
+  } finally {
+    resetLsTelemetryMemoryCache();
+    fs.rmSync(tmpHome, { recursive: true, force: true });
+  }
+});
+
+test('save-both unlocks follow-CLI mode, save-lang does not lock items, and legacy custom layout auto-syncs when CLI settings are newer', async () => {
+  const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-sync-layout-'));
+  const pluginData = path.join(tmpHome, '.gemini', 'antigravity', 'plugin_data', 'antigravity-cli-statusline');
+  try {
+    const cliSettingsPath = path.join(tmpHome, '.gemini', 'antigravity-cli', 'settings.json');
+    fs.mkdirSync(path.dirname(cliSettingsPath), { recursive: true });
+    fs.mkdirSync(pluginData, { recursive: true });
+    fs.writeFileSync(cliSettingsPath, JSON.stringify({
+      ui: { language: 'zh-tw', footer: { items: ['model-name', 'quota'], labelStyle: 'text' } }
+    }), 'utf8');
+
+    const svc = new StatuslineService({
+      homeDir: tmpHome,
+      pluginRootDir: ROOT,
+      pluginDataDir: pluginData,
+      fetchReleaseFn: async () => ({ ok: false }),
+      resolveCliVersionFn: async () => ({ tag: 'v2.1.4' }),
+      resolveAppVersionFn: async () => ({ tag: 'v2.34.0' }),
+      collectLsTelemetryFn: async () => ({
+        cache: { shortTerm: { gemini: { remaining_percentage: 88 } }, weekly: { gemini: { remaining_percentage: 95 } } },
+        runtimeTelemetry: { modelDisplayName: 'Gemini 4 Neon', usage: { inputTokens: 100, cacheReadTokens: 900 } },
+        conversationTitle: 'Sync Verification Title',
+        telemetryStatus: { lsConnected: true, lsEnvSource: 'plugin_data', source: 'live', warning: '' }
+      })
+    });
+
+    // 1. save-both keeps hasCustomLayout: false so subsequent CLI changes sync automatically
+    await svc.saveConfig({
+      action: 'save-both',
+      layout: { lang: 'zh-tw', items: ['model-name', 'quota'], itemStyles: {}, labelStyle: 'text' }
+    });
+    const prefsAfterBoth = JSON.parse(fs.readFileSync(path.join(pluginData, 'panel-preferences.json'), 'utf8'));
+    assert.equal(prefsAfterBoth.hasCustomLayout, false);
+
+    // 2. save-lang in follow-CLI mode overrides lang without locking items
+    await svc.saveConfig({ action: 'save-lang', layout: { lang: 'us' } });
+    fs.writeFileSync(cliSettingsPath, JSON.stringify({
+      ui: { language: 'zh-tw', footer: { items: ['model-name', 'cache-hit', 'conversation-title'], labelStyle: 'text' } }
+    }), 'utf8');
+    const snapAfterCliAdd = await svc.getDashboardSnapshot({ conversationId: 'conv-sync-1', forceRefresh: true });
+    assert.equal(snapAfterCliAdd.snapshot.hasCustomLayout, false);
+    assert.equal(snapAfterCliAdd.snapshot.layout.lang, 'us');
+    assert.deepEqual(snapAfterCliAdd.snapshot.layout.items, ['model-name', 'cache-hit', 'conversation-title']);
+    assert.equal(snapAfterCliAdd.snapshot.renderedItems.text['cache-hit'].valueText, '90.0%');
+    assert.equal(snapAfterCliAdd.snapshot.renderedItems.text['conversation-title'].valueText, 'Sync Verification Title');
+
+    // 3. Legacy panel-preferences.json (without layoutSource: 'panel-only') unlocks when CLI settings.json is newer
+    const prefsPath = path.join(pluginData, 'panel-preferences.json');
+    fs.writeFileSync(prefsPath, JSON.stringify({
+      version: 1,
+      hasCustomLayout: true,
+      layout: { lang: 'zh-tw', items: ['model-name'], labelStyle: 'text' }
+    }), 'utf8');
+    const pastTime = new Date(Date.now() - 10000);
+    fs.utimesSync(prefsPath, pastTime, pastTime);
+    const futureTime = new Date(Date.now() + 2000);
+    fs.writeFileSync(cliSettingsPath, JSON.stringify({
+      ui: { language: 'zh-tw', footer: { items: ['model-name', 'cache-hit'], labelStyle: 'text' } }
+    }), 'utf8');
+    fs.utimesSync(cliSettingsPath, futureTime, futureTime);
+
+    const snapUnlocked = await svc.getDashboardSnapshot({ conversationId: 'conv-sync-1', forceRefresh: true });
+    assert.equal(snapUnlocked.snapshot.hasCustomLayout, false);
+    assert.deepEqual(snapUnlocked.snapshot.layout.items, ['model-name', 'cache-hit']);
+
+    // 4. Explicit save-panel (layoutSource: 'panel-only') stays independent even when CLI settings.json is newer
+    await svc.saveConfig({
+      action: 'save-panel',
+      layout: { lang: 'jp', items: ['model-name'], itemStyles: {}, labelStyle: 'text' }
+    });
+    const evenNewer = new Date(Date.now() + 5000);
+    fs.utimesSync(cliSettingsPath, evenNewer, evenNewer);
+    const snapPanelOnly = await svc.getDashboardSnapshot({ conversationId: 'conv-sync-1', forceRefresh: true });
+    assert.equal(snapPanelOnly.snapshot.hasCustomLayout, true);
+    assert.deepEqual(snapPanelOnly.snapshot.layout.items, ['model-name']);
+    assert.equal(snapPanelOnly.snapshot.layout.lang, 'jp');
+  } finally {
+    fs.rmSync(tmpHome, { recursive: true, force: true });
+  }
+});
+
+test('collectLsTelemetryAsync queries fallback LS candidate for GetConversation after 404 and preserves CLI product hint', async () => {
+  resetLsTelemetryMemoryCache();
+  const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-title-multicand-'));
+  const pluginData = path.join(tmpHome, 'plugin_data');
+  try {
+    fs.mkdirSync(pluginData, { recursive: true });
+    fs.mkdirSync(path.join(tmpHome, '.gemini', 'tmp'), { recursive: true });
+    fs.writeFileSync(path.join(pluginData, 'ls_env.json'), JSON.stringify({
+      ls_address: '127.0.0.1:41001',
+      csrf_token: 'app-tok'
+    }), 'utf8');
+    fs.writeFileSync(path.join(tmpHome, '.gemini', 'tmp', 'antigravity_ls_env.json'), JSON.stringify({
+      ls_address: '127.0.0.1:41002',
+      csrf_token: 'cli-tok'
+    }), 'utf8');
+
+    const titleQueriedPorts = [];
+    const res = await collectLsTelemetryAsync({
+      homeDir: tmpHome,
+      pluginDataDir: pluginData,
+      conversationId: 'conv-cli-only-title',
+      env: {},
+      includeConversationTitle: true,
+      sessionProduct: 'antigravity-cli',
+      requestTrajectoryGeneratorMetadataFn: async () => ({ generatorMetadata: [] }),
+      requestConversationFn: async (port) => {
+        titleQueriedPorts.push(port);
+        if (port === 41001) throw new Error('HTTP 404');
+        return { annotations: { title: 'CLI LS Fallback Title' } };
+      }
+    });
+    assert.deepEqual(titleQueriedPorts, [41001, 41002]);
+    assert.equal(res.conversationTitle, 'CLI LS Fallback Title');
+
+    // Empty-path session from cliHookSessionsData must be classified as antigravity-cli (not antigravity)
+    const cliPluginData = path.join(tmpHome, '.gemini', 'antigravity-cli', 'plugin_data', 'antigravity-cli-statusline');
+    fs.mkdirSync(cliPluginData, { recursive: true });
+    fs.writeFileSync(path.join(cliPluginData, 'sessions.json'), JSON.stringify({
+      version: 1,
+      sessions: {
+        'conv-cli-empty-paths': {
+          conversationId: 'conv-cli-empty-paths',
+          agentState: 'idle',
+          updatedAt: Date.now()
+        }
+      }
+    }), 'utf8');
+
+    let observedProduct = '';
+    const svc = new StatuslineService({
+      homeDir: tmpHome,
+      pluginRootDir: ROOT,
+      pluginDataDir: pluginData,
+      fetchReleaseFn: async () => ({ ok: false }),
+      resolveCliVersionFn: async () => ({ tag: 'v2.1.4' }),
+      resolveAppVersionFn: async () => ({ tag: 'v2.34.0' }),
+      collectLsTelemetryFn: async (opts) => {
+        observedProduct = opts.sessionProduct;
+        return {
+          cache: { shortTerm: {}, weekly: {} },
+          runtimeTelemetry: null,
+          conversationTitle: 'From CLI Session',
+          telemetryStatus: { lsConnected: true, lsEnvSource: 'cli_ls_env', source: 'live', warning: '' }
+        };
+      }
+    });
+    const snap = await svc.getDashboardSnapshot({ conversationId: 'conv-cli-empty-paths', forceRefresh: true });
+    assert.equal(observedProduct, 'antigravity-cli');
+    assert.equal(snap.snapshot.session.product, 'antigravity-cli');
+  } finally {
+    resetLsTelemetryMemoryCache();
+    fs.rmSync(tmpHome, { recursive: true, force: true });
+  }
+});
+
+test('collectLsTelemetryAsync discards stale quota cache when switching accounts (Issue #49)', async () => {
+  resetLsTelemetryMemoryCache();
+  const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-ls-acct-switch-'));
+  const pluginData = path.join(tmpHome, 'plugin_data');
+  let activeAccount = 'A';
+  const now = Date.now();
+  const resetA = new Date(now + (6 * 24 + 2) * 3600 * 1000).toISOString();
+  const resetB = new Date(now + (4 * 24 + 11) * 3600 * 1000).toISOString();
+
+  const server = http.createServer((req, res) => {
+    let body = '';
+    req.on('data', c => { body += c; });
+    req.on('end', () => {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      if (req.url === '/exa.language_server_pb.LanguageServerService/GetUserStatus') {
+        res.end(JSON.stringify({
+          userStatus: activeAccount === 'A'
+            ? { email: 'accountA@example.com', userTier: { name: 'Google AI Ultra' }, planStatus: { tier: 'ultra' } }
+            : { email: 'accountB@example.com', userTier: { name: 'Google AI Pro' }, planStatus: {} }
+        }));
+        return;
+      }
+      if (req.url === '/exa.language_server_pb.LanguageServerService/RetrieveUserQuotaSummary') {
+        res.end(JSON.stringify({
+          groups: activeAccount === 'A'
+            ? [{
+                buckets: [
+                  { bucketId: 'gemini-5h', window: '5h', remainingFraction: 0.95, resetTime: resetA },
+                  { bucketId: 'gemini-weekly', window: 'weekly', remainingFraction: 1.0, resetTime: resetA },
+                  { bucketId: '3p-weekly', window: 'weekly', remainingFraction: 0.2, resetTime: resetA }
+                ]
+              }]
+            : [{
+                buckets: [
+                  { bucketId: 'gemini-5h', window: '5h', remainingFraction: 0.72, resetTime: resetB },
+                  { bucketId: 'gemini-weekly', window: 'weekly', remainingFraction: 0.338, resetTime: resetB }
+                ]
+              }]
+        }));
+        return;
+      }
+      res.end(JSON.stringify({}));
+    });
+  });
+
+  try {
+    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+    const port = server.address().port;
+    fs.mkdirSync(pluginData, { recursive: true });
+    const env = { ANTIGRAVITY_LS_ADDRESS: `127.0.0.1:${port}`, ANTIGRAVITY_CSRF_TOKEN: 'tok-acct' };
+
+    const resA = await collectLsTelemetryAsync({
+      homeDir: tmpHome,
+      pluginDataDir: pluginData,
+      conversationId: 'conv-acct-a',
+      env,
+      requestTrajectoryGeneratorMetadataFn: async () => ({ generatorMetadata: [] })
+    });
+    assert.equal(resA.cache.email, 'accountA@example.com');
+    assert.equal(resA.cache.weekly.gemini.remaining_percentage, 100);
+    assert.equal(resA.cache.weekly['3p'].remaining_percentage, 20);
+
+    activeAccount = 'B';
+    const resB = await collectLsTelemetryAsync({
+      homeDir: tmpHome,
+      pluginDataDir: pluginData,
+      conversationId: 'conv-acct-b',
+      env,
+      requestTrajectoryGeneratorMetadataFn: async () => ({ generatorMetadata: [] })
+    });
+    assert.equal(resB.cache.email, 'accountB@example.com');
+    assert.equal(resB.cache.planTier, 'Google AI Pro');
+    assert.ok(Math.abs(resB.cache.weekly.gemini.remaining_percentage - 33.8) < 1e-6);
+    assert.equal(resB.cache.weekly.gemini.reset_time, resetB);
+    assert.equal(resB.cache.weekly['3p'], undefined, '2.0 quota_cache must discard Account A 3p bucket on account switch');
+
+    const persisted = JSON.parse(fs.readFileSync(path.join(pluginData, 'quota_cache.json'), 'utf8'));
+    assert.equal(persisted.email, 'accountB@example.com');
+    assert.ok(Math.abs(persisted.weekly.gemini.remaining_percentage - 33.8) < 1e-6);
+    assert.equal(persisted.weekly['3p'], undefined);
+    assert.equal(fs.existsSync(path.join(tmpHome, '.gemini', 'tmp')), false, '2.0 collector must never create ~/.gemini/tmp');
+  } finally {
+    await new Promise(resolve => server.close(resolve));
+    resetLsTelemetryMemoryCache();
+    fs.rmSync(tmpHome, { recursive: true, force: true });
+  }
+});
+
+test('collectLsTelemetryAsync backfills tokenBreakdown during streaming vacuum, supports cli_plugin_data and multi-candidate titles, and never rewinds cursor', async () => {
+  resetLsTelemetryMemoryCache();
+  const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-breakdown-title-fix-'));
+  const pluginData = path.join(tmpHome, '.gemini', 'antigravity', 'plugin_data', 'antigravity-cli-statusline');
+  const cliPluginData = path.join(tmpHome, '.gemini', 'antigravity-cli', 'plugin_data', 'antigravity-cli-statusline');
+  try {
+    fs.mkdirSync(pluginData, { recursive: true });
+    fs.mkdirSync(cliPluginData, { recursive: true });
+    fs.mkdirSync(path.join(tmpHome, '.gemini', 'tmp'), { recursive: true });
+
+    const convId = 'conv-stream-vacuum-1';
+    const sampleBreakdown = [
+      { name: 'System Prompt', type: 'TOKEN_TYPE_SYSTEM_PROMPT', numTokens: 5400 },
+      { name: 'Chat Messages', type: 'TOKEN_TYPE_CHAT_MESSAGES', numTokens: 42000 }
+    ];
+    fs.writeFileSync(path.join(pluginData, 'context_cache.json'), JSON.stringify({
+      version: 1,
+      contexts: {
+        [convId]: {
+          maxContextTokens: 512000,
+          estimatedTokensUsed: 47400,
+          modelDisplayName: 'Gemini 4 Neon',
+          usage: { inputTokens: 1200, outputTokens: 200, thinkingOutputTokens: 50, responseOutputTokens: 150, cacheReadTokens: 46200, cacheCreationTokens: 0 },
+          usageUpdatedAt: 1700000001000,
+          tokenBreakdown: sampleBreakdown,
+          updatedAt: Date.now()
+        }
+      }
+    }), 'utf8');
+
+    fs.writeFileSync(path.join(pluginData, 'ls_env.json'), JSON.stringify({
+      ls_address: '127.0.0.1:42001',
+      csrf_token: 'app-tok'
+    }), 'utf8');
+    fs.writeFileSync(path.join(cliPluginData, 'ls_env.json'), JSON.stringify({
+      ls_address: '127.0.0.1:42002',
+      csrf_token: 'cli-plugin-tok'
+    }), 'utf8');
+
+    // 1. Streaming step strips tokenBreakdown -> collectLsTelemetryAsync must backfill from context_cache.json immediately
+    const seenOffsets = [];
+    let failRpc = false;
+    const resStream = await collectLsTelemetryAsync({
+      homeDir: tmpHome,
+      pluginDataDir: pluginData,
+      conversationId: convId,
+      env: {},
+      includeConversationTitle: true,
+      sessionProduct: 'antigravity-cli',
+      requestTrajectoryGeneratorMetadataFn: async (_p, _tok, _cid, offset) => {
+        seenOffsets.push(offset);
+        if (failRpc) throw new Error('timeout');
+        return {
+          generatorMetadata: [{
+            chatModel: {
+              model: 'MODEL_PLACEHOLDER_M535',
+              modelDisplayName: 'Gemini 4 Neon',
+              chatStartMetadata: { contextWindowMetadata: { maxContextTokens: 512000, estimatedTokensUsed: 49000 } }
+            }
+          }]
+        };
+      },
+      // 2. First LS returns HTTP 200 empty title -> must continue to cli_plugin_data LS candidate
+      requestConversationFn: async (port) => {
+        if (port === 42001) return { annotations: { title: '' }, state: { summary: '' } };
+        return { annotations: { title: 'Resolved From CLI Plugin LS' } };
+      }
+    });
+    assert.equal(resStream.runtimeTelemetry.estimatedTokensUsed, 49000);
+    assert.deepEqual(resStream.runtimeTelemetry.tokenBreakdown, sampleBreakdown, 'Live runtimeTelemetry must retain tokenBreakdown from context_cache during streaming');
+    assert.equal(resStream.runtimeTelemetry.usage.cacheReadTokens, 46200);
+    assert.equal(resStream.conversationTitle, 'Resolved From CLI Plugin LS');
+
+    // 3. Subsequent failed RPC must NOT rewind nextOffset cursor to 0
+    failRpc = true;
+    await collectLsTelemetryAsync({
+      homeDir: tmpHome,
+      pluginDataDir: pluginData,
+      conversationId: convId,
+      env: {},
+      sessionProduct: 'antigravity-cli',
+      requestTrajectoryGeneratorMetadataFn: async (_p, _tok, _cid, offset) => {
+        seenOffsets.push(offset);
+        throw new Error('transient error');
+      }
+    });
+    assert.equal(seenOffsets[1], 0);
+    failRpc = false;
+    // Wait until a real cursor > 1 advances
+    await collectLsTelemetryAsync({
+      homeDir: tmpHome,
+      pluginDataDir: pluginData,
+      conversationId: convId,
+      env: {},
+      requestTrajectoryGeneratorMetadataFn: async () => ({
+        generatorMetadata: [
+          { chatModel: { modelDisplayName: 'Gemini 4 Neon', chatStartMetadata: { contextWindowMetadata: { estimatedTokensUsed: 50000 } } } },
+          { chatModel: { modelDisplayName: 'Gemini 4 Neon', chatStartMetadata: { contextWindowMetadata: { estimatedTokensUsed: 51000 } } } }
+        ]
+      })
+    });
+    failRpc = true;
+    await collectLsTelemetryAsync({
+      homeDir: tmpHome,
+      pluginDataDir: pluginData,
+      conversationId: convId,
+      env: {},
+      requestTrajectoryGeneratorMetadataFn: async (_p, _tok, _cid, offset) => {
+        seenOffsets.push(offset);
+        throw new Error('transient error');
+      }
+    });
+    failRpc = false;
+    await collectLsTelemetryAsync({
+      homeDir: tmpHome,
+      pluginDataDir: pluginData,
+      conversationId: convId,
+      env: {},
+      requestTrajectoryGeneratorMetadataFn: async (_p, _tok, _cid, offset) => {
+        seenOffsets.push(offset);
+        return { generatorMetadata: [] };
+      }
+    });
+    assert.ok(seenOffsets[seenOffsets.length - 1] >= 1, `Cursor must not rewind to 0 after transient failure, seenOffsets=${JSON.stringify(seenOffsets)}`);
+
+    // 4. cli_ctx fallback also merges tokenBreakdown from context_cache.json
+    resetLsTelemetryMemoryCache();
+    fs.rmSync(path.join(pluginData, 'ls_env.json'), { force: true });
+    fs.rmSync(path.join(cliPluginData, 'ls_env.json'), { force: true });
+    fs.writeFileSync(path.join(pluginData, 'context_cache.json'), JSON.stringify({
+      version: 1,
+      contexts: {
+        'conv-cli-ctx-tb': {
+          tokenBreakdown: sampleBreakdown,
+          updatedAt: Date.now()
+        }
+      }
+    }), 'utf8');
+    fs.writeFileSync(path.join(tmpHome, '.gemini', 'tmp', 'ctx_conv-cli-ctx-tb.json'), JSON.stringify({
+      total_input_tokens: 18000,
+      runtime_max_context_tokens: 512000
+    }), 'utf8');
+    const resCliCtx = await collectLsTelemetryAsync({
+      homeDir: tmpHome,
+      pluginDataDir: pluginData,
+      conversationId: 'conv-cli-ctx-tb',
+      env: {},
+      sessionProduct: 'antigravity-cli'
+    });
+    assert.equal(resCliCtx.runtimeTelemetrySource, 'cli_ctx');
+    assert.deepEqual(resCliCtx.runtimeTelemetry.tokenBreakdown, sampleBreakdown);
+
+    // 5. Cross-product isolation & multi-candidate runtime follow-up
+    resetLsTelemetryMemoryCache();
+    fs.writeFileSync(path.join(pluginData, 'ls_env.json'), JSON.stringify({ ls_address: '127.0.0.1:42101', csrf_token: 'app-tok-2' }), 'utf8');
+    fs.writeFileSync(path.join(cliPluginData, 'ls_env.json'), JSON.stringify({ ls_address: '127.0.0.1:42102', csrf_token: 'cli-tok-2' }), 'utf8');
+    // CLI session where app LS 42101 answers quota (simulated via notFound=404 runtime or quota) -> must follow up on 42102 for runtimeTelemetry
+    const runtimeQueriedPorts = [];
+    const resCliRuntimeFollowup = await collectLsTelemetryAsync({
+      homeDir: tmpHome,
+      pluginDataDir: pluginData,
+      conversationId: 'conv-cli-follow-runtime',
+      env: {},
+      includeConversationTitle: true,
+      sessionProduct: 'antigravity-cli',
+      requestTrajectoryGeneratorMetadataFn: async (port) => {
+        runtimeQueriedPorts.push(port);
+        if (port === 42101) throw new Error('HTTP 404');
+        return {
+          generatorMetadata: [{
+            chatModel: {
+              modelDisplayName: 'Gemini 4 Carbon',
+              chatStartMetadata: { contextWindowMetadata: { maxContextTokens: 512000, estimatedTokensUsed: 22222 } }
+            }
+          }]
+        };
+      },
+      requestConversationFn: async (port) => {
+        if (port === 42101) throw new Error('HTTP 404');
+        return { annotations: { title: 'CLI Followup Title' } };
+      }
+    });
+    assert.deepEqual(runtimeQueriedPorts, [42101, 42102]);
+    assert.equal(resCliRuntimeFollowup.conversationNotFound, false);
+    assert.equal(resCliRuntimeFollowup.runtimeTelemetry.estimatedTokensUsed, 22222);
+    assert.equal(resCliRuntimeFollowup.runtimeTelemetrySource, 'live');
+    assert.equal(resCliRuntimeFollowup.conversationTitle, 'CLI Followup Title');
+
+    // App session must NEVER query cli_plugin_data LS for GetConversation OR trajectory metadata
+    resetLsTelemetryMemoryCache();
+    fs.rmSync(path.join(pluginData, 'ls_env.json'), { force: true });
+    let appOnCliCalls = 0;
+    const resAppIsolated = await collectLsTelemetryAsync({
+      homeDir: tmpHome,
+      pluginDataDir: pluginData,
+      conversationId: 'conv-app-isolated-1',
+      env: {},
+      includeConversationTitle: true,
+      sessionProduct: 'antigravity',
+      requestTrajectoryGeneratorMetadataFn: async () => { appOnCliCalls++; throw new Error('HTTP 404'); },
+      requestConversationFn: async () => { appOnCliCalls++; return { annotations: { title: 'Leak' } }; }
+    });
+    assert.equal(appOnCliCalls, 0);
+    assert.equal(resAppIsolated.conversationNotFound, false);
+  } finally {
+    resetLsTelemetryMemoryCache();
+    fs.rmSync(tmpHome, { recursive: true, force: true });
+  }
+});
+
+test('StatuslineService ignores subagent/stale latestConversationId in autoFollow, infers CLI product fallback, merges CLI workspaces in save-both, and StatuslineMcpHandler prioritizes root_conversation_id', async () => {
+  const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-svc-subagent-ws-'));
+  const pluginData = path.join(tmpHome, '.gemini', 'antigravity', 'plugin_data', 'antigravity-cli-statusline');
+  const cliPluginData = path.join(tmpHome, '.gemini', 'antigravity-cli', 'plugin_data', 'antigravity-cli-statusline');
+  const cliProjectDir = path.join(tmpHome, 'cli-workspace-proj');
+  try {
+    fs.mkdirSync(pluginData, { recursive: true });
+    fs.mkdirSync(cliPluginData, { recursive: true });
+    fs.mkdirSync(path.join(cliProjectDir, '.gemini'), { recursive: true });
+    fs.mkdirSync(path.join(tmpHome, '.gemini', 'antigravity-cli'), { recursive: true });
+    fs.mkdirSync(path.join(tmpHome, '.gemini', 'tmp'), { recursive: true });
+
+    const rootConvId = '11111111-1111-1111-1111-111111111111';
+    const subConvId = '22222222-2222-2222-2222-222222222222';
+    const staleLatestId = '33333333-3333-3333-3333-333333333333';
+    const rootBrain = path.join(tmpHome, '.gemini', 'antigravity', 'brain', rootConvId);
+    fs.mkdirSync(path.join(rootBrain, '.system_generated', 'logs'), { recursive: true });
+    fs.writeFileSync(path.join(rootBrain, '.system_generated', 'logs', 'transcript.jsonl'), JSON.stringify({ type: 'USER_INPUT', content: 'hi' }) + '\n', 'utf8');
+
+    fs.writeFileSync(path.join(pluginData, 'sessions.json'), JSON.stringify({
+      version: 1,
+      latestConversationId: staleLatestId,
+      sessions: {
+        [staleLatestId]: { conversationId: staleLatestId, updatedAt: Date.now() - 600000 },
+        [subConvId]: { conversationId: subConvId, isSubagent: true, rootConversationId: rootConvId, updatedAt: Date.now() + 5000 },
+        [rootConvId]: { conversationId: rootConvId, transcriptPath: path.join(rootBrain, '.system_generated', 'logs', 'transcript.jsonl'), artifactDirectoryPath: rootBrain, updatedAt: Date.now() }
+      }
+    }), 'utf8');
+
+    const observedConvs = [];
+    const svc = new StatuslineService({
+      homeDir: tmpHome,
+      pluginRootDir: ROOT,
+      pluginDataDir: pluginData,
+      fetchReleaseFn: async () => ({ ok: false }),
+      resolveCliVersionFn: async () => ({ tag: 'v2.1.4' }),
+      resolveAppVersionFn: async () => ({ tag: 'v2.34.0' }),
+      collectLsTelemetryFn: async (opts) => {
+        observedConvs.push({ id: opts.conversationId, product: opts.sessionProduct });
+        return {
+          cache: { shortTerm: {}, weekly: {} },
+          runtimeTelemetry: { tokenBreakdown: [{ name: 'Chat', type: 'T', numTokens: 100 }] },
+          conversationTitle: '',
+          telemetryStatus: { lsConnected: true, lsEnvSource: 'env', source: 'live', warning: '' }
+        };
+      }
+    });
+    const autoSnap = await svc.getDashboardSnapshot({ forceRefresh: true });
+    assert.equal(autoSnap.snapshot.session.conversationId, rootConvId, 'autoFollow must skip subagent & stale latestConversationId and select active root 2.0 session');
+
+    // Explicit CLI conversation with only tmp/ctx_<id>.json infers product='antigravity-cli'
+    const explicitCliId = 'cli-only-explicit-1';
+    fs.writeFileSync(path.join(tmpHome, '.gemini', 'tmp', `ctx_${explicitCliId}.json`), JSON.stringify({ total_input_tokens: 500 }), 'utf8');
+    await svc.getDashboardSnapshot({ conversationId: explicitCliId, forceRefresh: true });
+    assert.deepEqual(observedConvs[observedConvs.length - 1], { id: explicitCliId, product: 'antigravity-cli' });
+
+    // save-both must allow CLI workspace from antigravity-cli/plugin_data/.../sessions.json
+    fs.writeFileSync(path.join(cliPluginData, 'sessions.json'), JSON.stringify({
+      version: 1,
+      sessions: {
+        [explicitCliId]: { conversationId: explicitCliId, workspacePaths: [cliProjectDir], updatedAt: Date.now() }
+      }
+    }), 'utf8');
+    fs.writeFileSync(path.join(cliProjectDir, '.gemini', 'settings.json'), JSON.stringify({
+      ui: { language: 'us', footer: { items: ['model-name'] } }
+    }), 'utf8');
+
+    await svc.saveConfig({
+      action: 'save-both',
+      workspacePath: cliProjectDir,
+      layout: { lang: 'zh-tw', items: ['model-name', 'conversation-title'], itemStyles: {}, labelStyle: 'text' }
+    });
+    const updatedProjSettings = JSON.parse(fs.readFileSync(path.join(cliProjectDir, '.gemini', 'settings.json'), 'utf8'));
+    assert.deepEqual(updatedProjSettings.ui.footer.items, ['model-name', 'conversation-title'], 'save-both must update CLI workspace settings.json allowed by cli_plugin_data sessions.json');
+
+    // StatuslineMcpHandler prioritizes antigravity.google/root_conversation_id over conversation_id
+    let handlerMetaConv = '';
+    const handler = new StatuslineMcpHandler({
+      service: {
+        getDashboardSnapshot: async (opts) => {
+          handlerMetaConv = opts.metaConversationId;
+          return { snapshot: { activeWorkspace: null, config: { language: 'us' }, session: {} }, plainText: 'ok' };
+        }
+      },
+      uiHtml: '<html></html>'
+    });
+    await handler.handleMessage({
+      jsonrpc: '2.0',
+      id: 101,
+      method: 'tools/call',
+      params: {
+        name: 'statusline_dashboard',
+        arguments: {},
+        _meta: {
+          'antigravity.google/conversation_id': 'subagent-conv-id',
+          'antigravity.google/root_conversation_id': 'top-root-conv-id'
+        }
+      }
+    });
+    assert.equal(handlerMetaConv, 'top-root-conv-id');
+
+    // StatuslineService prioritizes root sessions before slice(0, 15) and hides non-active subagents in visibleSessions
+    const manySessions = {
+      [rootConvId]: { conversationId: rootConvId, transcriptPath: path.join(rootBrain, '.system_generated', 'logs', 'transcript.jsonl'), artifactDirectoryPath: rootBrain, updatedAt: Date.now() - 100000 }
+    };
+    for (let i = 0; i < 18; i++) {
+      const sid = `sub-flood-${i}`;
+      manySessions[sid] = { conversationId: sid, isSubagent: true, rootConversationId: rootConvId, updatedAt: Date.now() + 10000 + i };
+    }
+    fs.writeFileSync(path.join(pluginData, 'sessions.json'), JSON.stringify({
+      version: 1,
+      latestConversationId: rootConvId,
+      sessions: manySessions
+    }), 'utf8');
+    const floodSnap = await svc.getDashboardSnapshot({ forceRefresh: true });
+    assert.equal(floodSnap.snapshot.session.conversationId, rootConvId);
+    assert.ok(floodSnap.snapshot.sessions.some(s => s.conversationId === rootConvId), 'Root session must not be evicted by >15 subagents');
+    assert.equal(floodSnap.snapshot.sessions.some(s => s.conversationId.startsWith('sub-flood-')), false, 'Subagents must be excluded from session selector list');
+
+    // Whitespace root_conversation_id falls back to legacy conversation_id
+    await handler.handleMessage({
+      jsonrpc: '2.0',
+      id: 102,
+      method: 'tools/call',
+      params: {
+        name: 'statusline_dashboard',
+        arguments: {},
+        _meta: {
+          'antigravity.google/root_conversation_id': '   ',
+          'antigravity.google/conversation_id': 'fallback-conv-id'
+        }
+      }
+    });
+    assert.equal(handlerMetaConv, 'fallback-conv-id');
+
+    // Frontend source contract: per-conversation breakdown guard, positive usage check & isConnected toggle check
+    const mainJsSrc = fs.readFileSync(path.join(ROOT, 'src', 'app', 'main.js'), 'utf8');
+    assert.match(mainJsSrc, /lastContextByConv/);
+    assert.match(mainJsSrc, /applyIncomingSnapshot/);
+    assert.match(mainJsSrc, /hasPositiveUsageSnapshot/);
+    assert.match(mainJsSrc, /if\s*\(\s*details\.isConnected\s*\)\s*state\.breakdownOpen\s*=\s*details\.open/);
+  } finally {
+    fs.rmSync(tmpHome, { recursive: true, force: true });
+  }
+});
+
+test('parseAnnotationPbtxtTitle, app_daemon hub discovery, cross-product isolation, and offline pbtxt fallback work cleanly', async () => {
+  assert.equal(parseAnnotationPbtxtTitle('title:"Casual Greeting"  last_user_view_time:{seconds:123}'), 'Casual Greeting');
+  assert.equal(parseAnnotationPbtxtTitle('subtitle:"Ignored" title:"\\345\\260\\215\\350\\251\\261\\40A\\41"'), '對話 A!');
+  assert.equal(parseAnnotationPbtxtTitle('title: "Part 1 " "Part 2\\nLine2"'), 'Part 1 Part 2');
+  assert.equal(parseAnnotationPbtxtTitle('title: "Quoted \\"Title\\" \\\\ Path"'), 'Quoted "Title" \\ Path');
+  assert.equal(parseAnnotationPbtxtTitle('subtitle:"Only Subtitle"  plan_execute:true'), '');
+
+  const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-daemon-title-test-'));
+  const pluginData = path.join(tmpHome, 'plugin_data');
+  const daemonDir = path.join(tmpHome, '.gemini', 'antigravity', 'daemon');
+  const appAnnDir = path.join(tmpHome, '.gemini', 'antigravity', 'annotations');
+  const cliPluginData = path.join(tmpHome, '.gemini', 'antigravity-cli', 'plugin_data', 'antigravity-cli-statusline');
+  fs.mkdirSync(pluginData, { recursive: true });
+  fs.mkdirSync(daemonDir, { recursive: true });
+  fs.mkdirSync(appAnnDir, { recursive: true });
+  fs.mkdirSync(cliPluginData, { recursive: true });
+
+  let liveDaemonPort = 0;
+  let deadDaemonServer = null;
+  let liveDaemonServer = null;
+  const appTitleQueriedPorts = [];
+  const appRuntimeQueriedPorts = [];
+
+  try {
+    deadDaemonServer = http.createServer((req, res) => {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      if (req.url.includes('GetUserStatus')) {
+        res.end(JSON.stringify({ userStatus: { email: 'stale@example.com' } }));
+      } else {
+        res.end('{}');
+      }
+    });
+    await new Promise(resolve => deadDaemonServer.listen(0, '127.0.0.1', resolve));
+    const deadPort = deadDaemonServer.address().port;
+
+    liveDaemonServer = http.createServer((req, res) => {
+      let body = '';
+      req.on('data', chunk => { body += chunk; });
+      req.on('end', () => {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        if (req.url.includes('GetUserStatus')) {
+          res.end(JSON.stringify({
+            userStatus: {
+              email: 'app2@example.com',
+              userTier: { name: 'Google AI Pro' },
+              cascadeModelConfigData: { clientModelConfigs: [] }
+            }
+          }));
+        } else if (req.url.includes('RetrieveUserQuotaSummary')) {
+          res.end(JSON.stringify({ groups: [] }));
+        } else if (req.url.includes('GetAvailableModels')) {
+          res.end(JSON.stringify({ models: {} }));
+        } else {
+          res.end('{}');
+        }
+      });
+    });
+    await new Promise(resolve => liveDaemonServer.listen(0, '127.0.0.1', resolve));
+    liveDaemonPort = liveDaemonServer.address().port;
+
+    // Stale plugin_data/ls_env.json points to dead/unreachable port, dead PID hub has newer mtime, live PID hub must win
+    fs.writeFileSync(path.join(pluginData, 'ls_env.json'), JSON.stringify({
+      ls_address: '127.0.0.1:1',
+      csrf_token: 'stale-ls-env'
+    }), 'utf8');
+    fs.writeFileSync(path.join(cliPluginData, 'ls_env.json'), JSON.stringify({
+      ls_address: '127.0.0.1:42999',
+      csrf_token: 'cli-only-tok'
+    }), 'utf8');
+
+    const deadHubPath = path.join(daemonDir, `hub_${deadPort}.json`);
+    const liveHubPath = path.join(daemonDir, `hub_${liveDaemonPort}.json`);
+    fs.writeFileSync(liveHubPath, JSON.stringify({
+      pid: process.pid,
+      httpPort: liveDaemonPort,
+      httpsPort: liveDaemonPort,
+      lsVersion: '2.38.0',
+      csrfToken: 'live-hub-tok'
+    }), 'utf8');
+    fs.writeFileSync(deadHubPath, JSON.stringify({
+      pid: 99999999,
+      httpPort: deadPort,
+      lsVersion: '2.37.0',
+      csrfToken: 'dead-hub-tok'
+    }), 'utf8');
+    const nowSec = Date.now() / 1000;
+    fs.utimesSync(liveHubPath, nowSec - 60, nowSec - 60);
+    fs.utimesSync(deadHubPath, nowSec, nowSec);
+
+    resetLsTelemetryMemoryCache();
+    const resLive = await collectLsTelemetryAsync({
+      homeDir: tmpHome,
+      pluginDataDir: pluginData,
+      conversationId: 'conv-app-20-live',
+      env: {},
+      includeConversationTitle: true,
+      sessionProduct: 'antigravity',
+      requestTrajectoryGeneratorMetadataFn: async (port) => {
+        appRuntimeQueriedPorts.push(port);
+        return {
+          generatorMetadata: [{
+            chatModel: {
+              model: 'MODEL_PLACEHOLDER_M532',
+              modelDisplayName: 'Gemini 4 Neon (High)',
+              chatStartMetadata: {
+                contextWindowMetadata: {
+                  maxContextTokens: 512000,
+                  estimatedTokensUsed: 12000,
+                  tokenBreakdown: {
+                    groups: [{ name: 'Chat Messages', type: 'TOKEN_TYPE_CHAT_MESSAGES', numTokens: 12000 }]
+                  }
+                }
+              }
+            }
+          }]
+        };
+      },
+      requestConversationFn: async (port) => {
+        appTitleQueriedPorts.push(port);
+        return { annotations: { title: '2.0 Live Daemon Title' } };
+      }
+    });
+
+    assert.equal(resLive.telemetryStatus.lsEnvSource, 'app_daemon');
+    assert.equal(resLive.cache.email, 'app2@example.com');
+    assert.equal(resLive.conversationTitle, '2.0 Live Daemon Title');
+    assert.equal(resLive.runtimeTelemetry.tokenBreakdown.length, 1);
+    assert.deepEqual(appTitleQueriedPorts, [liveDaemonPort]);
+    assert.deepEqual(appRuntimeQueriedPorts, [liveDaemonPort]);
+
+    // Cross-product isolation: CLI session must NOT query app_daemon endpoints
+    resetLsTelemetryMemoryCache();
+    fs.rmSync(path.join(pluginData, 'ls_env.json'), { force: true });
+    const cliTitleQueriedPorts = [];
+    const cliRuntimeQueriedPorts = [];
+    const resCliIsolated = await collectLsTelemetryAsync({
+      homeDir: tmpHome,
+      pluginDataDir: pluginData,
+      conversationId: 'conv-cli-isolated-from-daemon',
+      env: {},
+      includeConversationTitle: true,
+      sessionProduct: 'antigravity-cli',
+      requestTrajectoryGeneratorMetadataFn: async (port) => {
+        cliRuntimeQueriedPorts.push(port);
+        return { generatorMetadata: [] };
+      },
+      requestConversationFn: async (port) => {
+        cliTitleQueriedPorts.push(port);
+        return { annotations: { title: 'CLI Own LS Title' } };
+      }
+    });
+    assert.equal(cliTitleQueriedPorts.includes(liveDaemonPort), false, 'CLI session must not query app_daemon for GetConversation');
+    assert.equal(cliRuntimeQueriedPorts.includes(liveDaemonPort), false, 'CLI session must not query app_daemon for runtime metadata');
+    assert.deepEqual(cliTitleQueriedPorts, [42999]);
+    assert.equal(resCliIsolated.conversationTitle, 'CLI Own LS Title');
+
+    // Offline pbtxt fallback when no LS answers GetConversation
+    resetLsTelemetryMemoryCache();
+    fs.rmSync(daemonDir, { recursive: true, force: true });
+    fs.rmSync(pluginData, { recursive: true, force: true });
+    fs.rmSync(cliPluginData, { recursive: true, force: true });
+    fs.mkdirSync(pluginData, { recursive: true });
+    fs.writeFileSync(
+      path.join(appAnnDir, 'conv-app-offline-pbtxt.pbtxt'),
+      'title:"\\351\\233\\242\\347\\267\\232 2.0 標題"  last_user_view_time:{seconds:100}\n',
+      'utf8'
+    );
+    const annRes = await readAnnotationTitleAsync(tmpHome, 'conv-app-offline-pbtxt', 'antigravity');
+    assert.equal(annRes.title, '離線 2.0 標題');
+
+    const resOffline = await collectLsTelemetryAsync({
+      homeDir: tmpHome,
+      pluginDataDir: pluginData,
+      conversationId: 'conv-app-offline-pbtxt',
+      env: {},
+      includeConversationTitle: true,
+      sessionProduct: 'antigravity',
+      requestConversationFn: async () => null
+    });
+    assert.equal(resOffline.conversationTitle, '離線 2.0 標題');
+
+    // Live LS HTTP 200 with empty title overrides stale pbtxt and renders zh-tw 對話標題: 無 in StatuslineService
+    const cliSettingsPath = path.join(tmpHome, '.gemini', 'antigravity-cli', 'settings.json');
+    fs.mkdirSync(path.dirname(cliSettingsPath), { recursive: true });
+    fs.writeFileSync(cliSettingsPath, JSON.stringify({
+      ui: {
+        language: 'zh-tw',
+        footer: { labelStyle: 'text', items: ['model-name', 'conversation-title'], itemStyles: {} }
+      }
+    }), 'utf8');
+    fs.mkdirSync(daemonDir, { recursive: true });
+    fs.writeFileSync(path.join(daemonDir, `hub_${liveDaemonPort}.json`), JSON.stringify({
+      pid: process.pid,
+      httpPort: liveDaemonPort,
+      csrfToken: 'live-hub-tok'
+    }), 'utf8');
+
+    const svcAppEmpty = new StatuslineService({
+      homeDir: tmpHome,
+      pluginRootDir: ROOT,
+      pluginDataDir: pluginData,
+      fetchReleaseFn: async () => ({ ok: true, latestVersion: '2.2.0', latestTag: 'v2.2.0' }),
+      collectLsTelemetryFn: (opts) => collectLsTelemetryAsync({
+        ...opts,
+        requestTrajectoryGeneratorMetadataFn: async () => ({ generatorMetadata: [] }),
+        requestConversationFn: async () => ({ annotations: { title: '' }, state: { summary: '' } })
+      })
+    });
+    const snapAppEmpty = await svcAppEmpty.getDashboardSnapshot({
+      conversationId: 'conv-app-offline-pbtxt',
+      hostLocale: 'zh-tw',
+      forceRefresh: true
+    });
+    assert.equal(snapAppEmpty.snapshot.session.conversationTitle, '');
+    assert.equal(snapAppEmpty.snapshot.renderedItems.text['conversation-title'].plainText, '對話標題: 無');
+    assert.equal(snapAppEmpty.snapshot.renderedItems.emoji['conversation-title'].plainText, '📝 無');
+  } finally {
+    if (deadDaemonServer) await new Promise(r => deadDaemonServer.close(r));
+    if (liveDaemonServer) await new Promise(r => liveDaemonServer.close(r));
     fs.rmSync(tmpHome, { recursive: true, force: true });
   }
 });

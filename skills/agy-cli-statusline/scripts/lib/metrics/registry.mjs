@@ -1,7 +1,7 @@
 /**
  * 單一真實來源（Single Source of Truth）：
- * 統一定義 4 種支援語系、5 大分類頁籤、36 項標準狀態列指標、4 組相鄰合併長條圖、
- * 40 個 Emoji 圖示對應表，以及安裝精靈各步驟之跨語系靜態提示範本。
+ * 統一定義 4 種支援語系、5 大分類頁籤、39 項標準狀態列指標、5 組相鄰合併長條圖、
+ * 44 個 Emoji 圖示對應表，以及安裝精靈各步驟之跨語系靜態提示範本。
  */
 
 export const SUPPORTED_LOCALES = ['zh-tw', 'zh-cn', 'us', 'jp'];
@@ -224,7 +224,7 @@ export const METRICS = [
     }
   },
 
-  // 3. 脈絡與權杖（4 項）
+  // 3. 脈絡與權杖（6 項）
   {
     id: 'context-used',
     category: 'context-and-tokens',
@@ -267,6 +267,28 @@ export const METRICS = [
       'zh-cn': '令牌数长条图',
       'us': 'Token count bar graph',
       'jp': 'トークン数バーグラフ'
+    }
+  },
+  {
+    id: 'cache-hit',
+    category: 'context-and-tokens',
+    emoji: '🎯',
+    descriptions: {
+      'zh-tw': '目前對話最近一輪的提示快取命中率',
+      'zh-cn': '当前对话最近一轮的提示缓存命中率',
+      'us': 'Prompt cache hit rate for latest turn',
+      'jp': '直近ターンのプロンプトキャッシュ命中率'
+    }
+  },
+  {
+    id: 'cache-hit-bar',
+    category: 'context-and-tokens',
+    emoji: '🎯',
+    descriptions: {
+      'zh-tw': '快取命中率長條圖',
+      'zh-cn': '缓存命中率长条图',
+      'us': 'Cache hit rate bar graph',
+      'jp': 'キャッシュ命中率バーグラフ'
     }
   },
 
@@ -327,7 +349,7 @@ export const METRICS = [
     }
   },
 
-  // 5. 系統狀態與背景任務（12 項）
+  // 5. 系統狀態與背景任務（13 項）
   {
     id: 'memory-usage',
     category: 'system-and-tasks',
@@ -359,6 +381,17 @@ export const METRICS = [
       'zh-cn': '当前对话标识码',
       'us': 'Current conversation ID',
       'jp': '現在の会話ID'
+    }
+  },
+  {
+    id: 'conversation-title',
+    category: 'system-and-tasks',
+    emoji: '📝',
+    descriptions: {
+      'zh-tw': '目前對話標題',
+      'zh-cn': '当前对话标题',
+      'us': 'Current conversation title',
+      'jp': '現在の会話タイトル'
     }
   },
   {
@@ -468,7 +501,8 @@ export const ADJACENT_PAIRS = [
   { val: 'quota', bar: 'quota-bar', merged: 'quota+bar' },
   { val: 'context-used', bar: 'context-used-bar', merged: 'context-used+bar' },
   { val: 'quota-weekly', bar: 'quota-weekly-bar', merged: 'quota-weekly+bar' },
-  { val: 'token-count', bar: 'token-count-bar', merged: 'token-count+bar' }
+  { val: 'token-count', bar: 'token-count-bar', merged: 'token-count+bar' },
+  { val: 'cache-hit', bar: 'cache-hit-bar', merged: 'cache-hit+bar' }
 ];
 
 export const EMOJI_MAP = (() => {

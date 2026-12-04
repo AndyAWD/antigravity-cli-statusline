@@ -17,7 +17,7 @@ import {
 } from './drag-rows.js';
 import { getUiStrings } from './i18n.js';
 
-const APP_VERSION = typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '2.1.4';
+const APP_VERSION = typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '2.2.0';
 const app = new App({ name: 'Statusline', version: APP_VERSION }, {});
 const MAX_UNDO_HISTORY = 30;
 
@@ -39,7 +39,10 @@ const state = {
   refreshTimer: null,
   countdownTimer: null,
   dragState: null,
-  toastTimer: null
+  toastTimer: null,
+  breakdownOpen: false,
+  advDetailsOpen: false,
+  lastContextByConv: new Map()
 };
 
 function el(tag, attrs = {}, children = []) {
@@ -211,6 +214,45 @@ function syncEditDraftFromSnapshot(snap) {
   state.editHistory = [];
 }
 
+const MAX_REMEMBERED_CONTEXTS = 20;
+
+function hasPositiveUsageSnapshot(u) {
+  if (!u || typeof u !== 'object') return false;
+  return (
+    (Number(u.inputTokens || 0) || 0) +
+    (Number(u.outputTokens || 0) || 0) +
+    (Number(u.thinkingOutputTokens || 0) || 0) +
+    (Number(u.responseOutputTokens || 0) || 0) +
+    (Number(u.cacheReadTokens || 0) || 0) +
+    (Number(u.cacheCreationTokens || 0) || 0)
+  ) > 0;
+}
+
+function applyIncomingSnapshot(snap) {
+  state.snapshot = snap;
+  const convId = snap?.session?.conversationId || '';
+  const ctx = snap?.context;
+  if (!convId || !ctx || typeof ctx !== 'object') return;
+
+  const incomingBreakdown = Array.isArray(ctx.tokenBreakdown) ? ctx.tokenBreakdown : [];
+  const incomingUsage = hasPositiveUsageSnapshot(ctx.usage) ? ctx.usage : null;
+  if (incomingBreakdown.length === 0 && !incomingUsage) return;
+
+  const prev = state.lastContextByConv.get(convId) || null;
+  state.lastContextByConv.delete(convId);
+  state.lastContextByConv.set(convId, {
+    tokenBreakdown: incomingBreakdown.length > 0 ? incomingBreakdown : (prev?.tokenBreakdown || []),
+    usage: incomingUsage || prev?.usage || null,
+    totalInput: Number(ctx.totalInput || 0) || prev?.totalInput || 0,
+    effectiveCeiling: Number(ctx.effectiveCeiling || 0) || prev?.effectiveCeiling || 0,
+    cacheHitRate: typeof ctx.cacheHitRate === 'number' ? ctx.cacheHitRate : (prev?.cacheHitRate ?? null)
+  });
+  if (state.lastContextByConv.size > MAX_REMEMBERED_CONTEXTS) {
+    const oldestKey = state.lastContextByConv.keys().next().value;
+    if (oldestKey) state.lastContextByConv.delete(oldestKey);
+  }
+}
+
 async function callToolSafe(name, args) {
   if (state.inFlight && name === 'statusline_dashboard' && !args?.forceRefresh) return null;
   if (name === 'statusline_dashboard') state.inFlight = true;
@@ -223,7 +265,7 @@ async function callToolSafe(name, args) {
       return null;
     }
     if (name === 'statusline_dashboard' && isDashboardSnapshot(res?.structuredContent)) {
-      state.snapshot = res.structuredContent;
+      applyIncomingSnapshot(res.structuredContent);
       if (!state.editMode) syncEditDraftFromSnapshot(state.snapshot);
       render();
     }
@@ -831,6 +873,9 @@ function renderMonitorView(root, snap, t) {
         else if (g.key === 'quota' || g.key === 'quota-bar' || g.key === 'quota+bar') barPct = snap.quotas.shortTerm.remainingPct;
         else if (g.key.startsWith('context-used')) barPct = snap.context.usedPct;
         else if (g.key.startsWith('token-count')) barPct = snap.context.tokenPct ?? snap.context.usedPct;
+        else if (g.key.startsWith('cache-hit') && typeof snap.context?.cacheHitRate === 'number') {
+          barPct = snap.context.cacheHitRate;
+        }
 
         if (barPct !== null) {
           const fillPct = Math.max(0, Math.min(100, barPct));
@@ -844,21 +889,42 @@ function renderMonitorView(root, snap, t) {
 
         rowGrid.appendChild(card);
       }
-      container.appendChild(rowGrid);
+      if (rowGrid.childNodes.length > 0) {
+        container.appendChild(rowGrid);
+      }
     }
   }
 
   root.appendChild(container);
 
-  // 可收合 tokenBreakdown 明細抽屜（含視覺堆疊條與 usage 摘要）
-  const hasBreakdown = Array.isArray(snap.context?.tokenBreakdown) && snap.context.tokenBreakdown.length > 0;
-  const hasUsage = Boolean(snap.context?.usage);
+  // 可收合 tokenBreakdown 明細抽屜（含視覺堆疊條與 usage 摘要；同對話串流真空期退讓記憶體快照防閃滅）
+  const activeConvId = snap.session?.conversationId || '';
+  const rememberedCtx = activeConvId ? state.lastContextByConv.get(activeConvId) : null;
+  const liveBreakdown = Array.isArray(snap.context?.tokenBreakdown) ? snap.context.tokenBreakdown : [];
+  const effectiveBreakdown = liveBreakdown.length > 0
+    ? liveBreakdown
+    : (Array.isArray(rememberedCtx?.tokenBreakdown) ? rememberedCtx.tokenBreakdown : []);
+  const effectiveUsage = hasPositiveUsageSnapshot(snap.context?.usage)
+    ? snap.context.usage
+    : (rememberedCtx?.usage || snap.context?.usage || null);
+  const summaryTotalInput = Number(snap.context?.totalInput || 0) > 0
+    ? Number(snap.context.totalInput)
+    : (Number(rememberedCtx?.totalInput || 0) || 0);
+  const summaryCeiling = Number(snap.context?.effectiveCeiling || 0) > 0
+    ? Number(snap.context.effectiveCeiling)
+    : (Number(rememberedCtx?.effectiveCeiling || 0) || 0);
+  const effectiveCacheHitRate = typeof snap.context?.cacheHitRate === 'number'
+    ? snap.context.cacheHitRate
+    : rememberedCtx?.cacheHitRate;
+
+  const hasBreakdown = effectiveBreakdown.length > 0;
+  const hasUsage = Boolean(effectiveUsage);
   if (hasBreakdown || hasUsage) {
     const palette = ['#57caff', '#5cdb6d', '#ffd427', '#ff7daf', '#a78bfa', '#fb923c'];
-    const totalRef = snap.context.effectiveCeiling > 0 ? snap.context.effectiveCeiling : Math.max(1, snap.context.totalInput);
+    const totalRef = summaryCeiling > 0 ? summaryCeiling : Math.max(1, summaryTotalInput);
     const stackedBar = hasBreakdown ? el('div', { className: 'stacked-bar' }) : null;
     if (stackedBar) {
-      snap.context.tokenBreakdown.forEach((g, idx) => {
+      effectiveBreakdown.forEach((g, idx) => {
         const w = Math.max(0, Math.min(100, (g.numTokens / totalRef) * 100));
         if (w <= 0) return;
         const seg = el('div', {
@@ -871,19 +937,22 @@ function renderMonitorView(root, snap, t) {
       });
     }
 
+    const cacheHitSuffix = typeof effectiveCacheHitRate === 'number'
+      ? ` (${effectiveCacheHitRate.toFixed(1)}%)`
+      : '';
     const usageEl = hasUsage
       ? el('div', {
           className: 'usage-summary-row',
-          textContent: `${t.usageSummary}: ${t.usageInput} ${snap.context.usage.inputTokens.toLocaleString()} · ${t.usageOutput} ${snap.context.usage.outputTokens.toLocaleString()} · ${t.usageThinking} ${snap.context.usage.thinkingOutputTokens.toLocaleString()} · ${t.usageCache} ${snap.context.usage.cacheReadTokens.toLocaleString()}`
+          textContent: `${t.usageSummary}: ${t.usageInput} ${(Number(effectiveUsage.inputTokens || 0) || 0).toLocaleString()} · ${t.usageOutput} ${(Number(effectiveUsage.outputTokens || 0) || 0).toLocaleString()} · ${t.usageThinking} ${(Number(effectiveUsage.thinkingOutputTokens || 0) || 0).toLocaleString()} · ${t.usageCache} ${(Number(effectiveUsage.cacheReadTokens || 0) || 0).toLocaleString()}${cacheHitSuffix}`
         })
       : null;
 
     const details = el('details', { className: 'breakdown-card' }, [
-      el('summary', { textContent: `${t.tokenBreakdownTitle} (${snap.context.totalInput.toLocaleString()} / ${snap.context.effectiveCeiling.toLocaleString()})` }),
+      el('summary', { textContent: `${t.tokenBreakdownTitle} (${summaryTotalInput.toLocaleString()} / ${summaryCeiling.toLocaleString()})` }),
       stackedBar,
-      ...(snap.context.tokenBreakdown || []).map((g, idx) => {
-        const pct = snap.context.effectiveCeiling > 0
-          ? Math.min(100, (g.numTokens / snap.context.effectiveCeiling) * 100).toFixed(1)
+      ...effectiveBreakdown.map((g, idx) => {
+        const pct = summaryCeiling > 0
+          ? Math.min(100, (g.numTokens / summaryCeiling) * 100).toFixed(1)
           : '0.0';
         const dot = el('span', { className: 'breakdown-dot' });
         dot.style.background = palette[idx % palette.length];
@@ -894,6 +963,10 @@ function renderMonitorView(root, snap, t) {
       }),
       usageEl
     ]);
+    details.open = Boolean(state.breakdownOpen);
+    details.addEventListener('toggle', () => {
+      if (details.isConnected) state.breakdownOpen = details.open;
+    });
     root.appendChild(details);
   }
 }
@@ -1111,6 +1184,10 @@ function renderEditorDrawer(root, snap, t) {
     advRow,
     impExpRow
   ]);
+  advDetails.open = Boolean(state.advDetailsOpen);
+  advDetails.addEventListener('toggle', () => {
+    if (advDetails.isConnected) state.advDetailsOpen = advDetails.open;
+  });
   drawer.appendChild(advDetails);
   root.appendChild(drawer);
 
@@ -1260,7 +1337,7 @@ function render() {
       const nextLang = e.target.value;
       if (!state.editMode) {
         state.editLang = nextLang;
-        await saveConfigAction('save-panel');
+        await saveConfigAction('save-lang');
         await callToolSafe('statusline_dashboard', getDashboardArgs({ forceRefresh: true }));
       } else {
         if (nextLang !== state.editLang) {
@@ -1384,7 +1461,7 @@ function startLocalCountdownTicker() {
 app.ontoolinput = () => {};
 app.ontoolresult = (result) => {
   if (isDashboardSnapshot(result?.structuredContent)) {
-    state.snapshot = result.structuredContent;
+    applyIncomingSnapshot(result.structuredContent);
     if (!state.editMode) syncEditDraftFromSnapshot(state.snapshot);
     scheduleAutoRefresh();
     render();

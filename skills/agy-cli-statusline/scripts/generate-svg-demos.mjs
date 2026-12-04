@@ -177,8 +177,9 @@ function getScenarios(lang) {
     gitBranch: 'main',
     cliVersion: 'v1.5.10',
     appVersion: 'v2.34.0',
-    pluginVersion: 'v2.1.4',
+    pluginVersion: 'v2.2.0',
     conversationIdShort: '557d1ccd',
+    conversationTitle: '',
     sandboxEnabled: false,
     sandboxAllowNet: false,
     sandboxStatusVal: isZhTw ? '關閉' : (isZhCn ? '关闭' : (isJp ? 'オフ' : 'off'))
@@ -192,6 +193,9 @@ function getScenarios(lang) {
     contextBarVal: renderBarGraph(0, 10, '\x1b[38;2;87;202;255m'),
     tokenCount: '\x1b[38;2;87;202;255m0\x1b[0m / 256.0k',
     tokenBarVal: renderBarGraph(0, 10, '\x1b[38;2;87;202;255m'),
+    cacheHitRateColor: '\x1b[90m',
+    cacheHitRateVal: '--',
+    cacheHitRateBarVal: '\x1b[90m[░░░░░░░░░░]\x1b[0m',
     quotaColor: '\x1b[38;2;87;202;255m',
     quotaVal: '100%',
     quotaBarVal: renderBarGraph(100, 10, '\x1b[38;2;87;202;255m'),
@@ -220,6 +224,9 @@ function getScenarios(lang) {
     contextBarVal: renderBarGraph(18.5, 10, '\x1b[38;2;87;202;255m'),
     tokenCount: '\x1b[38;2;87;202;255m47.4k\x1b[0m / 256.0k',
     tokenBarVal: renderBarGraph(18.5, 10, '\x1b[38;2;87;202;255m'),
+    cacheHitRateColor: '\x1b[38;2;87;202;255m',
+    cacheHitRateVal: '94.4%',
+    cacheHitRateBarVal: renderBarGraph(94.4, 10, '\x1b[38;2;87;202;255m'),
     quotaColor: '\x1b[38;2;87;202;255m',
     quotaVal: '86%',
     quotaBarVal: renderBarGraph(86, 10, '\x1b[38;2;87;202;255m'),
@@ -253,9 +260,9 @@ const WIZARD_META = {
     pagers: [
       '⎿ 分頁進度：[ 第 1 / 5 頁 ] · 已選取 5 項指標',
       '⎿ 分頁進度：[ 第 2 / 5 頁 ] · 累計選取 15 項指標',
-      '⎿ 分頁進度：[ 第 3 / 5 頁 ] · 累計選取 19 項指標',
-      '⎿ 分頁進度：[ 第 4 / 5 頁 ] · 累計選取 24 項指標',
-      '★ 全部五大分類共 36 項指標已全數選取完成！'
+      '⎿ 分頁進度：[ 第 3 / 5 頁 ] · 累計選取 21 項指標',
+      '⎿ 分頁進度：[ 第 4 / 5 頁 ] · 累計選取 26 項指標',
+      '★ 全部五大分類共 39 項指標已全數選取完成！'
     ],
     navHints: [
       'Space 勾選/取消 · Enter 進入下一分頁 (2/5 額度計費) · 終端機分頁免滾動零截斷',
@@ -271,9 +278,9 @@ const WIZARD_META = {
     pagers: [
       '⎿ 分页进度：[ 第 1 / 5 页 ] · 已选取 5 项指标',
       '⎿ 分页进度：[ 第 2 / 5 页 ] · 累计选取 15 项指标',
-      '⎿ 分页进度：[ 第 3 / 5 页 ] · 累计选取 19 项指标',
-      '⎿ 分页进度：[ 第 4 / 5 页 ] · 累计选取 24 项指标',
-      '★ 全部五大分类共 36 项指标已全数选取完成！'
+      '⎿ 分页进度：[ 第 3 / 5 页 ] · 累计选取 21 项指标',
+      '⎿ 分页进度：[ 第 4 / 5 页 ] · 累计选取 26 项指标',
+      '★ 全部五大分类共 39 项指标已全数选取完成！'
     ],
     navHints: [
       'Space 勾选/取消 · Enter 进入下一分页 (2/5 额度计费) · 终端分页免滚动零截断',
@@ -289,9 +296,9 @@ const WIZARD_META = {
     pagers: [
       '⎿ ページ進捗：[ 第 1 / 5 ページ ] · 5 項目を選択中',
       '⎿ ページ進捗：[ 第 2 / 5 ページ ] · 累計 15 項目を選択中',
-      '⎿ ページ進捗：[ 第 3 / 5 ページ ] · 累計 19 項目を選択中',
-      '⎿ ページ進捗：[ 第 4 / 5 ページ ] · 累計 24 項目を選択中',
-      '★ 全 5 カテゴリ 36 指標の一括選択が完了しました！'
+      '⎿ ページ進捗：[ 第 3 / 5 ページ ] · 累計 21 項目を選択中',
+      '⎿ ページ進捗：[ 第 4 / 5 ページ ] · 累計 26 項目を選択中',
+      '★ 全 5 カテゴリ 39 指標の一括選択が完了しました！'
     ],
     navHints: [
       'Space 選択/解除 · Enter 次のカテゴリ (2/5 クォータ) · スクロール不要',
@@ -307,9 +314,9 @@ const WIZARD_META = {
     pagers: [
       '⎿ Wizard pager: [ Page 1 / 5 ] · 5 metrics selected',
       '⎿ Wizard pager: [ Page 2 / 5 ] · 15 metrics selected cumulatively',
-      '⎿ Wizard pager: [ Page 3 / 5 ] · 19 metrics selected cumulatively',
-      '⎿ Wizard pager: [ Page 4 / 5 ] · 24 metrics selected cumulatively',
-      '★ All 36 indicators across 5 categories successfully selected!'
+      '⎿ Wizard pager: [ Page 3 / 5 ] · 21 metrics selected cumulatively',
+      '⎿ Wizard pager: [ Page 4 / 5 ] · 26 metrics selected cumulatively',
+      '★ All 39 indicators across 5 categories successfully selected!'
     ],
     navHints: [
       'Space Toggle · Enter Next category (2/5 Quota) · Eliminates scroll truncation',
@@ -364,9 +371,9 @@ export function generateDemoSvg(lang) {
       '① 執行設定指令與語系選擇 · /antigravity-cli-statusline:agy-cli-statusline 啟動精靈',
       '② 指標分頁勾選 (1/5 模型與代理) · 勾選 model-name, agent-profile, agent-state, mode',
       '③ 指標分頁勾選 (2/5 額度計費帳號) · 勾選 5小時/每週額度、長條圖與時間等 10 項',
-      '④ 指標分頁勾選 (3/5 脈絡與權杖) · 勾選脈絡消耗比例、脈絡長條圖、精確權杖數與長條圖',
+      '④ 指標分頁勾選 (3/5 脈絡與權杖) · 勾選脈絡比例、權杖數、快取命中率與對應長條圖等 6 項',
       '⑤ 指標分頁勾選 (4/5 工作區與版控) · 勾選專案短/完整路徑、Git 分支、未提交變更與 VCS 類型',
-      '⑥ 指標分頁勾選 (5/5 系統與背景任務) · 勾選 RAM、Agy CLI 版本、狀態列版本與更新提醒、子代理與產出等 11 項',
+      '⑥ 指標分頁勾選 (5/5 系統與背景任務) · 勾選 RAM、Agy CLI 版本、狀態列版本與更新提醒、子代理與產出等 13 項',
       '⑦ 手動排序與個別樣式 Write-in · 支援 e: 指定 Emoji 圖示、n/n,n 換行排版',
       '⑧ 設定部署完成與即時熱重載 · 三層 settings.json 同步，立即呈現 10 列自訂狀態列',
       '⑨ 完整狀態列即時遙測運作 · 依指定排序即時追蹤長條圖、權杖用量與子代理'
@@ -376,9 +383,9 @@ export function generateDemoSvg(lang) {
         '① 执行设置指令与语言选择 · 执行 /antigravity-cli-statusline:agy-cli-statusline 启动向导',
         '② 指标分页勾选 (1/5 模型与代理) · 勾选 model-name, agent-profile, agent-state, mode',
         '③ 指标分页勾选 (2/5 额度计费账号) · 勾选 5小时/每周额度、长条图与时间等 10 项',
-        '④ 指标分页勾选 (3/5 上下文与令牌) · 勾选上下文消耗比例、上下文长条图、精确令牌数与长条图',
+        '④ 指标分页勾选 (3/5 上下文与令牌) · 勾选上下文比例、令牌数、缓存命中率与长条图等 6 项',
         '⑤ 指标分页勾选 (4/5 工作区与版控) · 勾选项目短/完整路径、Git 分支、未提交变更与 VCS 类型',
-        '⑥ 指标分页勾选 (5/5 系统与后台任务) · 勾选 RAM、Agy CLI 版本、状态栏版本与更新提醒、子代理与产出等 11 项',
+        '⑥ 指标分页勾选 (5/5 系统与后台任务) · 勾选 RAM、Agy CLI 版本、状态栏版本与更新提醒、子代理与产出等 13 项',
         '⑦ 手动排序与个别样式 Write-in · 支持 e: 指定 Emoji 图标、n/n,n 换行排版',
         '⑧ 设置部署与即时热重载 · 三层 settings.json 同步，立即呈现 10 列自订状态栏',
         '⑨ 完整状态栏即时遥测运作 · 依指定排序即时追踪长条图、令牌用量与子代理'
@@ -388,9 +395,9 @@ export function generateDemoSvg(lang) {
           '① 設定コマンド実行と言語選択 · /antigravity-cli-statusline:agy-cli-statusline でウィザード起動',
           '② 指標ウィザード (1/5 モデルとエージェント) · model-name, agent-profile, agent-state, mode を選択',
           '③ 指標ウィザード (2/5 クォータ・請求) · 5時間/週間クォータ、バー、時刻など10項目',
-          '④ 指標ウィザード (3/5 コンテキスト・トークン) · コンテキスト使用率・バー、トークン数・バーを選択',
+          '④ 指標ウィザード (3/5 コンテキスト・トークン) · コンテキスト使用率・トークン・キャッシュ命中率・バー 6 項目',
           '⑤ 指標ウィザード (4/5 ワークスペース・VCS) · プロジェクトパス、Gitブランチ、未コミット変更、VCS種別',
-          '⑥ 指標ウィザード (5/5 システム・タスク) · メモリ、CLI/ステータスライン版・更新通知、会話ID、サブ代理等11項目',
+          '⑥ 指標ウィザード (5/5 システム・タスク) · メモリ、CLI/ステータスライン版・更新通知、会話ID、サブ代理等13項目',
           '⑦ 並び順・スタイル直接入力 · e: 接頭辞で絵文字指定、n/n,n で自在に改行',
           '⑧ 設定の反映と即時ホットリロード · 3 層 settings.json 同期、10 列レイアウト即時適用',
           '⑨ リアルタイムテレメトリ稼働 · 指定順序でプログレスバー、トークン、サブ代理を追跡'
@@ -399,9 +406,9 @@ export function generateDemoSvg(lang) {
           '① Run Command & Select Language · Launch wizard with /antigravity-cli-statusline:agy-cli-statusline',
           '② Indicator Selection (1/5 Model & Agent) · Select model-name, agent-profile, agent-state, mode',
           '③ Indicator Selection (2/5 Quota & Billing) · Select 5-hr/weekly quotas, bars & reset times (10 items)',
-          '④ Indicator Selection (3/5 Context & Tokens) · Select context used %, context bar, token count & bar',
+          '④ Indicator Selection (3/5 Context & Tokens) · Select context, token count, cache hit rate & bars (6 items)',
           '⑤ Indicator Selection (4/5 Workspace & VCS) · Select project path, full path, Git branch, dirty status & VCS type',
-          '⑥ Indicator Selection (5/5 System & Tasks) · Select RAM, Agy CLI & statusline version & update, subagents & artifacts (11 items)',
+          '⑥ Indicator Selection (5/5 System & Tasks) · Select RAM, Agy CLI & statusline version & update, subagents & artifacts (13 items)',
           '⑦ Custom Order & Styles Write-in · Supports e: for Emoji, text styles, and n/n,n line breaks',
           '⑧ Config Deployment & Hot Reload · Sync 3-tier settings.json & activate 10-row statusline',
           '⑨ Live Telemetry Statusline in Action · Real-time tracking of bars, tokens, and subagents'
@@ -517,14 +524,14 @@ ${optionLines}
   const termContentF6 = isZhTw
     ? `  <!-- 3-Column Reference Table & Question 3: Manual Order & Styles Write-in -->
   <text x="24" y="156" fill="#8b949e">📋</text>
-  <text x="44" y="156" fill="#c9d1d9" font-weight="700">目前已選取的狀態列指標（共 36 項）</text>
+  <text x="44" y="156" fill="#c9d1d9" font-weight="700">目前已選取的狀態列指標（共 39 項）</text>
   <text x="290" y="156" fill="#8b949e">— 於 Write-in 輸入自訂順序（e: 為 Emoji，n 為換行，n,n 為空白行）：</text>
   
   <text x="24" y="174" fill="#383e5a">┌────┬────────────────────────┬────┬────────────────────────┬────┬────────────────────────┐</text>
-  <text x="24" y="192" fill="#c9d1d9">│ <tspan fill="#57caff" font-weight="700"> 1</tspan> │ 🤖 模型 (model-name)   │ <tspan fill="#57caff" font-weight="700">13</tspan> │ 🗓️ 每週時間 (time)     │ <tspan fill="#57caff" font-weight="700">25</tspan> │ 💾 記憶體量 (memory)   │</text>
-  <text x="24" y="210" fill="#c9d1d9">│ <tspan fill="#57caff" font-weight="700"> 2</tspan> │ 🪪 代理 (profile)      │ <tspan fill="#57caff" font-weight="700">14</tspan> │ 💎 訂閱方案 (plan)     │ <tspan fill="#57caff" font-weight="700">26</tspan> │ 🚀 Agy CLI (cli-ver)   │</text>
-  <text x="24" y="228" fill="#c9d1d9">│ <tspan fill="#57caff" font-weight="700"> 3</tspan> │ ⚡ 狀態 (agent-state)  │ <tspan fill="#57caff" font-weight="700">15</tspan> │ 📧 帳號信箱 (email)    │ <tspan fill="#57caff" font-weight="700">27</tspan> │ 💬 對話 ID (conv-id)   │</text>
-  <text x="24" y="246" fill="#c9d1d9">│ <tspan fill="#57caff" font-weight="700"> 4</tspan> │ ⚙️ 模式 (mode)         │ <tspan fill="#57caff" font-weight="700">16</tspan> │ 🧠 脈絡比例 (ctx)      │ <tspan fill="#57caff" font-weight="700">28</tspan> │ 🛡️ 沙盒狀態 (sandbox)  │</text>
+  <text x="24" y="192" fill="#c9d1d9">│ <tspan fill="#57caff" font-weight="700"> 1</tspan> │ 🤖 模型 (model-name)   │ <tspan fill="#57caff" font-weight="700">14</tspan> │ 💎 訂閱方案 (plan)     │ <tspan fill="#57caff" font-weight="700">27</tspan> │ 💾 記憶體量 (memory)   │</text>
+  <text x="24" y="210" fill="#c9d1d9">│ <tspan fill="#57caff" font-weight="700"> 2</tspan> │ 🪪 代理 (profile)      │ <tspan fill="#57caff" font-weight="700">15</tspan> │ 📧 帳號信箱 (email)    │ <tspan fill="#57caff" font-weight="700">28</tspan> │ 🚀 Agy CLI (cli-ver)   │</text>
+  <text x="24" y="228" fill="#c9d1d9">│ <tspan fill="#57caff" font-weight="700"> 3</tspan> │ ⚡ 狀態 (agent-state)  │ <tspan fill="#57caff" font-weight="700">16</tspan> │ 🧠 脈絡比例 (ctx)      │ <tspan fill="#57caff" font-weight="700">29</tspan> │ 💬 對話 ID (conv-id)   │</text>
+  <text x="24" y="246" fill="#c9d1d9">│ <tspan fill="#57caff" font-weight="700"> 4</tspan> │ ⚙️ 模式 (mode)         │ <tspan fill="#57caff" font-weight="700">17</tspan> │ 🧠 脈絡長條圖 (bar)    │ <tspan fill="#57caff" font-weight="700">30</tspan> │ 📝 對話標題 (title)    │</text>
   <text x="24" y="264" fill="#383e5a">└────┴────────────────────────┴────┴────────────────────────┴────┴────────────────────────┘</text>
 
   <text x="24" y="290" fill="#57caff" font-weight="700">?</text>
@@ -540,14 +547,14 @@ ${optionLines}
     : (isZhCn
       ? `  <!-- 3-Column Reference Table & Question 3: Manual Order & Styles Write-in -->
   <text x="24" y="156" fill="#8b949e">📋</text>
-  <text x="44" y="156" fill="#c9d1d9" font-weight="700">目前已选取的状态栏指标（共 36 项）</text>
+  <text x="44" y="156" fill="#c9d1d9" font-weight="700">目前已选取的状态栏指标（共 39 项）</text>
   <text x="290" y="156" fill="#8b949e">— 于 Write-in 输入自定义顺序（e: 为 Emoji，n 为换行，n,n 为空白行）：</text>
   
   <text x="24" y="174" fill="#383e5a">┌────┬────────────────────────┬────┬────────────────────────┬────┬────────────────────────┐</text>
-  <text x="24" y="192" fill="#c9d1d9">│ <tspan fill="#57caff" font-weight="700"> 1</tspan> │ 🤖 模型 (model-name)   │ <tspan fill="#57caff" font-weight="700">13</tspan> │ 🗓️ 每周时间 (time)     │ <tspan fill="#57caff" font-weight="700">25</tspan> │ 💾 内存用量 (memory)   │</text>
-  <text x="24" y="210" fill="#c9d1d9">│ <tspan fill="#57caff" font-weight="700"> 2</tspan> │ 🪪 代理 (profile)      │ <tspan fill="#57caff" font-weight="700">14</tspan> │ 💎 订阅计划 (plan)     │ <tspan fill="#57caff" font-weight="700">26</tspan> │ 🚀 Agy CLI (cli-ver)   │</text>
-  <text x="24" y="228" fill="#c9d1d9">│ <tspan fill="#57caff" font-weight="700"> 3</tspan> │ ⚡ 状态 (agent-state)  │ <tspan fill="#57caff" font-weight="700">15</tspan> │ 📧 账号邮箱 (email)    │ <tspan fill="#57caff" font-weight="700">27</tspan> │ 💬 对话 ID (conv-id)   │</text>
-  <text x="24" y="246" fill="#c9d1d9">│ <tspan fill="#57caff" font-weight="700"> 4</tspan> │ ⚙️ 模式 (mode)         │ <tspan fill="#57caff" font-weight="700">16</tspan> │ 🧠 上下文 (context)    │ <tspan fill="#57caff" font-weight="700">28</tspan> │ 🛡️ 沙箱状态 (sandbox)  │</text>
+  <text x="24" y="192" fill="#c9d1d9">│ <tspan fill="#57caff" font-weight="700"> 1</tspan> │ 🤖 模型 (model-name)   │ <tspan fill="#57caff" font-weight="700">14</tspan> │ 💎 订阅计划 (plan)     │ <tspan fill="#57caff" font-weight="700">27</tspan> │ 💾 内存用量 (memory)   │</text>
+  <text x="24" y="210" fill="#c9d1d9">│ <tspan fill="#57caff" font-weight="700"> 2</tspan> │ 🪪 代理 (profile)      │ <tspan fill="#57caff" font-weight="700">15</tspan> │ 📧 账号邮箱 (email)    │ <tspan fill="#57caff" font-weight="700">28</tspan> │ 🚀 Agy CLI (cli-ver)   │</text>
+  <text x="24" y="228" fill="#c9d1d9">│ <tspan fill="#57caff" font-weight="700"> 3</tspan> │ ⚡ 状态 (agent-state)  │ <tspan fill="#57caff" font-weight="700">16</tspan> │ 🧠 上下文 (context)    │ <tspan fill="#57caff" font-weight="700">29</tspan> │ 💬 对话 ID (conv-id)   │</text>
+  <text x="24" y="246" fill="#c9d1d9">│ <tspan fill="#57caff" font-weight="700"> 4</tspan> │ ⚙️ 模式 (mode)         │ <tspan fill="#57caff" font-weight="700">17</tspan> │ 🧠 上下文条 (ctx-bar)  │ <tspan fill="#57caff" font-weight="700">30</tspan> │ 📝 对话标题 (title)    │</text>
   <text x="24" y="264" fill="#383e5a">└────┴────────────────────────┴────┴────────────────────────┴────┴────────────────────────┘</text>
 
   <text x="24" y="290" fill="#57caff" font-weight="700">?</text>
@@ -563,14 +570,14 @@ ${optionLines}
       : (isJp
         ? `  <!-- 3-Column Reference Table & Question 3: Manual Order & Styles Write-in -->
   <text x="24" y="156" fill="#8b949e">📋</text>
-  <text x="44" y="156" fill="#c9d1d9" font-weight="700">現在選択中の指標（全 36 項目）</text>
+  <text x="44" y="156" fill="#c9d1d9" font-weight="700">現在選択中の指標（全 39 項目）</text>
   <text x="280" y="156" fill="#8b949e">— 下の Write-in に並び順を入力（e: で絵文字、n で改行、n,n で空行）：</text>
   
   <text x="24" y="174" fill="#383e5a">┌────┬────────────────────────┬────┬────────────────────────┬────┬────────────────────────┐</text>
-  <text x="24" y="192" fill="#c9d1d9">│ <tspan fill="#57caff" font-weight="700"> 1</tspan> │ 🤖 モデル (model-name) │ <tspan fill="#57caff" font-weight="700">13</tspan> │ 🗓️ 週間時刻 (time)     │ <tspan fill="#57caff" font-weight="700">25</tspan> │ 💾 メモリ (memory)     │</text>
-  <text x="24" y="210" fill="#c9d1d9">│ <tspan fill="#57caff" font-weight="700"> 2</tspan> │ 🪪 プロファイル (prof) │ <tspan fill="#57caff" font-weight="700">14</tspan> │ 💎 プラン (plan)       │ <tspan fill="#57caff" font-weight="700">26</tspan> │ 🚀 Agy CLI (cli-ver)   │</text>
-  <text x="24" y="228" fill="#c9d1d9">│ <tspan fill="#57caff" font-weight="700"> 3</tspan> │ ⚡ 状態 (agent-state)  │ <tspan fill="#57caff" font-weight="700">15</tspan> │ 📧 メール (email)      │ <tspan fill="#57caff" font-weight="700">27</tspan> │ 💬 会話番号 (conv-id)  │</text>
-  <text x="24" y="246" fill="#c9d1d9">│ <tspan fill="#57caff" font-weight="700"> 4</tspan> │ ⚙️ モード (mode)       │ <tspan fill="#57caff" font-weight="700">16</tspan> │ 🧠 コンテキスト (ctx)  │ <tspan fill="#57caff" font-weight="700">28</tspan> │ 🛡️ サンド (sandbox)    │</text>
+  <text x="24" y="192" fill="#c9d1d9">│ <tspan fill="#57caff" font-weight="700"> 1</tspan> │ 🤖 モデル (model-name) │ <tspan fill="#57caff" font-weight="700">14</tspan> │ 💎 プラン (plan)       │ <tspan fill="#57caff" font-weight="700">27</tspan> │ 💾 メモリ (memory)     │</text>
+  <text x="24" y="210" fill="#c9d1d9">│ <tspan fill="#57caff" font-weight="700"> 2</tspan> │ 🪪 プロファイル (prof) │ <tspan fill="#57caff" font-weight="700">15</tspan> │ 📧 メール (email)      │ <tspan fill="#57caff" font-weight="700">28</tspan> │ 🚀 Agy CLI (cli-ver)   │</text>
+  <text x="24" y="228" fill="#c9d1d9">│ <tspan fill="#57caff" font-weight="700"> 3</tspan> │ ⚡ 状態 (agent-state)  │ <tspan fill="#57caff" font-weight="700">16</tspan> │ 🧠 コンテキスト (ctx)  │ <tspan fill="#57caff" font-weight="700">29</tspan> │ 💬 会話番号 (conv-id)  │</text>
+  <text x="24" y="246" fill="#c9d1d9">│ <tspan fill="#57caff" font-weight="700"> 4</tspan> │ ⚙️ モード (mode)       │ <tspan fill="#57caff" font-weight="700">17</tspan> │ 🧠 使用バー (ctx-bar)  │ <tspan fill="#57caff" font-weight="700">30</tspan> │ 📝 タイトル (title)    │</text>
   <text x="24" y="264" fill="#383e5a">└────┴────────────────────────┴────┴────────────────────────┴────┴────────────────────────┘</text>
 
   <text x="24" y="290" fill="#57caff" font-weight="700">?</text>
@@ -585,14 +592,14 @@ ${optionLines}
   <text x="24" y="422" fill="#6e7681">指定された順序とスタイルに基づき、10 列の高密度ステータスラインを自動構築</text>`
         : `  <!-- 3-Column Reference Table & Question 3: Manual Order & Styles Write-in -->
   <text x="24" y="156" fill="#8b949e">📋</text>
-  <text x="44" y="156" fill="#c9d1d9" font-weight="700">Currently Selected Metrics (Total 36)</text>
+  <text x="44" y="156" fill="#c9d1d9" font-weight="700">Currently Selected Metrics (Total 39)</text>
   <text x="330" y="156" fill="#8b949e">— Enter custom order below (e: for Emoji, n for newline):</text>
   
   <text x="24" y="174" fill="#383e5a">┌────┬────────────────────────┬────┬────────────────────────┬────┬────────────────────────┐</text>
-  <text x="24" y="192" fill="#c9d1d9">│ <tspan fill="#57caff" font-weight="700"> 1</tspan> │ 🤖 Model (model-name)  │ <tspan fill="#57caff" font-weight="700">13</tspan> │ 🗓️ Weekly Time (time)  │ <tspan fill="#57caff" font-weight="700">25</tspan> │ 💾 Memory (memory)     │</text>
-  <text x="24" y="210" fill="#c9d1d9">│ <tspan fill="#57caff" font-weight="700"> 2</tspan> │ 🪪 Profile (profile)   │ <tspan fill="#57caff" font-weight="700">14</tspan> │ 💎 Plan Tier (plan)    │ <tspan fill="#57caff" font-weight="700">26</tspan> │ 🚀 Agy CLI (cli-ver)   │</text>
-  <text x="24" y="228" fill="#c9d1d9">│ <tspan fill="#57caff" font-weight="700"> 3</tspan> │ ⚡ State (agent-state) │ <tspan fill="#57caff" font-weight="700">15</tspan> │ 📧 Email (email)       │ <tspan fill="#57caff" font-weight="700">27</tspan> │ 💬 Conv ID (conv-id)   │</text>
-  <text x="24" y="246" fill="#c9d1d9">│ <tspan fill="#57caff" font-weight="700"> 4</tspan> │ ⚙️ Mode (mode)         │ <tspan fill="#57caff" font-weight="700">16</tspan> │ 🧠 Context (ctx)       │ <tspan fill="#57caff" font-weight="700">28</tspan> │ 🛡️ Sandbox (sandbox)   │</text>
+  <text x="24" y="192" fill="#c9d1d9">│ <tspan fill="#57caff" font-weight="700"> 1</tspan> │ 🤖 Model (model-name)  │ <tspan fill="#57caff" font-weight="700">14</tspan> │ 💎 Plan Tier (plan)    │ <tspan fill="#57caff" font-weight="700">27</tspan> │ 💾 Memory (memory)     │</text>
+  <text x="24" y="210" fill="#c9d1d9">│ <tspan fill="#57caff" font-weight="700"> 2</tspan> │ 🪪 Profile (profile)   │ <tspan fill="#57caff" font-weight="700">15</tspan> │ 📧 Email (email)       │ <tspan fill="#57caff" font-weight="700">28</tspan> │ 🚀 Agy CLI (cli-ver)   │</text>
+  <text x="24" y="228" fill="#c9d1d9">│ <tspan fill="#57caff" font-weight="700"> 3</tspan> │ ⚡ State (agent-state) │ <tspan fill="#57caff" font-weight="700">16</tspan> │ 🧠 Context (ctx)       │ <tspan fill="#57caff" font-weight="700">29</tspan> │ 💬 Conv ID (conv-id)   │</text>
+  <text x="24" y="246" fill="#c9d1d9">│ <tspan fill="#57caff" font-weight="700"> 4</tspan> │ ⚙️ Mode (mode)         │ <tspan fill="#57caff" font-weight="700">17</tspan> │ 🧠 Ctx Bar (ctx-bar)   │ <tspan fill="#57caff" font-weight="700">30</tspan> │ 📝 Session (title)     │</text>
   <text x="24" y="264" fill="#383e5a">└────┴────────────────────────┴────┴────────────────────────┴────┴────────────────────────┘</text>
 
   <text x="24" y="290" fill="#57caff" font-weight="700">?</text>

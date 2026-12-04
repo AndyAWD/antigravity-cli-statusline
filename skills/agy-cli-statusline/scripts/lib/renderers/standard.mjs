@@ -34,6 +34,7 @@ export function preprocessAdjacentItems(items, itemStyles = undefined, defaultSt
 export function renderStatusLine(footerItems, activeDict, termWidth, fallbackModel, itemStyles = undefined, defaultStyle = 'text', extraLines = []) {
   const lines = [];
   let currentLine = '';
+  let rowSkippedEmpty = false;
   const processedItems = preprocessAdjacentItems(footerItems || [], itemStyles, defaultStyle);
 
   for (let i = 0; i < processedItems.length; i++) {
@@ -42,14 +43,19 @@ export function renderStatusLine(footerItems, activeDict, termWidth, fallbackMod
       if (currentLine !== '') {
         lines.push(currentLine);
         currentLine = '';
-      } else {
+      } else if (!rowSkippedEmpty) {
         lines.push(' ');
       }
+      rowSkippedEmpty = false;
       continue;
     }
 
     const text = activeDict ? activeDict[item] : '';
-    if (!text) continue;
+    if (!text) {
+      rowSkippedEmpty = true;
+      continue;
+    }
+    rowSkippedEmpty = false;
 
     if (text.includes('\n')) {
       if (currentLine !== '') {

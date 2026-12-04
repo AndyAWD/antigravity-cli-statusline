@@ -3,12 +3,19 @@ import { basename, join } from 'path';
 import os from 'os';
 import { DEFAULT_COMPACTION_THRESHOLD } from '../core/constants.mjs';
 import { readJsonSafeAsync } from '../core/fs-utils.mjs';
-import { formatTokens, normalizeLanguage, safeGetCount, sanitizeConversationId } from '../core/normalize.mjs';
+import { formatTokens, isDifferentAccount, normalizeLanguage, safeGetCount, sanitizeConversationId } from '../core/normalize.mjs';
 import { resolveInstalledPluginVersionAsync } from '../core/plugin-manifest.mjs';
 import { runCmdDetailedAsync, withTimeout } from '../core/process-utils.mjs';
 import { formatVersionTag } from '../core/semver.mjs';
 import { getSettingsAsync, resolveProjectPath } from '../core/settings.mjs';
-import { RESET, getColorByPercentage, renderBarGraph } from '../renderers/ansi.mjs';
+import {
+  GRAY,
+  RESET,
+  getColorByPercentage,
+  renderBarGraph,
+  sanitizeConversationTitle,
+  truncateToDisplayWidth
+} from '../renderers/ansi.mjs';
 import { isOrchestratorModelName, resolveActiveRuntimeModelAsync, resolveOrchestratorWrapperDisplayName } from './runtime-model.mjs';
 import { formatAbsoluteResetTime, formatResetTime } from './time-format.mjs';
 import { resolveInstalledAppVersionAsync, resolveInstalledCliVersionAsync } from './versions.mjs';
@@ -47,6 +54,18 @@ export async function getGitBranch(lang, projectPath, execFn = runCmdDetailedAsy
   const normLang = normalizeLanguage(lang);
   const noVcStr = normLang === 'zh-tw' ? '無版本控制' : (normLang === 'zh-cn' ? '无版本控制' : (normLang === 'jp' ? 'バージョン管理なし' : 'No VC'));
   try {
+    if (execFn === runCmdDetailedAsync) {
+      const cwd = (typeof projectPath === 'string' && projectPath) ? projectPath : process.cwd();
+      try {
+        const headRaw = await fs.readFile(join(cwd, '.git', 'HEAD'), 'utf8');
+        const headLine = headRaw.split(/\r?\n/)[0].trim();
+        if (headLine.startsWith('ref: refs/heads/')) {
+          const fastBranch = headLine.slice('ref: refs/heads/'.length).trim();
+          if (fastBranch) return fastBranch;
+        }
+      } catch (_) {}
+    }
+
     const res = await runGitAsync(execFn, 'git', ['branch', '--show-current'], projectPath);
     if (res.ok) {
       if (res.stdout) return res.stdout;
@@ -346,7 +365,7 @@ export function startIndependentProbes(meta, lang, options = {}) {
           ['artifacts', 'artifacts_count', 'artifact_count'],
           countersCachePath,
           async () => {
-            const rawConvId = sanitizeConversationId(meta?.conversation_id);
+            const rawConvId = sanitizeConversationId(meta?.conversation_id || meta?.session_id);
             if (rawConvId) {
               const brainDir = join(os.homedir(), '.gemini', 'antigravity-cli', 'brain', rawConvId);
               try {
@@ -457,13 +476,33 @@ export async function extractMetricsAsync(meta, lang, fallbackModel, cache, cach
   const tokenCount = `${tokenColor}${formatTokens(contextInfo.totalInput)}${RESET} / ${formatTokens(effectiveTokenMax)}`;
   const tokenBarVal = renderBarGraph(tokenPct, barLength, tokenColor);
 
+  const hasCacheHitRate = typeof contextInfo?.cacheHitRatePct === 'number' && Number.isFinite(contextInfo.cacheHitRatePct);
+  const cacheHitRatePct = hasCacheHitRate ? Math.min(100, Math.max(0, contextInfo.cacheHitRatePct)) : null;
+  const cacheHitRateColor = hasCacheHitRate ? getColorByPercentage(cacheHitRatePct) : GRAY;
+  const cacheHitRateVal = hasCacheHitRate ? `${cacheHitRatePct.toFixed(1)}%` : '--';
+  const cacheHitRateBarVal = hasCacheHitRate
+    ? renderBarGraph(cacheHitRatePct, barLength, cacheHitRateColor)
+    : `${GRAY}${renderBarGraph(0, barLength)}${RESET}`;
+
   const projectPath = resolveProjectPath(meta);
   const projectName = basename(projectPath) || projectPath;
   const projectFullPath = projectPath;
 
   // Account
-  const planTier = (cache && cache.planTier) ? cache.planTier : (meta?.plan_tier || meta?.account?.plan_tier || cachedAccount.planTier || unknownStr);
-  const accountEmail = (cache && cache.email) ? cache.email : (meta?.email || meta?.account?.email || cachedAccount.email || unknownStr);
+  const metaEmail = typeof (meta?.email || meta?.account?.email) === 'string'
+    ? (meta?.email || meta?.account?.email).trim()
+    : '';
+  const metaPlanTier = typeof (meta?.plan_tier || meta?.account?.plan_tier) === 'string'
+    ? (meta?.plan_tier || meta?.account?.plan_tier).trim()
+    : '';
+  const cacheMatchesMeta = !isDifferentAccount(cache?.email, metaEmail);
+  const effectiveCacheEmail = cacheMatchesMeta ? (cache?.email || '') : '';
+  const effectiveCachePlanTier = cacheMatchesMeta ? (cache?.planTier || '') : '';
+  const activeEmail = metaEmail || effectiveCacheEmail;
+  const cachedAccountMatches = !isDifferentAccount(cachedAccount?.email, activeEmail);
+  const fallbackCachedPlanTier = cachedAccountMatches ? cachedAccount?.planTier : '';
+  const planTier = metaPlanTier || effectiveCachePlanTier || fallbackCachedPlanTier || unknownStr;
+  const accountEmail = activeEmail || (cacheMatchesMeta ? (cachedAccount?.email || '') : '') || unknownStr;
 
   // Agent State
   const agentState = meta?.agent_state || 'idle';
@@ -511,7 +550,11 @@ export async function extractMetricsAsync(meta, lang, fallbackModel, cache, cach
     activeModelInfo
   ] = await Promise.all([
     independentProbesPromise,
-    withTimeout(activeModelPromise, 400, { isOrchestrator: false, modelName: '', rawModel: '', role: 'none', source: '' })
+    withTimeout(
+      activeModelPromise,
+      options?.activeModelTimeoutMs ?? 400,
+      { isOrchestrator: false, modelName: '', rawModel: '', role: 'none', source: '' }
+    )
   ]);
   const {
     gitBranch,
@@ -567,8 +610,20 @@ export async function extractMetricsAsync(meta, lang, fallbackModel, cache, cach
   if (!pluginVersion) {
     pluginVersion = unknownStr;
   }
-  const rawConvId = typeof meta?.conversation_id === 'string' ? meta.conversation_id : '';
+  const rawConvId = (typeof meta?.conversation_id === 'string' && meta.conversation_id)
+    ? meta.conversation_id
+    : (typeof meta?.session_id === 'string' ? meta.session_id : '');
   const conversationIdShort = rawConvId ? rawConvId.replace(/-/g, '').slice(0, 8) : unknownStr;
+  const rawConvTitle = typeof meta?.conversation_title === 'string' ? meta.conversation_title : '';
+  const cleanedConvTitle = sanitizeConversationTitle(rawConvTitle);
+  const explicitMaxTitleWidth = Number(options?.maxTitleWidth);
+  const termWidthOpt = Number(options?.termWidth);
+  const maxTitleWidth = (Number.isFinite(explicitMaxTitleWidth) && explicitMaxTitleWidth > 0)
+    ? Math.max(8, Math.floor(explicitMaxTitleWidth))
+    : ((Number.isFinite(termWidthOpt) && termWidthOpt > 0)
+        ? Math.max(12, Math.min(36, Math.floor(termWidthOpt) - 16))
+        : 36);
+  const conversationTitle = cleanedConvTitle ? truncateToDisplayWidth(cleanedConvTitle, maxTitleWidth) : '';
   let modeVal = (typeof meta?.cycle_mode === 'string' && meta.cycle_mode.trim())
     ? meta.cycle_mode.trim()
     : ((typeof meta?.mode === 'string' && meta.mode.trim()) ? meta.mode.trim() : 'default');
@@ -582,9 +637,10 @@ export async function extractMetricsAsync(meta, lang, fallbackModel, cache, cach
     countdownVal, gitBranch, projectName, projectFullPath, planTier, accountEmail,
     agentState, toolConfirmPending, pendingInputCount, backgroundTasksCount, subagentsCount,
     artifactsCount, vcsDirtyFlag, vcsDirtyGlyph, vcsDirtyLabel, vcsType, sandboxEnabled,
-    sandboxAllowNet, sandboxStatusVal, cliVersion, appVersion, pluginVersion, conversationIdShort, agentProfileName,
+    sandboxAllowNet, sandboxStatusVal, cliVersion, appVersion, pluginVersion, conversationIdShort, conversationTitle, agentProfileName,
     weeklyQuotaColor, weeklyQuotaVal, weeklyCountdownVal, mode,
     quotaResetTimeVal, weeklyResetTimeVal, quotaBarVal, weeklyQuotaBarVal, contextBarVal, tokenBarVal,
+    cacheHitRatePct, cacheHitRateColor, cacheHitRateVal, cacheHitRateBarVal,
     tokenColor,
     quotaPct, weeklyPct, usedPctNum: contextInfo.usedPctNum,
     totalInput: contextInfo.totalInput, effectiveTokenMax, rssMem,

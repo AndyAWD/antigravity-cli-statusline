@@ -19,10 +19,12 @@ import {
 import { resolveInstalledPluginVersionAsync } from '../../skills/agy-cli-statusline/scripts/lib/core/plugin-manifest.mjs';
 import { getSettingsAsync } from '../../skills/agy-cli-statusline/scripts/lib/core/settings.mjs';
 import {
+  computeCacheHitRatePure,
   extractModelCandidateKeys,
   resolveCatalogEntry,
   resolveContextMetricsPure
 } from '../../skills/agy-cli-statusline/scripts/lib/collectors/context.mjs';
+import { normalizeRawUsageFields } from '../../skills/agy-cli-statusline/scripts/lib/collectors/ls-rpc.mjs';
 import {
   fetchLatestPluginReleaseAsync,
   resolvePluginUpdateByTtlAsync
@@ -45,6 +47,7 @@ import {
   resolveWeeklyQuota
 } from '../../skills/agy-cli-statusline/scripts/lib/collectors/quota.mjs';
 import { buildI18nDict } from '../../skills/agy-cli-statusline/scripts/lib/metrics/i18n.mjs';
+import { sanitizeConversationTitle } from '../../skills/agy-cli-statusline/scripts/lib/renderers/ansi.mjs';
 import {
   ADJACENT_PAIRS,
   ALL_STANDARD_METRIC_IDS,
@@ -120,6 +123,8 @@ async function pathExistsAsync(targetPath) {
 
 async function computePureContextInfoAsync({
   runtimeTelemetry,
+  transcriptSummary = null,
+  isLiveTelemetry = false,
   cache,
   fallbackModel,
   meta,
@@ -136,11 +141,39 @@ async function computePureContextInfoAsync({
 
   const usageObj = runtimeTelemetry?.usage;
   const usageTotalInput = usageObj
-    ? (Number(usageObj.inputTokens || 0) || 0) + (Number(usageObj.cacheReadTokens || 0) || 0)
+    ? (Number(usageObj.inputTokens || 0) || 0) +
+      (Number(usageObj.cacheReadTokens || 0) || 0) +
+      (Number(usageObj.cacheCreationTokens || 0) || 0)
     : 0;
   const totalInput = Number(runtimeTelemetry?.estimatedTokensUsed || 0) > 0
     ? Number(runtimeTelemetry.estimatedTokensUsed)
     : usageTotalInput;
+
+  const lsHasCacheBreakdown = Boolean(usageObj && runtimeTelemetry?.hasCacheBreakdown !== false);
+  const lsCacheHit = lsHasCacheBreakdown ? computeCacheHitRatePure(usageObj) : computeCacheHitRatePure(null);
+  const transcriptUsage = transcriptSummary?.lastUsage || null;
+  const transcriptHit = transcriptUsage ? computeCacheHitRatePure(transcriptUsage) : computeCacheHitRatePure(null);
+
+  let useTranscript = false;
+  if (isLiveTelemetry && lsCacheHit.hasData) {
+    useTranscript = false;
+  } else if (lsCacheHit.hasData && transcriptHit.hasData) {
+    const transcriptTs = Number(transcriptSummary?.lastUsageTimestampMs || transcriptSummary?.mtimeMs || 0) || 0;
+    const cacheTs = Number(runtimeTelemetry?.usageUpdatedAt || runtimeTelemetry?.updatedAt || 0) || 0;
+    if (transcriptTs > cacheTs) {
+      useTranscript = true;
+    }
+  } else if (!lsCacheHit.hasData && transcriptHit.hasData) {
+    useTranscript = true;
+  }
+
+  const resolvedCacheHit = useTranscript
+    ? transcriptHit
+    : (lsCacheHit.hasData ? lsCacheHit : computeCacheHitRatePure(null));
+  const selectedUsage = useTranscript
+    ? transcriptUsage
+    : (lsCacheHit.hasData ? usageObj : (usageObj || null));
+  const effectiveUsage = selectedUsage ? normalizeRawUsageFields(selectedUsage) : null;
 
   const primaryModelKey = modelKeys[0] || '';
   const convStepKey = primaryModelKey || '_default';
@@ -192,7 +225,12 @@ async function computePureContextInfoAsync({
     contextSize: resolved.contextSize,
     effectiveTokenCeiling: resolved.effectiveTokenCeiling,
     usedPctNum: resolved.usedPctNum,
-    tokenPctNum: resolved.tokenPctNum
+    tokenPctNum: resolved.tokenPctNum,
+    cacheHitRatePct: resolvedCacheHit.cacheHitRatePct,
+    cacheReadTokens: resolvedCacheHit.cacheReadTokens,
+    uncachedInputTokens: resolvedCacheHit.uncachedInputTokens,
+    cacheCreationTokens: resolvedCacheHit.cacheCreationTokens,
+    effectiveUsage
   };
 }
 
@@ -239,11 +277,22 @@ export class StatuslineService {
 
   async _readPanelPreferencesAsync() {
     const p = path.join(this.pluginDataDir, 'panel-preferences.json');
-    const saved = await readJsonSafeAsync(p);
+    const [saved, st] = await Promise.all([
+      readJsonSafeAsync(p),
+      fsPromises.stat(p).catch(() => null)
+    ]);
+    const rawLang = (typeof saved?.langOverride === 'string' && saved.langOverride.trim())
+      ? normalizeLanguage(saved.langOverride)
+      : '';
+    const langOverride = SUPPORTED_LOCALES.includes(rawLang) ? rawLang : '';
+    const layoutSource = saved?.layoutSource === 'panel-only' ? 'panel-only' : '';
     return {
       version: 1,
       hasCustomLayout: Boolean(saved?.hasCustomLayout),
       layout: saved?.layout || null,
+      layoutSource,
+      langOverride,
+      prefsMtimeMs: (st && Number.isFinite(st.mtimeMs)) ? Math.round(st.mtimeMs) : 0,
       viewDensity: saved?.viewDensity === 'strip' ? 'strip' : 'cards',
       autoRefreshSec: [0, 5, 15, 30].includes(Number(saved?.autoRefreshSec)) ? Number(saved.autoRefreshSec) : 15,
       maskEmail: Boolean(saved?.maskEmail)
@@ -287,8 +336,11 @@ export class StatuslineService {
     );
     const shouldLoadCliSessions = path.resolve(cliSessionsPath) !== path.resolve(appSessionsPath);
 
+    const settingsSentinelDir = path.join(this.homeDir, '.gemini', '__no_workspace_sentinel__');
+
     const [
       panelPrefs,
+      baseCliSettings,
       hookSessionsData,
       cliHookSessionsData,
       brainSessions,
@@ -297,6 +349,7 @@ export class StatuslineService {
       appModelState
     ] = await Promise.all([
       this._readPanelPreferencesAsync(),
+      getSettingsAsync({ cwd: settingsSentinelDir }, { homeDir: this.homeDir }),
       readJsonSafeAsync(appSessionsPath),
       shouldLoadCliSessions ? readJsonSafeAsync(cliSessionsPath) : Promise.resolve(null),
       discoverRecentBrainSessionsAsync(this.homeDir, 15),
@@ -330,21 +383,27 @@ export class StatuslineService {
       });
     }
     const hookMap = {};
-    for (const sourceData of [cliHookSessionsData, hookSessionsData]) {
+    for (const [sourceProductHint, sourceData] of [
+      ['antigravity-cli', cliHookSessionsData],
+      ['', hookSessionsData]
+    ]) {
       const rawMap = sourceData?.sessions;
       if (!rawMap || typeof rawMap !== 'object' || Array.isArray(rawMap)) continue;
       for (const [id, hs] of Object.entries(rawMap)) {
         if (!hs || typeof hs !== 'object') continue;
         const prevHs = hookMap[id];
         if (!prevHs || Number(hs.updatedAt || 0) >= Number(prevHs.updatedAt || 0)) {
-          hookMap[id] = hs;
+          hookMap[id] = { ...hs, _sourceProductHint: sourceProductHint };
         }
       }
     }
-    await Promise.all(Object.entries(hookMap).map(async ([id, hs]) => {
-      if (!hs || typeof hs !== 'object') return;
+    await Promise.all(Object.entries(hookMap).map(async ([id, hsWithHint]) => {
+      if (!hsWithHint || typeof hsWithHint !== 'object') return;
+      const { _sourceProductHint, ...hs } = hsWithHint;
       const prev = sessionMap.get(id) || {};
-      const product = prev.product || inferProductFromPath(hs.transcriptPath, hs.artifactDirectoryPath);
+      const inferred = inferProductFromPath(hs.transcriptPath, hs.artifactDirectoryPath);
+      const product = prev.product ||
+        (inferred !== 'antigravity' ? inferred : (_sourceProductHint || inferred));
       const hasLocalFiles = prev.hasLocalFiles ||
         await pathExistsAsync(hs.transcriptPath) ||
         await pathExistsAsync(hs.artifactDirectoryPath);
@@ -358,8 +417,13 @@ export class StatuslineService {
       });
     }));
 
+    const isSubagentSession = (s) => Boolean(s?.isSubagent || (s?.rootConversationId && s.rootConversationId !== s.conversationId));
     const sessions = [...sessionMap.values()]
-      .sort((a, b) => Number(b.updatedAt || 0) - Number(a.updatedAt || 0))
+      .sort((a, b) => {
+        const subDiff = (isSubagentSession(a) ? 1 : 0) - (isSubagentSession(b) ? 1 : 0);
+        if (subDiff !== 0) return subDiff;
+        return Number(b.updatedAt || 0) - Number(a.updatedAt || 0);
+      })
       .slice(0, 15);
 
     const explicitId = sanitizeConversationId(conversationId) || sanitizeConversationId(metaConversationId);
@@ -389,29 +453,73 @@ export class StatuslineService {
         seenIds.add(s.conversationId);
         autoCandidates.push(s);
       };
+      let newestAppUpdatedAt = 0;
+      for (const s of sessions) {
+        if (!isSubagentSession(s) && s.product === 'antigravity' && s.hasLocalFiles) {
+          newestAppUpdatedAt = Math.max(newestAppUpdatedAt, Number(s.updatedAt || 0));
+        }
+      }
       const latestEntry = latestId ? sessionMap.get(latestId) : null;
-      if (latestEntry && latestEntry.product === 'antigravity') {
+      if (
+        latestEntry &&
+        !isSubagentSession(latestEntry) &&
+        latestEntry.product === 'antigravity' &&
+        Number(latestEntry.updatedAt || 0) >= newestAppUpdatedAt
+      ) {
         pushCandidate(latestEntry);
       }
       for (const s of sessions) {
-        if (s.product === 'antigravity' && s.hasLocalFiles) pushCandidate(s);
+        if (!isSubagentSession(s) && s.product === 'antigravity' && s.hasLocalFiles) pushCandidate(s);
       }
       for (const s of sessions) {
-        if (s.product === 'antigravity') pushCandidate(s);
+        if (!isSubagentSession(s) && s.product === 'antigravity') pushCandidate(s);
       }
-      if (latestEntry) pushCandidate(latestEntry);
+      if (latestEntry && !isSubagentSession(latestEntry)) pushCandidate(latestEntry);
+      for (const s of sessions) {
+        if (!isSubagentSession(s)) pushCandidate(s);
+      }
       for (const s of sessions) pushCandidate(s);
     }
 
-    let activeSession = explicitId
-      ? (sessionMap.get(explicitId) || makeFallbackSession(explicitId))
-      : (autoCandidates[0] || (latestId ? makeFallbackSession(latestId) : makeFallbackSession('')));
+    let activeSession = null;
+    if (explicitId) {
+      if (sessionMap.has(explicitId)) {
+        activeSession = sessionMap.get(explicitId);
+      } else {
+        const appBrainDir = path.join(this.homeDir, '.gemini', 'antigravity', 'brain', explicitId);
+        const cliBrainDir = path.join(this.homeDir, '.gemini', 'antigravity-cli', 'brain', explicitId);
+        const cliCtxFile = path.join(this.homeDir, '.gemini', 'tmp', `ctx_${explicitId}.json`);
+        const [hasAppBrain, hasCliBrain, hasCliCtx] = await Promise.all([
+          pathExistsAsync(appBrainDir),
+          pathExistsAsync(cliBrainDir),
+          pathExistsAsync(cliCtxFile)
+        ]);
+        const inferredExplicitProduct = (!hasAppBrain && (hasCliBrain || hasCliCtx)) ? 'antigravity-cli' : 'antigravity';
+        const brainDir = inferredExplicitProduct === 'antigravity-cli' ? (hasCliBrain ? cliBrainDir : '') : (hasAppBrain ? appBrainDir : '');
+        activeSession = {
+          ...makeFallbackSession(explicitId),
+          product: inferredExplicitProduct,
+          artifactDirectoryPath: brainDir,
+          transcriptPath: brainDir ? path.join(brainDir, '.system_generated', 'logs', 'transcript.jsonl') : '',
+          hasLocalFiles: Boolean(brainDir)
+        };
+      }
+    } else {
+      activeSession = autoCandidates[0] || (latestId ? makeFallbackSession(latestId) : makeFallbackSession(''));
+    }
+
+    const prelimItems = (panelPrefs.hasCustomLayout && panelPrefs.layout && Array.isArray(panelPrefs.layout.items))
+      ? panelPrefs.layout.items
+      : (Array.isArray(baseCliSettings?.ui?.footer?.items) ? baseCliSettings.ui.footer.items : DEFAULT_APP_ITEMS);
+    const prelimHasTitle = prelimItems.includes('conversation-title');
 
     const probeSessionAsync = (sess) => Promise.all([
       this.collectLsTelemetryFn({
         homeDir: this.homeDir,
         pluginDataDir: this.pluginDataDir,
-        conversationId: sess.conversationId || ''
+        conversationId: sess.conversationId || '',
+        includeConversationTitle: prelimHasTitle,
+        sessionProduct: sess.product || 'antigravity'
       }),
       readTranscriptSummaryAsync(sess.transcriptPath),
       countArtifactsInDirAsync(sess.artifactDirectoryPath)
@@ -460,11 +568,9 @@ export class StatuslineService {
     const resolvedRoot = path.resolve(this.pluginRootDir);
     const hasWorkspace = Boolean(rawWorkspace && path.resolve(rawWorkspace) !== resolvedRoot);
     const projectPath = hasWorkspace ? rawWorkspace : '';
-    const settingsSentinelDir = path.join(this.homeDir, '.gemini', '__no_workspace_sentinel__');
-    const cliSettings = await getSettingsAsync(
-      { cwd: hasWorkspace ? projectPath : settingsSentinelDir },
-      { homeDir: this.homeDir }
-    );
+    const cliSettings = hasWorkspace
+      ? await getSettingsAsync({ cwd: projectPath }, { homeDir: this.homeDir })
+      : baseCliSettings;
 
     // 決定有效排版與語系（首次智慧繼承 CLI settings.json，嚴格遵守 CLI R27 itemStyles 語意）
     const cliHasFooter = Array.isArray(cliSettings?.ui?.footer?.items) && cliSettings.ui.footer.items.length > 0;
@@ -482,9 +588,56 @@ export class StatuslineService {
       barLength: cliSettings?.ui?.footer?.barLength || 10
     });
 
-    const activeLayout = (panelPrefs.hasCustomLayout && panelPrefs.layout)
+    const cliCfgCandidates = [
+      path.join(this.homeDir, '.gemini', 'settings.json'),
+      path.join(this.homeDir, '.gemini', 'antigravity-cli', 'settings.json'),
+      ...(hasWorkspace ? [path.join(projectPath, '.gemini', 'settings.json')] : [])
+    ];
+    const cliStats = await Promise.all(cliCfgCandidates.map(p => fsPromises.stat(p).catch(() => null)));
+    let cliSettingsMtimeMs = 0;
+    for (const st of cliStats) {
+      if (st && Number.isFinite(st.mtimeMs) && st.mtimeMs > cliSettingsMtimeMs) {
+        cliSettingsMtimeMs = Math.round(st.mtimeMs);
+      }
+    }
+
+    const shouldUnlockLegacyCustomLayout = Boolean(
+      panelPrefs.hasCustomLayout &&
+      panelPrefs.layout &&
+      panelPrefs.layoutSource !== 'panel-only' &&
+      cliHasFooter &&
+      cliSettingsMtimeMs > panelPrefs.prefsMtimeMs
+    );
+    const effectiveHasCustomLayout = Boolean(
+      panelPrefs.hasCustomLayout &&
+      panelPrefs.layout &&
+      !shouldUnlockLegacyCustomLayout
+    );
+
+    const activeLayout = effectiveHasCustomLayout
       ? validateCliLayoutInput(panelPrefs.layout)
-      : cliLayout;
+      : (panelPrefs.langOverride
+          ? validateCliLayoutInput({ ...cliLayout, lang: panelPrefs.langOverride })
+          : cliLayout);
+
+    if (
+      activeLayout.items.includes('conversation-title') &&
+      !prelimHasTitle &&
+      activeSession.conversationId &&
+      !(typeof lsResult?.conversationTitle === 'string' && lsResult.conversationTitle.trim())
+    ) {
+      const titleProbe = await this.collectLsTelemetryFn({
+        homeDir: this.homeDir,
+        pluginDataDir: this.pluginDataDir,
+        conversationId: activeSession.conversationId,
+        includeConversationTitle: true,
+        titleOnly: true,
+        sessionProduct: activeSession.product || 'antigravity'
+      }).catch(() => null);
+      if (typeof titleProbe?.conversationTitle === 'string' && titleProbe.conversationTitle.trim()) {
+        lsResult = { ...lsResult, conversationTitle: titleProbe.conversationTitle.trim() };
+      }
+    }
 
     const isAppProduct = (activeSession.product || 'antigravity') === 'antigravity';
     const isCurrentAppSession = isAppProduct && (
@@ -510,26 +663,12 @@ export class StatuslineService {
       }
     }
 
-    const { cache, runtimeTelemetry, telemetryStatus } = lsResult;
-    let cliSettingsMtimeMs = 0;
-    if (!isAppProduct) {
-      const cliCfgCandidates = [
-        path.join(this.homeDir, '.gemini', 'settings.json'),
-        path.join(this.homeDir, '.gemini', 'antigravity-cli', 'settings.json'),
-        ...(hasWorkspace ? [path.join(projectPath, '.gemini', 'settings.json')] : [])
-      ];
-      const cliStats = await Promise.all(cliCfgCandidates.map(p => fsPromises.stat(p).catch(() => null)));
-      for (const st of cliStats) {
-        if (st && Number.isFinite(st.mtimeMs) && st.mtimeMs > cliSettingsMtimeMs) {
-          cliSettingsMtimeMs = Math.round(st.mtimeMs);
-        }
-      }
-    }
+    const { cache, runtimeTelemetry, runtimeTelemetrySource, telemetryStatus } = lsResult;
     const runtimePlannerModel = resolveRuntimeSessionPlannerRef({
       session: activeSession,
       transcript: transcriptSummary,
       appModelState: isAppProduct ? appModelState : null,
-      settingsTimestampMs: cliSettingsMtimeMs,
+      settingsTimestampMs: isAppProduct ? 0 : cliSettingsMtimeMs,
       cache
     });
 
@@ -584,8 +723,13 @@ export class StatuslineService {
     ) || runtimePlannerModel;
     const plannerCatalogRef = didOverrideWrapper ? resolvePlannerCatalogModelRef(activePlannerRef, cache) : '';
 
+    const resolvedConversationTitle =
+      sanitizeConversationTitle(lsResult?.conversationTitle) ||
+      sanitizeConversationTitle(activeSession.conversationTitle);
+
     const meta = {
       conversation_id: activeSession.conversationId || '',
+      ...(resolvedConversationTitle ? { conversation_title: resolvedConversationTitle } : {}),
       model: didOverrideWrapper
         ? {
             id: fallbackModel,
@@ -608,6 +752,10 @@ export class StatuslineService {
     const weeklyInfo = resolveWeeklyQuota(fallbackModel, cache, quotaMeta);
     const contextInfo = await computePureContextInfoAsync({
       runtimeTelemetry,
+      transcriptSummary,
+      isLiveTelemetry: runtimeTelemetrySource !== undefined
+        ? runtimeTelemetrySource === 'live'
+        : telemetryStatus?.source === 'live',
       cache,
       fallbackModel,
       meta,
@@ -649,6 +797,7 @@ export class StatuslineService {
         appSelectedModel: effectiveAppSelectedModel,
         timeFormat: activeLayout.timeFormat,
         barLength: activeLayout.barLength,
+        maxTitleWidth: 60,
         footerItems: probeItemsSet,
         workspacePath: projectPath,
         cliVersion: installedVersions.cliVersion,
@@ -698,12 +847,15 @@ export class StatuslineService {
       workspacePath: projectPath
     });
 
-    const visibleSessions = sessions.filter(s => !ghostIds.has(s.conversationId));
+    const visibleSessions = sessions.filter(
+      s => !ghostIds.has(s.conversationId) &&
+        (!isSubagentSession(s) || s.conversationId === activeSession.conversationId || s.conversationId === explicitId)
+    );
 
     const snapshot = {
       layout: activeLayout,
       cliLayout,
-      hasCustomLayout: panelPrefs.hasCustomLayout,
+      hasCustomLayout: effectiveHasCustomLayout,
       panelPrefs: {
         viewDensity: panelPrefs.viewDensity,
         autoRefreshSec: panelPrefs.autoRefreshSec,
@@ -711,6 +863,7 @@ export class StatuslineService {
       },
       session: {
         conversationId: activeSession.conversationId || '',
+        conversationTitle: resolvedConversationTitle,
         isAutoFollow,
         product: activeSession.product || 'antigravity',
         hasWorkspace,
@@ -750,7 +903,13 @@ export class StatuslineService {
         totalInput: contextInfo.totalInput,
         effectiveCeiling: contextInfo.effectiveTokenCeiling,
         contextSize: contextInfo.contextSize,
-        usage: runtimeTelemetry?.usage || null,
+        cacheHitRate: (typeof contextInfo.cacheHitRatePct === 'number' && Number.isFinite(contextInfo.cacheHitRatePct))
+          ? Number(contextInfo.cacheHitRatePct.toFixed(1))
+          : null,
+        cacheReadTokens: contextInfo.cacheReadTokens,
+        uncachedInputTokens: contextInfo.uncachedInputTokens,
+        cacheCreationTokens: contextInfo.cacheCreationTokens,
+        usage: contextInfo.effectiveUsage || null,
         tokenBreakdown: runtimeTelemetry?.tokenBreakdown || []
       },
       renderedItems,
@@ -783,10 +942,11 @@ export class StatuslineService {
     const c = snapshot.context;
     const model = snapshot.renderedItems?.text?.['model-name']?.valueText || 'Unknown';
     const branch = snapshot.renderedItems?.text?.['git-branch']?.valueText || 'N/A';
+    const cacheHitLine = typeof c.cacheHitRate === 'number' ? ` | Cache Hit: ${c.cacheHitRate.toFixed(1)}%` : '';
     return [
       `Model: ${model}`,
       `Quota (5h / 7d): ${q.shortTerm.remainingPct}% / ${q.weekly.remainingPct}%`,
-      `Context: ${c.usedPct}% (${c.totalInput} / ${c.effectiveCeiling})`,
+      `Context: ${c.usedPct}% (${c.totalInput} / ${c.effectiveCeiling})${cacheHitLine}`,
       `Workspace: ${s.hasWorkspace ? s.projectPath : 'None'} (Git: ${branch})`,
       `Agent State: ${s.agentState} | Steps: ${s.stepCount} | Plugin: v${snapshot.updateInfo.installedVersion}`,
       `Telemetry Source: ${snapshot.telemetryStatus.source}`
@@ -826,8 +986,25 @@ export class StatuslineService {
     if (action === 'reset-from-cli') {
       nextPrefs.hasCustomLayout = false;
       nextPrefs.layout = null;
+      nextPrefs.layoutSource = '';
+      nextPrefs.langOverride = '';
       await this._writePanelPreferencesAsync(nextPrefs);
       return { ok: true, action };
+    }
+
+    if (action === 'save-lang') {
+      const rawLang = typeof layout?.lang === 'string' ? normalizeLanguage(layout.lang) : '';
+      const nextLang = SUPPORTED_LOCALES.includes(rawLang) ? rawLang : 'zh-tw';
+      if (nextPrefs.hasCustomLayout && nextPrefs.layout) {
+        nextPrefs.layout = validateCliLayoutInput({ ...nextPrefs.layout, lang: nextLang });
+      } else {
+        nextPrefs.hasCustomLayout = false;
+        nextPrefs.layout = null;
+        nextPrefs.layoutSource = '';
+        nextPrefs.langOverride = nextLang;
+      }
+      await this._writePanelPreferencesAsync(nextPrefs);
+      return { ok: true, action, lang: nextLang };
     }
 
     if (action === 'save-prefs') {
@@ -836,23 +1013,36 @@ export class StatuslineService {
     }
 
     const validatedLayout = validateCliLayoutInput(layout || nextPrefs.layout || {});
-    nextPrefs.hasCustomLayout = true;
-    nextPrefs.layout = validatedLayout;
-    await this._writePanelPreferencesAsync(nextPrefs);
 
     let cliSyncResult = null;
     if (action === 'save-both') {
-      const sessionsData = await readJsonSafeAsync(path.join(this.pluginDataDir, 'sessions.json'));
+      const appSessionsPath = path.join(this.pluginDataDir, 'sessions.json');
+      const cliSessionsPath = path.join(
+        this.homeDir,
+        '.gemini',
+        'antigravity-cli',
+        'plugin_data',
+        'antigravity-cli-statusline',
+        'sessions.json'
+      );
+      const [sessionsData, cliSessionsData] = await Promise.all([
+        readJsonSafeAsync(appSessionsPath),
+        path.resolve(cliSessionsPath) !== path.resolve(appSessionsPath)
+          ? readJsonSafeAsync(cliSessionsPath)
+          : Promise.resolve(null)
+      ]);
       const knownWorkspaces = [];
-      for (const sess of Object.values(sessionsData?.sessions || {})) {
-        if (!sess || typeof sess !== 'object') continue;
-        if (Array.isArray(sess.workspacePaths)) {
-          for (const wp of sess.workspacePaths) {
-            if (typeof wp === 'string' && wp.trim()) knownWorkspaces.push(wp);
+      for (const sourceData of [sessionsData, cliSessionsData]) {
+        for (const sess of Object.values(sourceData?.sessions || {})) {
+          if (!sess || typeof sess !== 'object') continue;
+          if (Array.isArray(sess.workspacePaths)) {
+            for (const wp of sess.workspacePaths) {
+              if (typeof wp === 'string' && wp.trim()) knownWorkspaces.push(wp);
+            }
           }
-        }
-        if (typeof sess.cwd === 'string' && sess.cwd.trim()) {
-          knownWorkspaces.push(sess.cwd);
+          if (typeof sess.cwd === 'string' && sess.cwd.trim()) {
+            knownWorkspaces.push(sess.cwd);
+          }
         }
       }
       const hookSyncBefore = checkPluginHookSync({
@@ -882,6 +1072,26 @@ export class StatuslineService {
           hookVersion: hookSyncBefore.hookVersion
         }
       };
+
+      const anyCliUpdated = Array.isArray(syncOut.results) && syncOut.results.some(r => r && r.updated);
+      if (anyCliUpdated) {
+        nextPrefs.hasCustomLayout = false;
+        nextPrefs.layout = null;
+        nextPrefs.layoutSource = '';
+        nextPrefs.langOverride = '';
+      } else {
+        nextPrefs.hasCustomLayout = true;
+        nextPrefs.layout = validatedLayout;
+        nextPrefs.layoutSource = 'panel-only';
+        nextPrefs.langOverride = '';
+      }
+      await this._writePanelPreferencesAsync(nextPrefs);
+    } else {
+      nextPrefs.hasCustomLayout = true;
+      nextPrefs.layout = validatedLayout;
+      nextPrefs.layoutSource = 'panel-only';
+      nextPrefs.langOverride = '';
+      await this._writePanelPreferencesAsync(nextPrefs);
     }
 
     return {

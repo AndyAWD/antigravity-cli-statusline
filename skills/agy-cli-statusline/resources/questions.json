@@ -44,7 +44,9 @@
           "🧠 目前對話已消耗的脈絡用量比例（context-used）",
           "🧠 脈絡用量長條圖（context-used-bar）",
           "💰 目前工作階段消耗的精確權杖數量（token-count）",
-          "💰 權杖數長條圖（token-count-bar）"
+          "💰 權杖數長條圖（token-count-bar）",
+          "🎯 目前對話最近一輪的提示快取命中率（cache-hit）",
+          "🎯 快取命中率長條圖（cache-hit-bar）"
         ]
       },
       {
@@ -67,6 +69,7 @@
           "💾 命令列介面行程所消耗的隨機存取記憶體量（memory-usage）",
           "🚀 Antigravity 命令列介面版本號（cli-version）",
           "💬 目前對話識別碼（conversation-id）",
+          "📝 目前對話標題（conversation-title）",
           "🛡️ 沙盒模式狀態（sandbox-status）",
           "🔔 是否有等你回應的工具確認對話方塊（tool-confirmation）",
           "📥 佇列中待處理的使用者輸入數（pending-input）",
@@ -99,6 +102,8 @@
       "🧠 脈絡用量長條圖（context-used-bar）",
       "💰 目前工作階段消耗的精確權杖數量（token-count）",
       "💰 權杖數長條圖（token-count-bar）",
+      "🎯 目前對話最近一輪的提示快取命中率（cache-hit）",
+      "🎯 快取命中率長條圖（cache-hit-bar）",
       "📁 目前工作區專案短路徑（project-path）",
       "📍 目前工作區專案完整路徑（project-full-path）",
       "🔀 目前工作區專案的 Git 分支（git-branch）",
@@ -107,6 +112,7 @@
       "💾 命令列介面行程所消耗的隨機存取記憶體量（memory-usage）",
       "🚀 Antigravity 命令列介面版本號（cli-version）",
       "💬 目前對話識別碼（conversation-id）",
+      "📝 目前對話標題（conversation-title）",
       "🛡️ 沙盒模式狀態（sandbox-status）",
       "🔔 是否有等你回應的工具確認對話方塊（tool-confirmation）",
       "📥 佇列中待處理的使用者輸入數（pending-input）",
@@ -163,7 +169,9 @@
           "🧠 当前对话已消耗的上下文用量比例（context-used）",
           "🧠 上下文用量长条图（context-used-bar）",
           "💰 当前会话消耗的精确令牌数量（token-count）",
-          "💰 令牌数长条图（token-count-bar）"
+          "💰 令牌数长条图（token-count-bar）",
+          "🎯 当前对话最近一轮的提示缓存命中率（cache-hit）",
+          "🎯 缓存命中率长条图（cache-hit-bar）"
         ]
       },
       {
@@ -186,6 +194,7 @@
           "💾 命令行界面进程所消耗的随机存取内存量（memory-usage）",
           "🚀 Antigravity 命令行界面版本号（cli-version）",
           "💬 当前对话标识码（conversation-id）",
+          "📝 当前对话标题（conversation-title）",
           "🛡️ 沙箱模式状态（sandbox-status）",
           "🔔 是否有等你响应的工具确认对话框（tool-confirmation）",
           "📥 队列中待处理的用户输入数（pending-input）",
@@ -218,6 +227,8 @@
       "🧠 上下文用量长条图（context-used-bar）",
       "💰 当前会话消耗的精确令牌数量（token-count）",
       "💰 令牌数长条图（token-count-bar）",
+      "🎯 当前对话最近一轮的提示缓存命中率（cache-hit）",
+      "🎯 缓存命中率长条图（cache-hit-bar）",
       "📁 当前工作区项目短路径（project-path）",
       "📍 当前工作区项目完整路径（project-full-path）",
       "🔀 当前工作区项目的 Git 分支（git-branch）",
@@ -226,6 +237,7 @@
       "💾 命令行界面进程所消耗的随机存取内存量（memory-usage）",
       "🚀 Antigravity 命令行界面版本号（cli-version）",
       "💬 当前对话标识码（conversation-id）",
+      "📝 当前对话标题（conversation-title）",
       "🛡️ 沙箱模式状态（sandbox-status）",
       "🔔 是否有等你响应的工具确认对话框（tool-confirmation）",
       "📥 队列中待处理的用户输入数（pending-input）",
@@ -282,7 +294,9 @@
           "🧠 Context used percentage (context-used)",
           "🧠 Context used bar graph (context-used-bar)",
           "💰 Exact token count for current session (token-count)",
-          "💰 Token count bar graph (token-count-bar)"
+          "💰 Token count bar graph (token-count-bar)",
+          "🎯 Prompt cache hit rate for latest turn (cache-hit)",
+          "🎯 Cache hit rate bar graph (cache-hit-bar)"
         ]
       },
       {
@@ -305,6 +319,7 @@
           "💾 RAM usage of CLI process (memory-usage)",
           "🚀 Antigravity CLI version (cli-version)",
           "💬 Current conversation ID (conversation-id)",
+          "📝 Current conversation title (conversation-title)",
           "🛡️ Sandbox status (sandbox-status)",
           "🔔 Pending tool confirmation dialog (tool-confirmation)",
           "📥 Pending user inputs in queue (pending-input)",
@@ -337,6 +352,8 @@
       "🧠 Context used bar graph (context-used-bar)",
       "💰 Exact token count for current session (token-count)",
       "💰 Token count bar graph (token-count-bar)",
+      "🎯 Prompt cache hit rate for latest turn (cache-hit)",
+      "🎯 Cache hit rate bar graph (cache-hit-bar)",
       "📁 Current workspace short path (project-path)",
       "📍 Current workspace full path (project-full-path)",
       "🔀 Current Git branch (git-branch)",
@@ -345,6 +362,7 @@
       "💾 RAM usage of CLI process (memory-usage)",
       "🚀 Antigravity CLI version (cli-version)",
       "💬 Current conversation ID (conversation-id)",
+      "📝 Current conversation title (conversation-title)",
       "🛡️ Sandbox status (sandbox-status)",
       "🔔 Pending tool confirmation dialog (tool-confirmation)",
       "📥 Pending user inputs in queue (pending-input)",
@@ -401,7 +419,9 @@
           "🧠 コンテキスト使用割合（context-used）",
           "🧠 コンテキスト使用バーグラフ（context-used-bar）",
           "💰 現在のセッションの正確なトークン数（token-count）",
-          "💰 トークン数バーグラフ（token-count-bar）"
+          "💰 トークン数バーグラフ（token-count-bar）",
+          "🎯 直近ターンのプロンプトキャッシュ命中率（cache-hit）",
+          "🎯 キャッシュ命中率バーグラフ（cache-hit-bar）"
         ]
       },
       {
@@ -424,6 +444,7 @@
           "💾 CLIプロセスのRAM使用量（memory-usage）",
           "🚀 Antigravity CLIバージョン（cli-version）",
           "💬 現在の会話ID（conversation-id）",
+          "📝 現在の会話タイトル（conversation-title）",
           "🛡️ サンドボックス状態（sandbox-status）",
           "🔔 返答待ちのツール確認ダイアログ（tool-confirmation）",
           "📥 キュー内の待機中ユーザー入力数（pending-input）",
@@ -456,6 +477,8 @@
       "🧠 コンテキスト使用バーグラフ（context-used-bar）",
       "💰 現在のセッションの正確なトークン数（token-count）",
       "💰 トークン数バーグラフ（token-count-bar）",
+      "🎯 直近ターンのプロンプトキャッシュ命中率（cache-hit）",
+      "🎯 キャッシュ命中率バーグラフ（cache-hit-bar）",
       "📁 現在のワークスペースの短いパス（project-path）",
       "📍 現在のワークスペースの完全なパス（project-full-path）",
       "🔀 現在のGitブランチ（git-branch）",
@@ -464,6 +487,7 @@
       "💾 CLIプロセスのRAM使用量（memory-usage）",
       "🚀 Antigravity CLIバージョン（cli-version）",
       "💬 現在の会話ID（conversation-id）",
+      "📝 現在の会話タイトル（conversation-title）",
       "🛡️ サンドボックス状態（sandbox-status）",
       "🔔 返答待ちのツール確認ダイアログ（tool-confirmation）",
       "📥 キュー内の待機中ユーザー入力数（pending-input）",

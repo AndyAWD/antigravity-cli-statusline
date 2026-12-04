@@ -1,4 +1,5 @@
-import { rmSync } from 'fs';
+import { mkdirSync, rmSync, writeFileSync } from 'fs';
+import { join } from 'path';
 import assert from 'assert';
 import {
   buildI18nDict,
@@ -13,6 +14,10 @@ import {
   resolveTerminalWidth,
   PLUGIN_REPO_URL
 } from '../statusline-quota.mjs';
+import {
+  sanitizeConversationTitle,
+  truncateToDisplayWidth
+} from '../lib/renderers/ansi.mjs';
 import {
   runStatusline,
   makeTempHome,
@@ -121,6 +126,10 @@ async function main() {
       weeklyQuotaBarVal: '[█████████░]',
       contextBarVal: '[█░░░░░░░░░]',
       tokenBarVal: '[██░░░░░░░░]',
+      cacheHitRatePct: 90,
+      cacheHitRateColor: '\x1b[38;2;87;202;255m',
+      cacheHitRateVal: '90.0%',
+      cacheHitRateBarVal: '[█████████░]',
       gitBranch: 'main',
       projectName: 'project',
       projectFullPath: '/path/project',
@@ -302,6 +311,10 @@ async function main() {
       contextBarVal: `${BLUE_BOLD}[██░░░░░░░░]${RESET}`,
       tokenCount: `${BLUE_BOLD}12.5k${RESET}`,
       tokenBarVal: `${BLUE_BOLD}[█░░░░░░░░░]${RESET}`,
+      cacheHitRatePct: 90,
+      cacheHitRateColor: BLUE_BOLD,
+      cacheHitRateVal: `${BLUE_BOLD}90.0%${RESET}`,
+      cacheHitRateBarVal: `${BLUE_BOLD}[█████████░]${RESET}`,
       planTier: 'Pro',
       accountEmail: 'dev@example.com',
       agentState: 'working',
@@ -328,6 +341,7 @@ async function main() {
       pluginUpdateCurrentTag: 'v1.11.0',
       pluginUpdateLatestTag: 'v1.12.0',
       conversationIdShort: 'c4a861dd',
+      conversationTitle: 'statusline-setup',
       agentProfileName: 'Default',
       mode: 'Interactive',
       isOrchestrator: true,
@@ -338,7 +352,7 @@ async function main() {
     for (const lang of ['zh-tw', 'zh-cn', 'us', 'jp']) {
       const emojiDict = buildI18nDict(lang, mockMetricsR21, 'emoji');
       const allKeys = Object.keys(EMOJI_MAP);
-      assert.strictEqual(allKeys.length, 40, 'EMOJI_MAP must contain 36 metrics + 4 merged bar keys (40 total)');
+      assert.strictEqual(allKeys.length, 44, 'EMOJI_MAP must contain 39 metrics + 5 merged bar keys (44 total)');
 
       for (const key of allKeys) {
         const rendered = stripAnsi(emojiDict[key]);
@@ -402,7 +416,7 @@ async function main() {
     assert.strictEqual(fallbackEmojiLines.length, 1);
     assert.ok(stripAnsi(fallbackEmojiLines[0]).includes('Gemini 3.1 Pro'));
     assert.ok(!stripAnsi(fallbackEmojiLines[0]).includes('🤖'), 'Fallback shortcuts line should strip 🤖 prefix from model-name');
-    console.log("✅ R21 passed! (All 40 emoji mappings across 36 metrics + 4 merged bars and localized status values verified)");
+    console.log("✅ R21 passed! (All 44 emoji mappings across 39 metrics + 5 merged bars and localized status values verified)");
 
     // ----------------------------------------------------
     // Test Case R22: E2E test with ui.footer.labelStyle = "emoji"
@@ -873,6 +887,304 @@ async function main() {
       console.log("✅ Legacy emoji backward compatibility passed!");
     } finally {
       try { rmSync(homeLegacy, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); } catch(e) {}
+    }
+
+    // ----------------------------------------------------
+    // Test Case R28: conversation-title metric (#46) i18n, sanitization, truncation & CLI E2E
+    // ----------------------------------------------------
+    console.log("\n[Test R28] Verifying conversation-title rendering, hiding, sanitization, truncation, and CLI E2E...");
+    const expectedTextByLocale = {
+      'zh-tw': '對話標題: statusline-setup',
+      'zh-cn': '对话标题: statusline-setup',
+      'us': 'Session: statusline-setup',
+      'jp': '会話タイトル: statusline-setup'
+    };
+    const expectedEmptyTextByLocale = {
+      'zh-tw': '對話標題: 無',
+      'zh-cn': '对话标题: 无',
+      'us': 'Session: None',
+      'jp': '会話タイトル: なし'
+    };
+    const expectedEmptyEmojiByLocale = {
+      'zh-tw': '📝 無',
+      'zh-cn': '📝 无',
+      'us': '📝 None',
+      'jp': '📝 なし'
+    };
+    for (const lang of ['zh-tw', 'zh-cn', 'us', 'jp']) {
+      const textDict = buildI18nDict(lang, mockMetricsR21, 'text');
+      const emojiDict = buildI18nDict(lang, mockMetricsR21, 'emoji');
+      assert.strictEqual(stripAnsi(textDict['conversation-title']), expectedTextByLocale[lang], `${lang} text label mismatch`);
+      assert.strictEqual(stripAnsi(emojiDict['conversation-title']), '📝 statusline-setup', `${lang} emoji label mismatch`);
+
+      const emptyMetrics = { ...mockMetricsR21, conversationTitle: '' };
+      const emptyTextRaw = buildI18nDict(lang, emptyMetrics, 'text')['conversation-title'];
+      const emptyEmojiRaw = buildI18nDict(lang, emptyMetrics, 'emoji')['conversation-title'];
+      assert.strictEqual(stripAnsi(emptyTextRaw), expectedEmptyTextByLocale[lang], `${lang} empty title must render localized None in text mode`);
+      assert.strictEqual(stripAnsi(emptyEmojiRaw), expectedEmptyEmojiByLocale[lang], `${lang} empty title must render localized None in emoji mode`);
+      assert.ok(emptyTextRaw.includes('\x1b[90m'), `${lang} empty title text must use gray ANSI color`);
+      assert.ok(emptyEmojiRaw.includes('\x1b[90m'), `${lang} empty title emoji must use gray ANSI color`);
+    }
+
+    const colonMetrics = { ...mockMetricsR21, conversationTitle: 'fix: auth bug' };
+    assert.strictEqual(
+      stripAnsi(buildI18nDict('us', colonMetrics, 'emoji')['conversation-title']),
+      '📝 fix: auth bug',
+      'Emoji conversation-title must remain intact when title contains a colon'
+    );
+
+    // Empty title renders gray None cleanly instead of disappearing
+    const dictWithEmptyTitle = buildI18nDict('us', { ...mockMetricsR21, conversationTitle: '', pluginUpdateAvailable: false }, 'emoji');
+    const renderedEmptyTitle = stripAnsi(renderStatusLine(['model-name', 'conversation-title', 'git-branch'], dictWithEmptyTitle));
+    assert.ok(renderedEmptyTitle.includes('🤖'), 'Must still render model-name');
+    assert.ok(renderedEmptyTitle.includes('📝 None'), `Must render gray None for unset conversation-title, got: ${renderedEmptyTitle}`);
+
+    // Middle row containing only empty plugin-update collapses cleanly without blank line
+    const collapsedLines = renderStatusLine(['model-name', 'n', 'plugin-update', 'n', 'git-branch'], dictWithEmptyTitle);
+    assert.strictEqual(collapsedLines.length, 2, 'Empty middle row containing only unset plugin-update must collapse cleanly');
+    assert.ok(stripAnsi(collapsedLines[0]).includes('🤖'));
+    assert.ok(stripAnsi(collapsedLines[1]).includes('🔀'));
+
+    // Explicit double-newline (n, n) preserves an intentional blank separator line
+    const explicitBlankLines = renderStatusLine(['model-name', 'n', 'n', 'git-branch'], dictWithEmptyTitle);
+    assert.strictEqual(explicitBlankLines.length, 3, 'Explicit n,n must preserve blank separator line');
+    assert.strictEqual(stripAnsi(explicitBlankLines[1]).trim(), '');
+
+    // Sanitization & width truncation
+    assert.strictEqual(
+      sanitizeConversationTitle('\x1b[31m\n  \r\nFirst\x07\tTitle  \nSecond Line'),
+      'First Title',
+      'sanitizeConversationTitle must strip ANSI, pick first non-empty line, and replace control chars'
+    );
+    assert.strictEqual(
+      sanitizeConversationTitle('   \n\t  '),
+      '',
+      'sanitizeConversationTitle must return empty string for whitespace-only input'
+    );
+    assert.strictEqual(
+      truncateToDisplayWidth('abcdef', 6),
+      'abcdef',
+      'truncateToDisplayWidth must keep strings fitting within maxWidth'
+    );
+    assert.strictEqual(
+      truncateToDisplayWidth('abcdefgh', 6),
+      'abcd…',
+      'truncateToDisplayWidth must truncate ASCII cleanly respecting display width of ellipsis'
+    );
+    assert.ok(getDisplayWidth(truncateToDisplayWidth('abcdefgh', 6)) <= 6);
+    const cjkTruncated = truncateToDisplayWidth('繁體中文標題測試', 7);
+    assert.strictEqual(cjkTruncated, '繁體…', 'truncateToDisplayWidth must respect CJK double-width chars');
+    assert.ok(getDisplayWidth(cjkTruncated) <= 7);
+    const emojiTruncated = truncateToDisplayWidth('🚀🔥開發紀錄', 7);
+    assert.ok(getDisplayWidth(emojiTruncated) <= 7, 'truncateToDisplayWidth must not exceed maxWidth with emoji clusters');
+    assert.ok(emojiTruncated.endsWith('…'));
+    assert.ok(!/[\uD800-\uDBFF]$/.test(emojiTruncated.slice(0, -1)), 'Must not split surrogate pairs');
+
+    // CLI E2E with meta.conversation_title present and absent
+    const settingsR28 = {
+      ui: {
+        language: 'us',
+        footer: {
+          labelStyle: 'text',
+          itemStyles: { 'conversation-title': 'emoji' },
+          items: ['model-name', 'conversation-title', 'git-branch']
+        }
+      }
+    };
+    const homeR28 = makeTempHome(cacheR27, settingsR28);
+    try {
+      const resWithTitle = await runStatusline({
+        model: { display_name: 'Gemini 3.1 Pro' },
+        vcs: { type: 'git', branch: 'main', dirty: false },
+        conversation_title: 'fix: statusline title 🚀',
+        terminal_width: 140
+      }, homeR28);
+      const plainWithTitle = stripAnsi(resWithTitle.stdout).trim();
+      assert.strictEqual(resWithTitle.code, 0);
+      assert.ok(plainWithTitle.includes('📝 fix: statusline title 🚀'), `Expected conversation-title in CLI output, got: ${plainWithTitle}`);
+
+      const resWithoutTitle = await runStatusline({
+        model: { display_name: 'Gemini 3.1 Pro' },
+        vcs: { type: 'git', branch: 'main', dirty: false },
+        terminal_width: 140
+      }, homeR28);
+      const plainWithoutTitle = stripAnsi(resWithoutTitle.stdout).trim();
+      assert.strictEqual(resWithoutTitle.code, 0);
+      assert.ok(plainWithoutTitle.includes('📝 None'), `Unset conversation_title must render 📝 None in CLI E2E, got: ${plainWithoutTitle}`);
+
+      // zh-tw text mode renders 對話標題: 無 when unset
+      const homeR28ZhTw = makeTempHome(cacheR27, {
+        ui: {
+          language: 'zh-tw',
+          footer: { labelStyle: 'text', items: ['model-name', 'conversation-title'] }
+        }
+      });
+      try {
+        const resZhTwEmpty = await runStatusline({
+          model: { display_name: 'Gemini 3.1 Pro' },
+          terminal_width: 140
+        }, homeR28ZhTw);
+        assert.strictEqual(resZhTwEmpty.code, 0);
+        assert.ok(stripAnsi(resZhTwEmpty.stdout).includes('對話標題: 無'), `Expected 對話標題: 無, got: ${stripAnsi(resZhTwEmpty.stdout)}`);
+      } finally {
+        try { rmSync(homeR28ZhTw, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); } catch(e) {}
+      }
+
+      // Fallback from ~/.gemini/antigravity-cli/annotations/<id>.pbtxt (including octal UTF-8 escapes)
+      const pbtxtConvId = 'conv-r28-pbtxt-fallback';
+      const cliAnnDir = join(homeR28, '.gemini', 'antigravity-cli', 'annotations');
+      mkdirSync(cliAnnDir, { recursive: true });
+      writeFileSync(
+        join(cliAnnDir, `${pbtxtConvId}.pbtxt`),
+        'title:"\\345\\260\\215\\350\\251\\261標題測試"  plan_execute:true\n',
+        'utf8'
+      );
+      const resPbtxtTitle = await runStatusline({
+        conversation_id: pbtxtConvId,
+        model: { display_name: 'Gemini 3.1 Pro' },
+        vcs: { type: 'git', branch: 'main', dirty: false },
+        terminal_width: 140
+      }, homeR28);
+      assert.strictEqual(resPbtxtTitle.code, 0);
+      assert.ok(stripAnsi(resPbtxtTitle.stdout).includes('📝 對話標題測試'), `Expected pbtxt fallback title, got: ${stripAnsi(resPbtxtTitle.stdout)}`);
+
+      // Fallback from ctx_<id>.json / sessions.json / context_cache.json when meta.conversation_title is absent
+      const titleConvId = 'conv-r28-cache-fallback';
+      const ctxTitlePath = join(homeR28, '.gemini', 'tmp', `ctx_${titleConvId}.json`);
+      writeFileSync(ctxTitlePath, JSON.stringify({
+        conversation_title: 'Title From Ctx Cache',
+        conversation_title_updated_at: Date.now()
+      }), 'utf8');
+      const resCtxTitle = await runStatusline({
+        conversation_id: titleConvId,
+        model: { display_name: 'Gemini 3.1 Pro' },
+        vcs: { type: 'git', branch: 'main', dirty: false },
+        terminal_width: 140
+      }, homeR28);
+      assert.strictEqual(resCtxTitle.code, 0);
+      assert.ok(stripAnsi(resCtxTitle.stdout).includes('📝 Title From Ctx Cache'), `Expected ctx fallback title, got: ${stripAnsi(resCtxTitle.stdout)}`);
+
+      // Newer sessions.json title overrides older ctx title
+      const sessTitleDir = join(homeR28, '.gemini', 'antigravity-cli', 'plugin_data', 'antigravity-cli-statusline');
+      mkdirSync(sessTitleDir, { recursive: true });
+      writeFileSync(ctxTitlePath, JSON.stringify({
+        conversation_title: 'Older Ctx Title',
+        conversation_title_updated_at: Date.now() - 10000
+      }), 'utf8');
+      writeFileSync(join(sessTitleDir, 'sessions.json'), JSON.stringify({
+        sessions: {
+          [titleConvId]: {
+            conversationTitle: 'Newer Hook Session Title',
+            updatedAt: Date.now()
+          }
+        }
+      }), 'utf8');
+      const resSessTitle = await runStatusline({
+        conversation_id: titleConvId,
+        model: { display_name: 'Gemini 3.1 Pro' },
+        vcs: { type: 'git', branch: 'main', dirty: false },
+        terminal_width: 140
+      }, homeR28);
+      assert.strictEqual(resSessTitle.code, 0);
+      assert.ok(stripAnsi(resSessTitle.stdout).includes('📝 Newer Hook Session Title'), `Expected newer sessions.json title, got: ${stripAnsi(resSessTitle.stdout)}`);
+
+      console.log("✅ R28 conversation-title tests passed!");
+    } finally {
+      try { rmSync(homeR28, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); } catch(e) {}
+    }
+
+    // ----------------------------------------------------
+    // Test Case R29: cache-hit, cache-hit-bar, cache-hit+bar i18n, auto-merge, color tiers & no-data fallback
+    // ----------------------------------------------------
+    console.log("\n[Test R29] Verifying cache-hit metrics, auto-merge, 4 locales, color tiers, and gray fallback...");
+    const mergedDefault = preprocessAdjacentItems(['model-name', 'cache-hit', 'cache-hit-bar'], {}, 'text');
+    assert.deepStrictEqual(mergedDefault, ['model-name', 'cache-hit+bar'], 'Adjacent cache-hit + cache-hit-bar with same style must auto-merge');
+
+    const splitConflict = preprocessAdjacentItems(
+      ['model-name', 'cache-hit', 'cache-hit-bar'],
+      { 'cache-hit': 'text', 'cache-hit-bar': 'emoji' },
+      'text'
+    );
+    assert.deepStrictEqual(
+      splitConflict,
+      ['model-name', 'cache-hit', 'cache-hit-bar'],
+      'Conflicting itemStyles on cache-hit and cache-hit-bar must NOT auto-merge'
+    );
+
+    const mockCacheHitR29 = {
+      ...mockMetricsR21,
+      cacheHitRatePct: 94.4,
+      cacheHitRateColor: BLUE_BOLD,
+      cacheHitRateVal: `${BLUE_BOLD}94.4%${RESET}`,
+      cacheHitRateBarVal: `${BLUE_BOLD}[█████████░]${RESET}`
+    };
+    const expectedTextLabelsR29 = {
+      'zh-tw': '快取命中: 94.4% [█████████░]',
+      'zh-cn': '缓存命中: 94.4% [█████████░]',
+      'us': 'Cache Hit: 94.4% [█████████░]',
+      'jp': 'キャッシュ命中: 94.4% [█████████░]'
+    };
+    for (const [lang, expectedMerged] of Object.entries(expectedTextLabelsR29)) {
+      const textDict = buildI18nDict(lang, mockCacheHitR29, 'text');
+      assert.strictEqual(stripAnsi(textDict['cache-hit+bar']), expectedMerged, `[${lang}] text mode cache-hit+bar mismatch`);
+      const emojiDict = buildI18nDict(lang, mockCacheHitR29, 'emoji');
+      assert.strictEqual(stripAnsi(emojiDict['cache-hit+bar']), '🎯 94.4% [█████████░]', `[${lang}] emoji mode cache-hit+bar mismatch`);
+    }
+
+    const noDataMetricsR29 = {
+      ...mockMetricsR21,
+      cacheHitRatePct: null,
+      cacheHitRateColor: '',
+      cacheHitRateVal: '',
+      cacheHitRateBarVal: ''
+    };
+    for (const lang of ['zh-tw', 'zh-cn', 'us', 'jp']) {
+      const noDataDict = buildI18nDict(lang, noDataMetricsR29, 'text');
+      assert.ok(noDataDict['cache-hit'].includes('\x1b[90m'), `[${lang}] missing cache data must use GRAY color for --`);
+      assert.ok(stripAnsi(noDataDict['cache-hit']).endsWith('--'), `[${lang}] missing cache data must render --`);
+      assert.ok(noDataDict['cache-hit+bar'].includes('\x1b[90m'), `[${lang}] missing cache data bar must use GRAY color`);
+      assert.ok(stripAnsi(noDataDict['cache-hit+bar']).endsWith('-- [░░░░░░░░░░]'), `[${lang}] missing cache data merged item must render -- [░░░░░░░░░░]`);
+    }
+
+    const homeR29 = makeTempHome({}, {
+      ui: {
+        language: 'us',
+        footer: {
+          labelStyle: 'text',
+          items: ['cache-hit', 'cache-hit-bar']
+        }
+      }
+    });
+    try {
+      const tierCases = [
+        { label: 'blue >=75%', usage: { input_tokens: 100, cache_read_input_tokens: 800, cache_creation_input_tokens: 100 }, ansi: '\x1b[38;2;87;202;255m', pctStr: '80.0%' },
+        { label: 'green >=50%', usage: { input_tokens: 300, cache_read_input_tokens: 600, cache_creation_input_tokens: 100 }, ansi: '\x1b[38;2;92;219;109m', pctStr: '60.0%' },
+        { label: 'yellow >=25%', usage: { input_tokens: 600, cache_read_input_tokens: 300, cache_creation_input_tokens: 100 }, ansi: '\x1b[38;2;255;212;39m', pctStr: '30.0%' },
+        { label: 'red <25%', usage: { input_tokens: 800, cache_read_input_tokens: 100, cache_creation_input_tokens: 100 }, ansi: '\x1b[38;2;255;125;175m', pctStr: '10.0%' }
+      ];
+      for (const [idx, tc] of tierCases.entries()) {
+        const res = await runStatusline({
+          conversation_id: `r29-tier-${idx}`,
+          model: { display_name: 'Gemini 3.1 Pro' },
+          context_window: { context_window_size: 1000000, current_usage: tc.usage },
+          terminal_width: 140
+        }, homeR29);
+        assert.strictEqual(res.code, 0, `${tc.label}: statusline exited non-zero`);
+        assert.ok(res.stdout.includes(tc.ansi), `${tc.label}: expected ANSI color ${JSON.stringify(tc.ansi)} in ${JSON.stringify(res.stdout)}`);
+        assert.ok(stripAnsi(res.stdout).includes(`Cache Hit: ${tc.pctStr}`), `${tc.label}: expected Cache Hit: ${tc.pctStr}`);
+      }
+
+      const resNoData = await runStatusline({
+        conversation_id: 'r29-no-data',
+        model: { display_name: 'Gemini 3.1 Pro' },
+        terminal_width: 140
+      }, homeR29);
+      assert.strictEqual(resNoData.code, 0);
+      assert.ok(resNoData.stdout.includes('\x1b[90m'), 'No-data E2E output must use GRAY color');
+      assert.ok(stripAnsi(resNoData.stdout).includes('Cache Hit: -- [░░░░░░░░░░]'), `Expected Cache Hit: -- [░░░░░░░░░░], got: ${stripAnsi(resNoData.stdout)}`);
+      console.log("✅ R29 cache-hit tests passed!");
+    } finally {
+      try { rmSync(homeR29, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); } catch(e) {}
     }
   } catch (err) {
     console.error("Test execution failed:", err);

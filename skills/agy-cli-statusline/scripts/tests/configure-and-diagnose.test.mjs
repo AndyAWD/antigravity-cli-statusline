@@ -618,6 +618,9 @@ async function testCase8QuestionsJsonMetricIds() {
     'quota-weekly-bar',
     'context-used-bar',
     'token-count-bar',
+    'cache-hit',
+    'cache-hit-bar',
+    'conversation-title',
     'plugin-version',
     'plugin-update',
     'app-version',
@@ -628,7 +631,7 @@ async function testCase8QuestionsJsonMetricIds() {
     const langData = questionsData[lang];
     assert.ok(langData, `${lang} 語系資料必須存在`);
     assert.ok(Array.isArray(langData.options), `${lang}.options 必須為陣列`);
-    assert.strictEqual(langData.options.length, 36, `${lang}.options 必須包含全部 36 個指標選項`);
+    assert.strictEqual(langData.options.length, 39, `${lang}.options 必須包含全部 39 個指標選項`);
 
     const extractedIds = langData.options.map(item => {
       const match = item.match(/[\(（]([^）\)]+)[\)）]$/);
@@ -636,7 +639,7 @@ async function testCase8QuestionsJsonMetricIds() {
     });
 
     const uniqueIds = new Set(extractedIds);
-    assert.strictEqual(uniqueIds.size, 36, `${lang} 的所有指標識別碼必須不重複`);
+    assert.strictEqual(uniqueIds.size, 39, `${lang} 的所有指標識別碼必須不重複`);
 
     for (const newId of expectedNewIds) {
       assert.ok(uniqueIds.has(newId), `${lang} 必須包含新指標 ID: "${newId}"`);
@@ -783,9 +786,9 @@ async function testCase10FiveCategoryTabsAndParenthesisDefense() {
   const expectedCategories = [
     { id: 'model-and-agent', count: 5 },
     { id: 'quota-and-billing', count: 10 },
-    { id: 'context-and-tokens', count: 4 },
+    { id: 'context-and-tokens', count: 6 },
     { id: 'workspace-and-vcs', count: 5 },
-    { id: 'system-and-tasks', count: 12 }
+    { id: 'system-and-tasks', count: 13 }
   ];
 
   for (const lang of ['zh-tw', 'zh-cn', 'us', 'jp']) {
@@ -805,7 +808,7 @@ async function testCase10FiveCategoryTabsAndParenthesisDefense() {
       totalOptions += cat.options.length;
       catOptionsFlat.push(...cat.options);
     }
-    assert.strictEqual(totalOptions, 36, `${lang} 分類中的指標總和必須剛好為 36 項`);
+    assert.strictEqual(totalOptions, 39, `${lang} 分類中的指標總和必須剛好為 39 項`);
     assert.deepStrictEqual(catOptionsFlat, langData.options, `${lang} 平坦 options 必須與 5 大分類彙整選項完全一致`);
 
     // 驗證雙括號清理需求：各選項中僅允許末尾唯一的英文識別碼括號，不得含有額外說明括號
@@ -892,12 +895,13 @@ async function testCase10FiveCategoryTabsAndParenthesisDefense() {
     'context-used': 'emoji'
   });
 
-  // 7. 全域 1-36 指標序號回退（當 selectedIds 僅為子集，使用者輸入全域序號 22 代表 git-branch、34 代表 plugin-version、35 代表 plugin-update、36 代表 app-version，且未勾選之 33 不可誤入）
-  const subsetIds = ['model-name', 'git-branch', 'plugin-version', 'plugin-update', 'app-version'];
-  const resGlobalFallback = parseOrderAndStyles('1, e22, 33, e34, e35, e36', subsetIds);
-  assert.deepStrictEqual(resGlobalFallback.items, ['model-name', 'git-branch', 'plugin-version', 'plugin-update', 'app-version']);
+  // 7. 全域 1-39 指標序號回退（當 selectedIds 僅為子集，使用者輸入全域序號 24 代表 git-branch、30 代表 conversation-title、37 代表 plugin-version、38 代表 plugin-update、39 代表 app-version，且未勾選之 36 不可誤入）
+  const subsetIds = ['model-name', 'git-branch', 'conversation-title', 'plugin-version', 'plugin-update', 'app-version'];
+  const resGlobalFallback = parseOrderAndStyles('1, e24, e30, 36, e37, e38, e39', subsetIds);
+  assert.deepStrictEqual(resGlobalFallback.items, ['model-name', 'git-branch', 'conversation-title', 'plugin-version', 'plugin-update', 'app-version']);
   assert.deepStrictEqual(resGlobalFallback.itemStyles, {
     'git-branch': 'emoji',
+    'conversation-title': 'emoji',
     'plugin-version': 'emoji',
     'plugin-update': 'emoji',
     'app-version': 'emoji'
@@ -1848,6 +1852,66 @@ async function testCase18CheckPluginHookSyncAudit5() {
 }
 
 // ==========================================
+// 測試情境 19：configure-statusline.mjs 同步重設已存在的 panel-preferences.json，且不憑空建立
+// ==========================================
+async function testCase19PanelPreferencesCliSync() {
+  console.log('\n--- 執行測試情境 19：configure-statusline.mjs 同步重設 panel-preferences.json ---');
+  const sandbox = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-test-case19-'));
+
+  try {
+    const runDir = path.join(sandbox, 'run');
+    copyScriptsWithLib(originalScriptsDir, runDir);
+    const targetScript = path.join(runDir, 'configure-statusline.mjs');
+
+    // 1. 尚無 panel-preferences.json 的純 CLI 環境：執行 configure-statusline 不得建立該檔
+    const cliOnlyHome = path.join(sandbox, 'cli-only-home');
+    fs.mkdirSync(cliOnlyHome, { recursive: true });
+    const res1 = await runScript(
+      targetScript,
+      ['--lang', 'zh-tw', '--selected', '["model-name","cache-hit"]', '--order', '1,2', '--workspace', sandbox],
+      { HOME: cliOnlyHome, USERPROFILE: cliOnlyHome }
+    );
+    assert.strictEqual(res1.code, 0);
+    const cliOnlyPrefsPath = path.join(cliOnlyHome, '.gemini', 'antigravity', 'plugin_data', 'antigravity-cli-statusline', 'panel-preferences.json');
+    assert.strictEqual(fs.existsSync(cliOnlyPrefsPath), false, '純 CLI 環境不得建立 panel-preferences.json');
+
+    // 2. 已存在鎖定自訂排版的 panel-preferences.json：執行 configure-statusline 應重設為跟隨 CLI 並保留其他偏好
+    const sharedHome = path.join(sandbox, 'shared-home');
+    const sharedPrefsPath = path.join(sharedHome, '.gemini', 'antigravity', 'plugin_data', 'antigravity-cli-statusline', 'panel-preferences.json');
+    fs.mkdirSync(path.dirname(sharedPrefsPath), { recursive: true });
+    fs.writeFileSync(sharedPrefsPath, JSON.stringify({
+      version: 1,
+      hasCustomLayout: true,
+      layout: { lang: 'us', items: ['model-name'] },
+      layoutSource: 'panel-only',
+      langOverride: 'jp',
+      viewDensity: 'strip',
+      autoRefreshSec: 5,
+      maskEmail: true
+    }, null, 2), 'utf8');
+
+    const res2 = await runScript(
+      targetScript,
+      ['--lang', 'zh-tw', '--selected', '["model-name","cache-hit","conversation-title"]', '--order', '1,2,3', '--workspace', sandbox],
+      { HOME: sharedHome, USERPROFILE: sharedHome }
+    );
+    assert.strictEqual(res2.code, 0);
+    const updatedPrefs = JSON.parse(fs.readFileSync(sharedPrefsPath, 'utf8'));
+    assert.strictEqual(updatedPrefs.hasCustomLayout, false);
+    assert.strictEqual(updatedPrefs.layout, null);
+    assert.strictEqual(updatedPrefs.layoutSource, '');
+    assert.strictEqual(updatedPrefs.langOverride, '');
+    assert.strictEqual(updatedPrefs.viewDensity, 'strip');
+    assert.strictEqual(updatedPrefs.autoRefreshSec, 5);
+    assert.strictEqual(updatedPrefs.maskEmail, true);
+
+    console.log('✅ 測試情境 19 通過！');
+  } finally {
+    rmRfSync(sandbox);
+  }
+}
+
+// ==========================================
 // 執行所有測試
 // ==========================================
 async function runAllTests() {
@@ -1870,6 +1934,7 @@ async function runAllTests() {
     await testCase16RecursiveHookLibDeployment();
     await testCase17IsDirectExecutionAndDiagnoseCli();
     await testCase18CheckPluginHookSyncAudit5();
+    await testCase19PanelPreferencesCliSync();
     console.log('\n🎉 所有跨平台整合測試皆已成功通過！');
     process.exit(0);
   } catch (error) {
