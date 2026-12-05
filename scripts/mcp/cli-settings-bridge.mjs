@@ -71,13 +71,23 @@ export function validateCliLayoutInput(raw = {}) {
 }
 
 /**
- * 尋找系統獨立 Node.js 執行檔（排除 Electron / .app / Antigravity 內嵌執行檔）。
+ * @deprecated 已由無版號動態啟動器（run-statusline.sh / run-statusline.cmd）取代。
+ * 保留匯出以維持既有相容性；尋找系統獨立 Node.js 執行檔（排除 Electron / .app / Antigravity 內嵌執行檔）。
  */
 export function resolveSafeSystemNodeExecPath(platform = process.platform, execPath = process.execPath) {
   if (platform === 'win32') return execPath;
   const isEmbedded = (p) => {
-    const lower = String(p || '').toLowerCase();
-    return lower.includes('.app/') || lower.includes('electron') || lower.includes('antigravity');
+    const raw = String(p || '');
+    const lower = raw.toLowerCase();
+    const base = path.posix.basename(lower.replace(/\\/g, '/'));
+    return (
+      lower.includes('.app/') ||
+      base === 'electron' ||
+      base === 'antigravity' ||
+      lower.includes('/antigravity/resources/') ||
+      lower.includes('/electron/dist/') ||
+      lower.includes('/electron helper')
+    );
   };
   const candidates = [
     '/opt/homebrew/bin/node',
@@ -107,7 +117,8 @@ export function saveCliSettingsAtomicSync({
   knownWorkspaces = null,
   config,
   deployHooks = false,
-  updateStatusLine = deployHooks
+  updateStatusLine = deployHooks,
+  healDeadStatusLineOnly = false
 }) {
   const validated = validateCliLayoutInput(config);
   let safeCommand = '';
@@ -120,10 +131,9 @@ export function saveCliSettingsAtomicSync({
       srcScriptsDir,
       pluginRootDir
     });
-    if (updateStatusLine) {
+    if (updateStatusLine || healDeadStatusLineOnly) {
       const statuslineScript = path.join(hooksDir, 'statusline-quota.mjs');
-      const safeNode = resolveSafeSystemNodeExecPath();
-      safeCommand = getStatusLineCommand(statuslineScript, process.platform, safeNode);
+      safeCommand = getStatusLineCommand(statuslineScript, process.platform);
     }
   }
 
@@ -154,7 +164,9 @@ export function saveCliSettingsAtomicSync({
 
   const results = targets.map(t => updateSingleSettingsAtomicSync(t, validated, {
     statusLineCommand: safeCommand,
-    updateStatusLine: Boolean(deployHooks && updateStatusLine && safeCommand),
+    hooksDir,
+    updateStatusLine: Boolean(deployHooks && (updateStatusLine || healDeadStatusLineOnly) && safeCommand),
+    healDeadStatusLineOnly: Boolean(healDeadStatusLineOnly && !updateStatusLine),
     preserveExistingStatuslineCommand: true,
     useR27StyleNormalization: true
   }));

@@ -13,6 +13,7 @@ import {
 } from './lib/core/fs-utils.mjs';
 import {
   LAUNCHER_FILES,
+  extractExecutableFromCommand,
   normalizeLauncherContent
 } from './lib/core/cli-deploy.mjs';
 import {
@@ -126,6 +127,12 @@ function inspectHookFiles(hooksDir) {
       try {
         const sz = statSync(p).size;
         console.log(ok(`${f}（${sz} bytes）— ${p}`));
+        if (f.endsWith('.sh')) {
+          const rawSh = readFileSync(p, 'utf8');
+          if (rawSh.includes('\r')) {
+            console.log(warn(`${f} 含有 CR (\\r) 字元，POSIX /bin/sh 可能執行失敗；請重新配置以正規化為純 LF`));
+          }
+        }
       } catch (e) { console.log(warn(`${f}: ${e.message}`)); }
     } else {
       console.log(warn(`${f} 尚未部署（動態 Node.js 啟動器）— ${p}`));
@@ -391,7 +398,7 @@ function inspectPluginHookSync(syncResult) {
   }
 }
 
-function diagnose(layers, syncResult) {
+function diagnose(layers, syncResult, hooksDir) {
   console.log(`\n${head('--- 診斷結論 ---')}`);
   const findings = [];
 
@@ -412,9 +419,7 @@ function diagnose(layers, syncResult) {
   } else if (!effectiveCmd) {
     findings.push(alert('三層合併後 statusLine.command 仍為空 → CLI 不會呼叫 hook'));
   } else if (effectiveCmd && !effectiveCmd.includes('run-statusline.sh') && !effectiveCmd.includes('run-statusline.cmd')) {
-    const trimmedCmd = String(effectiveCmd).trim();
-    const quotedMatch = trimmedCmd.match(/^"([^"]+)"|^'([^']+)'/);
-    const firstToken = quotedMatch ? (quotedMatch[1] || quotedMatch[2] || '') : trimmedCmd.split(/\s+/)[0];
+    const firstToken = extractExecutableFromCommand(effectiveCmd);
     const looksAbsolute = Boolean(firstToken && (isAbsolute(firstToken) || /^[A-Za-z]:[\\/]/.test(firstToken)));
     if (looksAbsolute && !existsSync(firstToken)) {
       findings.push(alert(`偵測到 statusLine.command 指向已不存在的執行檔（常見於升級 Node.js 版本後）：${firstToken}`));
@@ -431,6 +436,9 @@ function diagnose(layers, syncResult) {
       findings.push(`   有效 items（${effectiveItems.length}）: ${effectiveItems.join(', ')}`);
       findings.push(dim('   建議升級為無版號動態啟動器（run-statusline.sh / run-statusline.cmd），以免未來升級 Node.js 時路徑失效'));
     }
+  } else if (effectiveCmd && ((effectiveCmd.includes('run-statusline.sh') && !existsSync(join(hooksDir, 'run-statusline.sh'))) || (effectiveCmd.includes('run-statusline.cmd') && !existsSync(join(hooksDir, 'run-statusline.cmd'))))) {
+    findings.push(alert('statusLine.command 指向動態啟動器，但 hooks 目錄下缺少對應的 run-statusline 啟動腳本'));
+    findings.push('   → 建議：執行 /antigravity-cli-statusline:agy-cli-statusline 重新部署動態啟動器');
   } else if (effectiveEnabled === false) {
     findings.push(warn('statusLine.enabled 為 false → 可用 /statusline 重新啟用'));
   } else if (!effectiveItems || effectiveItems.length === 0) {
@@ -483,7 +491,7 @@ export function main() {
   inspectHookFiles(hooksDir);
   const syncResult = checkPluginHookSync({ home, hooksDir, workspacePath: cwd });
   inspectPluginHookSync(syncResult);
-  diagnose(layers, syncResult);
+  diagnose(layers, syncResult, hooksDir);
 
   console.log(`\n${dim('將以上完整輸出複製貼給 AI 代理，協助判斷根因。')}\n`);
 }

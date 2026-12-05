@@ -47,6 +47,55 @@ export function isOwnedStatusLineCommand(cmd) {
 }
 
 /**
+ * 從命令列字串中抽取前導執行檔路徑或命令名稱（支援前導 `exec `、單引號與雙引號）。
+ * @param {string} cmd
+ * @returns {string}
+ */
+export function extractExecutableFromCommand(cmd) {
+  let trimmed = typeof cmd === 'string' ? cmd.trim() : '';
+  if (!trimmed) return '';
+  if (trimmed.startsWith('exec ')) {
+    trimmed = trimmed.slice(5).trim();
+  }
+  const quotedMatch = trimmed.match(/^"([^"]+)"|^'([^']+)'/);
+  if (quotedMatch) {
+    return (quotedMatch[1] || quotedMatch[2] || '').trim();
+  }
+  const firstToken = trimmed.split(/\s+/)[0] || '';
+  return firstToken.trim();
+}
+
+/**
+ * 判斷 statusLine.command 是否為指向「本機已部署 hooksDir/statusline-quota.mjs」
+ * 但其前導執行檔（例如已移除的舊版 Node.js）已不存在的失效硬編碼指令。
+ * 僅精準鎖定 hooksDir 下的 statusline-quota.mjs，避免誤改自訂測試或第三方路徑。
+ * @param {string} cmd
+ * @param {string} hooksDir
+ * @returns {boolean}
+ */
+export function isDeadDeployedHardcodedStatusLineCommand(cmd, hooksDir) {
+  const text = typeof cmd === 'string' ? cmd.trim() : '';
+  if (!text || !hooksDir) return false;
+  if (text.includes('run-statusline.sh') || text.includes('run-statusline.cmd')) return false;
+
+  const expectedScript = path.resolve(path.join(hooksDir, 'statusline-quota.mjs'));
+  const normExpected = expectedScript.replace(/\\/g, '/').toLowerCase();
+  const normCmd = text.replace(/\\/g, '/').toLowerCase();
+  const encodedExpected = encodeURIComponent(path.basename(expectedScript)).toLowerCase();
+  const normDir = path.dirname(expectedScript).replace(/\\/g, '/').toLowerCase();
+  const dirPlusFile = `${normDir}/${encodedExpected}`;
+  if (!normCmd.includes(normExpected) && !normCmd.includes(dirPlusFile)) {
+    return false;
+  }
+
+  const execToken = extractExecutableFromCommand(text);
+  if (!execToken) return false;
+  const looksAbsolute = path.isAbsolute(execToken) || /^[A-Za-z]:[\\/]/.test(execToken);
+  if (!looksAbsolute) return false;
+  return !fs.existsSync(execToken);
+}
+
+/**
  * 檢查目標路徑是否位於指定父目錄內（strict=true 時排除目錄本身）。
  * @param {string} targetPath
  * @param {string} baseDir
@@ -448,13 +497,25 @@ export function updateSingleSettingsAtomicSync(settingsPath, config, options = {
       ? settings.statusLine
       : {};
     const existingCmd = typeof existingSl.command === 'string' ? existingSl.command.trim() : '';
-    const keepExisting = Boolean(options.preserveExistingStatuslineCommand && isOwnedStatusLineCommand(existingCmd));
-    settings.statusLine = {
-      ...existingSl,
-      enabled: true,
-      type: 'command',
-      command: keepExisting ? existingSl.command : command
-    };
+    const shouldHealDeadDeployed = Boolean(
+      existingSl.enabled !== false &&
+      options.hooksDir &&
+      isDeadDeployedHardcodedStatusLineCommand(existingCmd, options.hooksDir)
+    );
+    if (!options.healDeadStatusLineOnly || shouldHealDeadDeployed) {
+      const keepExisting = Boolean(
+        !options.healDeadStatusLineOnly &&
+        options.preserveExistingStatuslineCommand &&
+        isOwnedStatusLineCommand(existingCmd) &&
+        !shouldHealDeadDeployed
+      );
+      settings.statusLine = {
+        ...existingSl,
+        enabled: true,
+        type: 'command',
+        command: keepExisting ? existingSl.command : command
+      };
+    }
   }
 
   writeFileAtomicRetrySync(settingsPath, JSON.stringify(settings, null, 2));

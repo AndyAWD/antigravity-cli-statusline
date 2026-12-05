@@ -328,3 +328,71 @@ test('record-session.mjs marks subagent turns via rootConversationId without hij
     fs.rmSync(tmpHome, { recursive: true, force: true });
   }
 });
+
+test('hooks.json fallback command transparently runs record-session.mjs when bare node is missing from PATH and fails open when no Node.js exists', () => {
+  if (process.platform === 'win32') return;
+  const hooksJson = JSON.parse(fs.readFileSync(path.join(ROOT, 'hooks.json'), 'utf8'));
+  const group = hooksJson['statusline-session-tracker'];
+  const startCmd = group.SessionStart[0].command;
+  const stopCmd = group.Stop[0].command;
+
+  const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-hook-fallback-'));
+  const pluginData = path.join(tmpHome, 'plugin_data');
+  try {
+    const fakeNvmNode = path.join(tmpHome, '.nvm', 'versions', 'node', 'v24.14.0', 'bin', 'node');
+    fs.mkdirSync(path.dirname(fakeNvmNode), { recursive: true });
+    fs.symlinkSync(process.execPath, fakeNvmNode);
+
+    const resStart = spawnSync('/bin/sh', ['-c', startCmd], {
+      cwd: ROOT,
+      input: JSON.stringify({ conversationId: 'conv-sh-fallback-1', modelName: 'Gemini 4 Neon' }),
+      encoding: 'utf8',
+      env: {
+        PATH: '',
+        HOME: tmpHome,
+        USERPROFILE: tmpHome,
+        PLUGIN_DATA: pluginData,
+        STATUSLINE_LAUNCHER_NO_SYSTEM_PATHS: '1'
+      }
+    });
+    assert.equal(resStart.status, 0, `hooks.json fallback SessionStart should succeed (stderr: ${resStart.stderr})`);
+    assert.deepEqual(JSON.parse(resStart.stdout), {});
+
+    const sessions = JSON.parse(fs.readFileSync(path.join(pluginData, 'sessions.json'), 'utf8'));
+    assert.equal(sessions.latestConversationId, 'conv-sh-fallback-1');
+    assert.equal(sessions.sessions['conv-sh-fallback-1'].agentState, 'initializing');
+
+    fs.rmSync(path.join(tmpHome, '.nvm'), { recursive: true, force: true });
+    const resNoNodeStart = spawnSync('/bin/sh', ['-c', startCmd], {
+      cwd: ROOT,
+      input: '{"conversationId":"conv-missing-node"}',
+      encoding: 'utf8',
+      env: {
+        PATH: '',
+        HOME: tmpHome,
+        USERPROFILE: tmpHome,
+        PLUGIN_DATA: pluginData,
+        STATUSLINE_LAUNCHER_NO_SYSTEM_PATHS: '1'
+      }
+    });
+    assert.equal(resNoNodeStart.status, 0);
+    assert.deepEqual(JSON.parse(resNoNodeStart.stdout), {});
+
+    const resNoNodeStop = spawnSync('/bin/sh', ['-c', stopCmd], {
+      cwd: ROOT,
+      input: '{"conversationId":"conv-missing-node"}',
+      encoding: 'utf8',
+      env: {
+        PATH: '',
+        HOME: tmpHome,
+        USERPROFILE: tmpHome,
+        PLUGIN_DATA: pluginData,
+        STATUSLINE_LAUNCHER_NO_SYSTEM_PATHS: '1'
+      }
+    });
+    assert.equal(resNoNodeStop.status, 0);
+    assert.deepEqual(JSON.parse(resNoNodeStop.stdout), { decision: 'allow' });
+  } finally {
+    fs.rmSync(tmpHome, { recursive: true, force: true });
+  }
+});

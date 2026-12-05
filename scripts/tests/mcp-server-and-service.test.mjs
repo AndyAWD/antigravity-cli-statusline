@@ -1036,6 +1036,65 @@ test('save-both automatically updates outdated CLI hooks without mutating status
     assert.equal(syncRes5.cliSyncResult.deployHooks, false);
     assert.equal(fs.existsSync(hooksDir), false);
     assert.equal(JSON.parse(fs.readFileSync(cliSettingsPath, 'utf8')).statusLine.command, '/usr/local/bin/other-statusline');
+
+    // 8. 若既有 CLI settings.json 指向「已不存在的舊版 Node.js + 本機部署之 hooksDir/statusline-quota.mjs」，
+    //    且掛鉤需更新、enabled 非 false，save-both 應僅自癒升級該死路徑層，絕不誤覆寫全域 disabled 或專案第三方 statusLine
+    const globalSettingsPath = path.join(tmpHome, '.gemini', 'settings.json');
+    const mockWorkspaceDir = path.join(tmpHome, 'allowed-workspace');
+    const projSettingsPath = path.join(mockWorkspaceDir, '.gemini', 'settings.json');
+    fs.mkdirSync(path.dirname(projSettingsPath), { recursive: true });
+    fs.writeFileSync(globalSettingsPath, JSON.stringify({
+      statusLine: { enabled: false, type: 'command', command: '/custom/disabled' },
+      ui: { language: 'zh-tw', footer: { items: ['model-name'] } }
+    }), 'utf8');
+    fs.writeFileSync(projSettingsPath, JSON.stringify({
+      statusLine: { enabled: true, type: 'command', command: '/usr/local/bin/other-statusline' },
+      ui: { language: 'zh-tw', footer: { items: ['model-name'] } }
+    }), 'utf8');
+
+    const svcWithWorkspace = new StatuslineService({
+      homeDir: tmpHome,
+      pluginRootDir: ROOT,
+      pluginDataDir: path.join(tmpHome, 'plugin_data'),
+      fetchReleaseFn: async () => ({ ok: false }),
+      resolveCliVersionFn: async () => ({ version: '1.5.15', tag: 'v1.5.15', installed: true, source: 'mock' }),
+      resolveAppVersionFn: async () => ({ version: '2.34.0', tag: 'v2.34.0', installed: true, source: 'mock' }),
+      collectLsTelemetryFn: async () => ({
+        cache: null,
+        runtimeTelemetry: null,
+        telemetryStatus: { lsConnected: false, lsEnvSource: 'none', source: 'public_only', warning: '' }
+      })
+    });
+
+    fs.mkdirSync(hooksDir, { recursive: true });
+    fs.writeFileSync(path.join(hooksDir, 'statusline-quota.mjs'), '// legacy v1.11.4\n', 'utf8');
+    fs.writeFileSync(path.join(hooksDir, 'fetch-local-quota.mjs'), '// legacy v1.11.4\n', 'utf8');
+    fs.writeFileSync(hookMetaPath, JSON.stringify({ pluginVersion: '1.11.4', syncedAt: '2026-01-01T00:00:00.000Z', files: {} }), 'utf8');
+    const deadNodeBin = path.join(tmpHome, 'removed-node-v20', 'bin', 'node');
+    const deployedQuotaPath = path.join(hooksDir, 'statusline-quota.mjs');
+    fs.writeFileSync(cliSettingsPath, JSON.stringify({
+      statusLine: {
+        enabled: true,
+        type: 'command',
+        command: `${deadNodeBin} ${deployedQuotaPath}`
+      },
+      ui: { language: 'zh-tw', footer: { items: ['model-name'] } }
+    }), 'utf8');
+
+    const syncRes6 = await svcWithWorkspace.saveConfig({
+      action: 'save-both',
+      workspacePath: mockWorkspaceDir,
+      layout: { lang: 'zh-tw', items: ['model-name', 'app-version'] }
+    });
+    assert.equal(syncRes6.cliSyncResult.hooksAutoUpdated, true);
+    const healedSettings = JSON.parse(fs.readFileSync(cliSettingsPath, 'utf8'));
+    const expectedLauncher = process.platform === 'win32' ? 'run-statusline.cmd' : 'run-statusline.sh';
+    assert.equal(healedSettings.statusLine.command.includes(expectedLauncher), true);
+    const untouchedGlobal = JSON.parse(fs.readFileSync(globalSettingsPath, 'utf8'));
+    assert.equal(untouchedGlobal.statusLine.enabled, false);
+    assert.equal(untouchedGlobal.statusLine.command, '/custom/disabled');
+    const untouchedProj = JSON.parse(fs.readFileSync(projSettingsPath, 'utf8'));
+    assert.equal(untouchedProj.statusLine.command, '/usr/local/bin/other-statusline');
   } finally {
     fs.rmSync(tmpHome, { recursive: true, force: true });
   }

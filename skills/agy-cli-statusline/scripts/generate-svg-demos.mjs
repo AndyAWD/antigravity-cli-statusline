@@ -3,6 +3,7 @@ import fsSync from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import {
+  HOOK_VERSION,
   buildI18nDict,
   preprocessAdjacentItems,
   renderBarGraph
@@ -177,7 +178,7 @@ function getScenarios(lang) {
     gitBranch: 'main',
     cliVersion: 'v1.5.10',
     appVersion: 'v2.34.0',
-    pluginVersion: 'v2.2.0',
+    pluginVersion: `v${HOOK_VERSION}`,
     conversationIdShort: '557d1ccd',
     conversationTitle: '',
     sandboxEnabled: false,

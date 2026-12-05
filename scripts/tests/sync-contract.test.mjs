@@ -99,6 +99,24 @@ test('plugin.json, mcp_config.json, hooks.json, serverInfo.version, and assets/l
   const hooksJson = JSON.parse(fs.readFileSync(path.join(ROOT, 'hooks.json'), 'utf8'));
   const group = hooksJson['statusline-session-tracker'];
   assert.ok(group.SessionStart && group.PreInvocation && group.PostInvocation && group.Stop);
+  for (const eventName of ['SessionStart', 'PreInvocation', 'PostInvocation', 'Stop']) {
+    const cmd = group[eventName][0].command;
+    assert.equal(cmd.includes(`record-session.mjs ${eventName}`), true);
+    assert.equal(cmd.includes(`run-hook.cmd ${eventName}`), true);
+    assert.equal(cmd.includes(`run-hook.sh ${eventName}`), true);
+  }
+
+  const runHookShPath = path.join(ROOT, 'scripts', 'hooks', 'run-hook.sh');
+  const runHookCmdPath = path.join(ROOT, 'scripts', 'hooks', 'run-hook.cmd');
+  assert.equal(fs.existsSync(runHookShPath), true);
+  assert.equal(fs.existsSync(runHookCmdPath), true);
+  const runHookShBuf = fs.readFileSync(runHookShPath);
+  assert.equal(hasBOM(runHookShBuf), false);
+  assert.equal(runHookShBuf.toString('utf8').includes('\r'), false, 'run-hook.sh must use LF only');
+  const runHookCmdBuf = fs.readFileSync(runHookCmdPath);
+  assert.equal(hasBOM(runHookCmdBuf), false);
+  const runHookCmdStr = runHookCmdBuf.toString('utf8');
+  assert.equal(/[^\r]\n/.test(runHookCmdStr), false, 'run-hook.cmd must use CRLF only');
 
   const mcpJson = JSON.parse(fs.readFileSync(path.join(ROOT, 'mcp_config.json'), 'utf8'));
   assert.equal(mcpJson.mcpServers.statusline.command, 'node');
