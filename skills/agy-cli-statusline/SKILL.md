@@ -84,7 +84,7 @@ description: 設定 Antigravity 命令列介面（Command-Line Interface）（ag
 node "<SKILL_DIR>/scripts/configure-statusline.mjs" --lang "<步驟1語系>" --selected '<JSON字串格式的步驟3結果>' --order "<步驟4排序輸入>" --workspace "<工作區絕對路徑>"
 ```
 
-腳本會解析排序與樣式、產生跨平台安全 `statusLine.command`、部署 `statusline-quota.mjs`、`fetch-local-quota.mjs`、遞迴 `hooks/lib/` 與 `.hook-version.json` 至 `~/.gemini/antigravity-cli/hooks/`，並寫入三層無位元組順序記號 `settings.json`（`--selected` 須為合法 JSON 陣列並正確跳脫引號）。
+腳本會解析排序與樣式、產生無版號且跨平台安全的 `statusLine.command`、部署 `statusline-quota.mjs`、`fetch-local-quota.mjs`、動態啟動器（`run-statusline.sh` / `run-statusline.cmd`）、遞迴 `hooks/lib/` 與 `.hook-version.json` 至 `~/.gemini/antigravity-cli/hooks/`，並寫入三層無位元組順序記號 `settings.json`（`--selected` 須為合法 JSON 陣列並正確跳脫引號）。
 
 ### 步驟 6：自動驗證
 
@@ -99,7 +99,7 @@ node "<SKILL_DIR>/scripts/test-counters.mjs"
 依鎖定語系輸出：
 1. **排版順序設定（Order Configuration）**：以程式碼區塊列出**本次設定**（及若有之**先前設定**）的**數字序號版本**（如 `1,e2,n,3`）與**英文識別碼版本**（如 `model-name,e:quota,n,context-used`），供日後貼回步驟 4 沿用。
 2. **生效與同步說明**：
-   - **已啟用者**：順序、樣式與語系已**即時熱更新**，無須重啟。
+   - **已啟用者**：順序、樣式與語系已**即時熱更新**，無須重啟；但若本次是**從舊版（直呼 `statusline-quota.mjs`）首次升級為動態啟動器**（`run-statusline.sh` / `run-statusline.cmd`），因 `statusLine.command` 字串已變更以徹底解決日後升級 Node.js 失效問題，請在 `agy` 輸入腳本輸出的 `/statusline <command>` 或重啟 `agy` CLI 一次完成信任授權，之後升級 Node.js 即自動適應免重設。
    - **初次啟用者**：於 `agy` 輸入腳本輸出的 `/statusline <command>` 立即啟用，或重啟 `agy` CLI。
    - **外掛升級後**：執行 `agy plugin install` 後顯示的 `plugin-version` 會立即追平，但 `~/.gemini/antigravity-cli/hooks/` 維持手動同步，須重新執行 `/antigravity-cli-statusline:agy-cli-statusline` 才會更新掛鉤與 `hooks/lib/`。
 3. **故障診斷**：告知使用者若狀態列異常或懷疑版本不同步，可執行 `node "<SKILL_DIR>/scripts/diagnose-statusline.mjs"` 並貼上完整輸出進行診斷。

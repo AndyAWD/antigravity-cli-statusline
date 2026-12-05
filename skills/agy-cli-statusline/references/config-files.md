@@ -36,51 +36,63 @@
 
 ## 2. statusLine 物件結構（macOS / Linux）
 
-寫入下列 JSON 至**所有三層**設定檔的根節點：
+寫入下列 JSON 至**所有三層**設定檔的根節點（無空格路徑與含空格路徑分別如下）：
 
 ```json
 "statusLine": {
   "enabled": true,
   "type": "command",
-  "command": "<真實的 Node.js 執行檔絕對路徑> <真實的使用者家目錄絕對路徑>/.gemini/antigravity-cli/hooks/statusline-quota.mjs"
+  "command": "exec /bin/sh <真實的使用者家目錄絕對路徑>/.gemini/antigravity-cli/hooks/run-statusline.sh"
+}
+```
+
+若使用者家目錄含空白（或單引號等特殊字元），則以 POSIX 單引號安全包裹：
+
+```json
+"statusLine": {
+  "enabled": true,
+  "type": "command",
+  "command": "exec /bin/sh '/Users/John Doe/.gemini/antigravity-cli/hooks/run-statusline.sh'"
 }
 ```
 
 > [!IMPORTANT]
-> **為什麼 macOS / Linux 必須使用 Node.js 絕對路徑**：
-> agy CLI 的狀態列執行器底層透過 `/bin/sh -c "<command>"` 呼叫掛鉤。在 macOS 與 Linux 上，使用者廣泛採用 NVM、fnm、Homebrew 或 asdf 管理 Node.js，這些工具的 `PATH` 通常僅設定在使用者互動式 Shell 設定檔（如 `~/.zshrc` 或 `~/.bashrc`）中。非互動式（Non-interactive）與非登入（Non-login）的 `/bin/sh` 僅包含系統預設的 `/usr/bin:/bin:/usr/sbin:/sbin`，**完全找不到裸命令 `node`**，進而導致 `exit status 127 (sh: 1: node: not found)`，並在累積失敗 30 次後被 CLI 自動停用。
-> 因此配置腳本自動取得當前執行的 `process.execPath`（例如 `/opt/homebrew/bin/node` 或 `/Users/andy/.nvm/versions/node/v20.0.0/bin/node`）寫入設定；若執行路徑或腳本路徑包含空白字元，則自動以雙引號包裹。
+> **為什麼 macOS / Linux 改用無版號動態啟動器 `exec /bin/sh .../run-statusline.sh`**：
+> `agy` CLI 的狀態列執行器底層透過非互動式（Non-interactive）`/bin/sh -c "<command>"` 呼叫掛鉤，預設 `PATH` 僅包含 `/usr/bin:/bin:/usr/sbin:/sbin`。過去若將 `process.execPath`（例如 `~/.nvm/versions/node/v24.0.0/bin/node`）寫死於 `settings.json`，只要使用者日後升級至 Node.js v26 並移除舊版 v24，狀態列便會立刻報錯並於累積失敗 30 次後在該次工作階段暫停。
+> 透過 `run-statusline.sh` 無狀態即時探測（依序檢查 `PATH`、Homebrew / Volta / mise / fnm / asdf / nodenv shim、NVM `alias/default` 鏈與數值 SemVer 最高版本目錄，且絕不 `source nvm.sh` 以免超過 5 秒逾時）並搭配前導 `exec /bin/sh` 與腳本尾端 `exec "$NODE_BIN" ...`，既能保持兩層父行程樹（相容 `getCliMemoryMB()`）與自動適應未來 Node.js 升級，亦不依賴 `+x` 執行權限。
+> 若環境暫時完全找不到任何 `node`，`run-statusline.sh` 會輸出 `[Statusline] Node.js not found - install Node.js to resume` 並以退出碼 `0` 結束，避免累積 30 次失敗遭 `agy` 停用，待裝好 Node.js 後下次刷新即可自動恢復。
 
-> ⚠️ **絕對禁止照抄** `<真實的 Node.js 執行檔絕對路徑>` 與 `<真實的使用者家目錄絕對路徑>` 此類佔位符。AI 代理必須動態解析當前系統環境中真實的絕對路徑後替換。
+> ⚠️ **絕對禁止照抄** `<真實的使用者家目錄絕對路徑>` 此類佔位符。AI 代理必須透過 `configure-statusline.mjs` 動態解析當前系統環境中真實的絕對路徑。
 
 ---
 
 ## 3. statusLine 物件結構（Windows）
 
-詳見 [windows.md §5](windows.md#5-settingsjson-中-windows-路徑跳脫範本)。Windows 上因 `agy.exe` 底層透過 Go `exec.CommandContext(ctx, "cmd", "/c", command)` 呼叫，任何雙引號 `"` 都會被 Go 的 `syscall.EscapeArg` 轉義為 `\"` 並被 `node.exe`（MSVC CRT）當作字面上的雙引號字元，導致 `Cannot find module 'D:\cwd\"C:\...\statusline-quota.mjs"'` 錯誤。因此 Windows 指令**絕對禁止包含雙引號 `"`**：
-- 若掛鉤腳本路徑**不含空白**，寫入無雙引號的 `node <腳本絕對路徑>`：
+詳見 [windows.md §5](windows.md#5-settingsjson-中-windows-路徑跳脫範本)。Windows 上因 `agy.exe` 底層透過 Go `exec.CommandContext(ctx, "cmd", "/c", command)` 呼叫，任何雙引號 `"` 都會被 Go 的 `syscall.EscapeArg` 轉義為 `\"` 並被後續命令解析器當作字面雙引號字元，因此 Windows 指令**絕對禁止包含雙引號 `"`**：
+- 若掛鉤目錄路徑**不含空白與 cmd 控制字元**，寫入無雙引號的 `<hooksDir>\run-statusline.cmd`：
 
 ```json
 "statusLine": {
   "enabled": true,
   "type": "command",
-  "command": "node <真實的使用者家目錄絕對路徑>\\.gemini\\antigravity-cli\\hooks\\statusline-quota.mjs"
+  "command": "<真實的使用者家目錄絕對路徑>\\.gemini\\antigravity-cli\\hooks\\run-statusline.cmd"
 }
 ```
 
-- 若掛鉤腳本路徑**包含空白**（例如 `C:\Users\John Doe`），則將路徑轉為 `file:///` URL（空格編碼為 `%20`），寫入無雙引號的 `node --import <fileUrl> -e 0`：
+- 若掛鉤目錄路徑**包含空白**（例如 `C:\Users\John Doe`）且無 cmd 控制字元，則寫入無雙引號的 `pushd <hooksDir> && run-statusline.cmd --popd`（`run-statusline.cmd` 入口啟動後立即 `popd` 還原原工作目錄）：
 
 ```json
 "statusLine": {
   "enabled": true,
   "type": "command",
-  "command": "node --import file:///C:/Users/John%20Doe/.gemini/antigravity-cli/hooks/statusline-quota.mjs -e 0"
+  "command": "pushd C:\\Users\\John Doe\\.gemini\\antigravity-cli\\hooks && run-statusline.cmd --popd"
 }
 ```
+
+- 僅當路徑包含 `&`、`^`、`%`、`(`、`)`、`!` 等極端 cmd 控制字元時，才防禦性退讓為無雙引號的 `node --import file:///... -e 0`。
 
 > [!NOTE]
-> Windows 系統中，Node.js 官方安裝程式與版本管理工具（`nvm-windows`、`fnm`、`scoop`）皆會將 `node.exe` 登錄至系統或使用者環境變數（Windows 登錄檔 `PATH`），所有子行程（包含 `cmd.exe`）皆會繼承。
-> 在 Windows 上使用無雙引號的 `node` 裸命令（含空格時搭配 `--import file:///... -e 0`）能完全避開 Go `EscapeArg` 的 `\"` 字面引號污染陷阱以及 `C:\Program Files\nodejs\node.exe` 空白字元引發的 `cmd.exe /c` 雙引號剝除陷阱。
+> Windows 系統下即使 `PATH` 暫時缺少 `node.exe`（或剛切換/升級 Node.js 版本如 `nvm-windows`、`fnm`、`Volta`、`mise`、`Scoop`、官方安裝包），`run-statusline.cmd` 會先透過 `cmd.exe` 內建 `%%~$PATH:I`（零 `where.exe` 子行程）與各版本管理工具目錄依數值 SemVer 自動挑選最新可用版本；若完全找不到 `node.exe`，則輸出 `[Statusline] Node.js not found - install Node.js to resume` 並以 `exit /b 0` 結束，防止觸發連續 30 次失敗停用機制。
 
 ---
 
@@ -131,8 +143,8 @@ Antigravity CLI 內建 `/statusline` 斜線指令，可於 TUI 互動介面中�
 
 ### 寫入 `settings.json` 時
 
-- **macOS / Linux**：使用目前環境 Node.js 執行檔絕對路徑（`process.execPath`）搭配腳本絕對路徑，若路徑含空格以引號包裹。免去 non-interactive `sh` 遺失 `PATH` 的問題（exit status 127）。
-- **Windows**：使用無雙引號的 `node` 裸命令搭配腳本絕對路徑（含空格時轉為 `node --import file:///... -e 0`）。免去 Go `exec.Command("cmd", "/c", command)` 的 `\"` 字面引號污染與 `C:\Program Files\nodejs\node.exe` 空白引號剝除問題。
+- **macOS / Linux**：使用 `exec /bin/sh <hooksDir>/run-statusline.sh`（路徑含空白或特殊字元時以單引號安全包裹），不再寫死特定版本 `process.execPath`。啟動器會於執行當下即時解析 `PATH`、Homebrew、NVM、fnm、Volta、mise 等路徑，升級 Node.js 後免重設即可自動適應。
+- **Windows**：使用無雙引號的 `<hooksDir>\run-statusline.cmd`（含空白路徑使用 `pushd <hooksDir> && run-statusline.cmd --popd`；極端控制字元才退回 `node --import file:///... -e 0`）。完全避開 Go `exec.Command("cmd", "/c", command)` 的 `\"` 字面引號污染，同時支援在版本切換或 `PATH` 遺失時自動退讓搜尋可用 `node.exe`。
 
 ### 跨電腦移植時的自動更新機制
 
@@ -144,7 +156,7 @@ Antigravity CLI 內建 `/statusline` 斜線指令，可於 TUI 互動介面中�
 
 1. **四層模組化架構與遞迴部署**：
    - `skills/agy-cli-statusline/scripts/lib/` 依職責劃分為四層：`core/`、`collectors/`、`metrics/` 與 `renderers/`。
-   - 執行 `configure-statusline.mjs` 時，會一併將 `statusline-quota.mjs`、`fetch-local-quota.mjs`、遞迴複製的 `hooks/lib/`（保留四層目錄結構）以及 `.hook-version.json` 部署至 `~/.gemini/antigravity-cli/hooks/`。
-   - `hooks/.hook-version.json` 記錄所有已部署檔案（含 `statusline-quota.mjs`、`fetch-local-quota.mjs` 與 `lib/**/*.mjs`）的 SHA-256 雜湊值，供 `diagnose-statusline.mjs` 驗證同步狀態。
+   - 執行 `configure-statusline.mjs` 時，會一併將 `statusline-quota.mjs`、`fetch-local-quota.mjs`、跨平台動態啟動器（`run-statusline.sh` 純 LF 與 `0o755`、`run-statusline.cmd` 純 CRLF）、遞迴複製的 `hooks/lib/`（保留四層目錄結構）以及 `.hook-version.json` 部署至 `~/.gemini/antigravity-cli/hooks/`。
+   - `hooks/.hook-version.json` 記錄所有已部署檔案（含 `statusline-quota.mjs`、`fetch-local-quota.mjs`、`run-statusline.sh`、`run-statusline.cmd` 與 `lib/**/*.mjs`）的 SHA-256 雜湊值，供 `diagnose-statusline.mjs` 驗證同步狀態。
 2. **`statusLine.command` 與 `trusted_hooks.json` 相容性**：
-   - 即使內部邏輯拆分為 `hooks/lib/`，`statusLine.command` 仍固定指向 `~/.gemini/antigravity-cli/hooks/statusline-quota.mjs`，以確保既有的 `~/.gemini/trusted_hooks.json` 白名單（`statusLine:<command>`）持續相容，無須變更信任規則。
+   - 採用固定無版號動態啟動器（`run-statusline.sh` / `run-statusline.cmd`）後，使用者僅需在首次從舊版升級時執行 `/statusline <command>` 或重啟 `agy` 完成一次 `~/.gemini/trusted_hooks.json` 白名單（`statusLine:<command>`）授權，日後無論升級或切換 Node.js 版本（如 v24 → v26）或更新外掛內部模組，指令字串皆維持不變，無須重複授權。

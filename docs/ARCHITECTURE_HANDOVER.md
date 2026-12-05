@@ -38,7 +38,9 @@ antigravity-cli-statusline/
         │   ├── questions.json                    # 由 sync-resources.mjs 自動生成（嚴禁手改）
         │   └── prompts.json                      # 四語系靜態對話範本（嚴禁手改）
         └── scripts/
-            ├── statusline-quota.mjs              # CLI statusLine.command 唯一掛鉤入口
+            ├── statusline-quota.mjs              # CLI statusLine 核心主入口
+            ├── run-statusline.sh                 # Unix 無狀態動態 Node.js 啟動器（純 LF）
+            ├── run-statusline.cmd                # Windows 無狀態動態 Node.js 啟動器（純 CRLF）
             ├── fetch-local-quota.mjs             # 背景配額與語言伺服器資料抓取腳本
             ├── configure-statusline.mjs          # 設定三層 settings.json 並遞迴部署 hooks/lib/
             ├── diagnose-statusline.mjs           # 三層設定、外掛與掛鉤 SHA-256 同步診斷工具
@@ -70,7 +72,10 @@ antigravity-cli-statusline/
 | **第 4 層：視覺渲染** | `lib/renderers/` | `ansi.mjs`（美國國家標準協會〔American National Standards Institute〕24-bit 四階配色、品牌色、顯示寬度計算與進度條繪製）、`index.mjs`（以 `Map` 維護之 `registerRenderer`、`getRenderer`、`listRenderers` 註冊表）與 `standard.mjs`（預設的 `standard` 多行智慧換行渲染器，支援含換行之獨立多行指標區塊〔如 `plugin-update`〕及頭尾純空白行自動修剪）。 |
 
 > [!NOTE]
-> `configure-statusline.mjs` 部署掛鉤時，會將 `statusline-quota.mjs`、`fetch-local-quota.mjs` 及整個 `scripts/lib/` 遞迴複製至 `~/.gemini/antigravity-cli/hooks/`（含 `hooks/lib/`），並將全部已部署檔案的 SHA-256 雜湊寫入 `~/.gemini/antigravity-cli/hooks/.hook-version.json`。
+> `configure-statusline.mjs` 部署掛鉤時，會將 `statusline-quota.mjs`、`fetch-local-quota.mjs`、跨平台動態啟動器（`run-statusline.sh` 純 LF 與 `0o755`、`run-statusline.cmd` 純 CRLF）及整個 `scripts/lib/` 遞迴複製至 `~/.gemini/antigravity-cli/hooks/`（含 `hooks/lib/`），並將全部已部署檔案的 SHA-256 雜湊寫入 `~/.gemini/antigravity-cli/hooks/.hook-version.json`（並由 `.gitattributes` 與 `normalizeLauncherContent` 雙重鎖定換行與無 BOM）；`diagnose-statusline.mjs` 會交叉核對此清單並檢查舊版寫死 Node.js 路徑是否失效。
+>
+> **為什麼 `mcp_config.json` 與 `hooks.json` 仍維持 `"command": "node"`**：
+> 經官方規範驗證，Antigravity 2.0 僅於 `"command": "node"` 時才會在 GUI 找不到系統 `node`（如 macOS NVM 環境）時退回使用隨附的內建 Node.js 執行環境（Bundled Runtime）；而 `hooks.json` 的 `cwd` 已指向外掛根目錄且不替換 `${PLUGIN_ROOT}`，因此兩者保持不變並由 `scripts/tests/sync-contract.test.mjs` 守護。
 
 ---
 
@@ -100,7 +105,7 @@ antigravity-cli-statusline/
 4. **使用明確設定鍵，嚴禁重複使用 `ui.footer.theme`**：
    > [!CAUTION]
    > `lib/core/settings.mjs`（`getSettingsAsync`）與 `configure-statusline.mjs` 內建歷史相容防禦，會在讀取與寫入 `settings.json` 時**主動刪除 `settings.ui.footer.theme`**（以及 `ui.footer.style`、`ui.labelStyle`）。新增渲染樣式時必須採用明確的新設定鍵（例如 `ui.footer.renderer`，預設 `'standard'`），絕對不可寫入 `ui.footer.theme`。
-5. **維持掛鉤入口不變**：`statusLine.command` 仍須固定指向 `~/.gemini/antigravity-cli/hooks/statusline-quota.mjs`，由主入口依據渲染器設定鍵從 `getRenderer(...)` 分派渲染，避免破壞 `~/.gemini/trusted_hooks.json` 命令白名單。
+5. **維持掛鉤入口穩定**：`statusLine.command` 固定指向 `~/.gemini/antigravity-cli/hooks/run-statusline.sh`（Unix）或 `run-statusline.cmd`（Windows），再轉呼叫 `statusline-quota.mjs`，由主入口依據渲染器設定鍵從 `getRenderer(...)` 分派渲染，避免破壞 `~/.gemini/trusted_hooks.json` 命令白名單。
 
 ---
 
@@ -117,11 +122,11 @@ antigravity-cli-statusline/
 | 限制項目 | 強制規範與原因 | 參考位置 |
 |---|---|---|
 | **Windows 無位元組順序記號 UTF-8** | 所有設定檔與掛鉤寫入皆須指定 `{ encoding: 'utf8' }` 並剝除開頭 `EF BB BF`（透過 `lib/core/fs-utils.mjs`），否則 Go JSON 解析器會直接崩潰。 | [`windows.md`](../skills/agy-cli-statusline/references/windows.md) |
-| **Windows `statusLine.command` 禁雙引號** | `agy.exe` 經 Go `exec.CommandContext` + `cmd /c` 執行時會將 `"` 轉義為 `\"`，導致 `node.exe` 將引號視為字面路徑字元。無空格用 `node <path>`；含空格改用 `node --import file:///... -e 0`。 | [`config-files.md`](../skills/agy-cli-statusline/references/config-files.md) |
+| **Windows `statusLine.command` 禁雙引號** | `agy.exe` 經 Go `exec.CommandContext` + `cmd /c` 執行時會將 `"` 轉義為 `\"`。常規路徑用 `<hooksDir>\run-statusline.cmd`；含空格用 `pushd <hooksDir> && run-statusline.cmd --popd`；極端控制字元路徑退回 `node --import file:///... -e 0`。 | [`windows.md`](../skills/agy-cli-statusline/references/windows.md) |
 | **Windows `windowsHide: true`** | 所有 `spawn`、`execFile`、`exec` 子行程呼叫必須設定 `windowsHide: true`（集中於 `lib/core/process-utils.mjs`），防止終端視窗閃爍。 | [`windows.md`](../skills/agy-cli-statusline/references/windows.md) |
-| **macOS / Linux 絕對路徑** | 非互動式 `/bin/sh` 不含 NVM / fnm / Homebrew 的 `PATH`，`statusLine.command` 必須寫入 `process.execPath` 絕對路徑以避免 `exit status 127`。 | [`config-files.md`](../skills/agy-cli-statusline/references/config-files.md) |
+| **跨平台動態 Node.js 啟動器** | 以無狀態包裝腳本 `run-statusline.sh`（前導 `exec /bin/sh` + 數值 SemVer 排序）與 `run-statusline.cmd`（`%%~$PATH:I` + 純十進位 SemVer 比較）取代寫死版本 `process.execPath`；找不到 Node.js 時印出 `[Statusline] Node.js not found - install Node.js to resume` 並回傳 `0`（避免 30 次失敗暫停）。 | [`config-files.md`](../skills/agy-cli-statusline/references/config-files.md) |
 | **`SKILL.md` 容量與命名驗證** | 檔案總大小必須嚴格低於 Antigravity CLI 的 24 KB 上限（目前精簡至約 6–10 KB，四語系靜態問卷統一放於 `resources/prompts.json`）；YAML `name` 必須與資料夾名稱 `agy-cli-statusline` 一致以通過 `agy plugin validate .`。 | [`SKILL.md`](../skills/agy-cli-statusline/SKILL.md) |
-| **`trusted_hooks.json` 白名單相容** | `~/.gemini/trusted_hooks.json` 以 `statusLine:<command>` 字串精確比對許可執行；切勿隨意變更 `hooks/statusline-quota.mjs` 檔名或路徑。 | [`config-files.md`](../skills/agy-cli-statusline/references/config-files.md) |
+| **`trusted_hooks.json` 白名單相容** | `~/.gemini/trusted_hooks.json` 以 `statusLine:<command>` 字串精確比對許可執行；採用無版號動態啟動器（`run-statusline.sh` / `run-statusline.cmd`）後，僅首次升級須授權一次，日後升級 Node.js 指令字串不變、免重複授權。 | [`config-files.md`](../skills/agy-cli-statusline/references/config-files.md) |
 | **`~/.gemini/` 系統保護邊界** | 執行技能期間嚴禁使用 `read_file`、`write_file` 或 `edit_file` 直接存取 `~/.gemini/**/settings.json`；所有變更一律透過 `configure-statusline.mjs` 執行。 | [`pitfalls.md`](../skills/agy-cli-statusline/references/pitfalls.md) |
 
 ### 4.2 版本釋出同步檢查清單（Release Checklist）
