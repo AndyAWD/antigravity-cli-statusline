@@ -97,19 +97,18 @@ Microsoft 已於 Windows 11 預設棄用並移除 `wmic`。在查詢 CLI 行程�
 
 ## 5. settings.json 中 Windows 路徑跳脫範本
 
-### 為什麼 Windows 平台使用 `node` 裸命令且「絕對禁止包含雙引號 `"`」（架構評估）
+### 為什麼 Windows 平台使用無雙引號動態啟動器 `run-statusline.cmd`（架構評估）
 
 在跨平台評估中，Windows 的 `statusLine.command` 存在幾個關鍵的系統底層限制：
 1. **Go `exec.CommandContext(ctx, "cmd", "/c", command)` 與 `\"` 字面引號污染陷阱（最關鍵）**：
-   在 Windows 版 `agy.exe` 中，底層是透過 Go 標準庫 `exec.CommandContext(ctx, "cmd", "/c", command)` 執行狀態列指令。Go 的 `syscall.EscapeArg` 在組裝 Windows `CreateProcessW` 命令列時，只要參數包含空白或雙引號，就會在外層包裹雙引號 `"..."`，並將**內部所有的雙引號 `"` 強制加上反斜線轉義為 `\"`**（即 `cmd /c "node \"C:\Users\...\statusline-quota.mjs\""`）。
-   然而 `cmd.exe /c` 僅會剝除最外層的雙引號，**不會解開 `\"` 跳脫**，而是原封不動將 `\"C:\Users\...\statusline-quota.mjs\"` 傳給 `node.exe`。接著 `node.exe`（MSVC CRT 命令列解析器）會將 `\"`（奇數個反斜線加雙引號）解析為**字面上的雙引號字元 `"`**（而非字串邊界！），導致 `process.argv[1]` 變成開頭帶有雙引號字元的相對路徑 `"\"C:\\Users\\..."`，進而與當前工作目錄（CWD）拼接並直接崩潰報錯：
-   `Error: Cannot find module 'D:\Project\...\"C:\Users\...\statusline-quota.mjs"'`（累積 30 次後狀態列即被 CLI 自動停用 `enabled: false`）。
-2. **路徑空格與 `cmd.exe` 雙引號剝除陷阱**：Windows 官方預設安裝於 `C:\Program Files\nodejs\node.exe`，內含空白字元，絕對不可寫入 `process.execPath` 絕對路徑。
-3. **Windows 登錄檔 `PATH` 天然繼承**：不同於 macOS / Linux 下 NVM 為僅存在於互動式 Shell 的函式，Windows 下無論是官方 MSI、`nvm-windows`、`fnm` 或 `scoop`，皆會將 `node.exe` 寫入 Windows 系統或使用者環境變數（Windows 登錄檔 `PATH`）。所有父行程衍生的子行程（`cmd.exe`、`agy.exe`）皆會繼承完整 `PATH`。
+   在 Windows 版 `agy.exe` 中，底層是透過 Go 標準庫 `exec.CommandContext(ctx, "cmd", "/c", command)` 執行狀態列指令。Go 的 `syscall.EscapeArg` 在組裝 Windows `CreateProcessW` 命令列時，只要參數包含空白或雙引號，就會在外層包裹雙引號 `"..."`，並將**內部所有的雙引號 `"` 強制加上反斜線轉義為 `\"`**。然而 `cmd.exe /c` 僅會剝除最外層的雙引號，**不會解開 `\"` 跳脫**，因而導致字面引號污染路徑與命令。
+2. **升級／切換 Node.js 版本自適應需求**：為讓 Windows 使用者在透過官方安裝包、`nvm-windows`、`fnm`、`Volta`、`mise` 或 `Scoop` 升級、切換或重裝 Node.js 後（即使當下 `PATH` 未立即生效）皆可自動恢復，改以同目錄的無狀態 Batch 啟動器 `run-statusline.cmd` 統一入口；並強制使用純 CRLF 與無 UTF-8 BOM。
+3. **`.cmd` 安全設計鐵則**：`run-statusline.cmd` **嚴禁開啟 `EnableDelayedExpansion`**（避免含 `!` 路徑遭吃字），先以 `cmd.exe` 內建 `%%~$PATH:I`（零 `where.exe` 子行程）尋找 `node.exe`，找不到時再依序探測穩定別名與版本目錄並以純十進位數值 SemVer 比較取最高版；若完全找不到 `node.exe`，僅印出純 ASCII `[Statusline] Node.js not found - install Node.js to resume`（避免 CP950 亂碼）並回傳 `exit /b 0`（避免觸發 `agy` 連續 30 次失敗停用該次工作階段狀態列）。
 
-因此，Windows 平台上的 `statusLine.command` **絕對禁止包含任何雙引號 `"`**，並依據腳本路徑是否含空格採雙軌無引號策略：
-- **路徑不含空格時（多數情況）**：直接使用無雙引號的裸命令 `node <腳本絕對路徑>`。
-- **路徑包含空格時（例如 `C:\Users\John Doe\...`）**：將腳本絕對路徑轉換為無空格、無引號的 `file:///` URL（空格編碼為 `%20`、反斜線轉為 `/`），並使用 `node --import file:///C:/Users/John%20Doe/.gemini/antigravity-cli/hooks/statusline-quota.mjs -e 0` 載入執行。此格式完全不含雙引號、不含單引號、亦不含未編碼空白，在 `cmd.exe /c` 下可 100% 零錯誤執行。
+因此，Windows 平台上的 `statusLine.command` **絕對禁止包含任何雙引號 `"`**，並依掛鉤目錄路徑特性自動選擇：
+- **路徑不含空白與 cmd 控制字元時（多數情況）**：直接寫入 `<hooksDir>\run-statusline.cmd`。
+- **路徑包含空白（例如 `C:\Users\John Doe\...`）且無 cmd 控制字元時**：寫入無雙引號的 `pushd <hooksDir> && run-statusline.cmd --popd`（`pushd` 支援跨磁碟切換，進入 `run-statusline.cmd` 後若第 1 參數為 `--popd` 立即執行 `popd` 還原原始工作目錄）。
+- **路徑含 `&`、`^`、`%`、`(`、`)`、`!` 等 cmd 控制字元時（極端邊界）**：防禦性退讓為無雙引號且 URL 編碼的 `node --import file:///... -e 0`。
 
 `statusLine` 物件的 `command` 欄位在 Windows 平台範本（無空格路徑）：
 
@@ -117,7 +116,7 @@ Microsoft 已於 Windows 11 預設棄用並移除 `wmic`。在查詢 CLI 行程�
 "statusLine": {
   "enabled": true,
   "type": "command",
-  "command": "node <真實的使用者家目錄絕對路徑>\\.gemini\\antigravity-cli\\hooks\\statusline-quota.mjs"
+  "command": "<真實的使用者家目錄絕對路徑>\\.gemini\\antigravity-cli\\hooks\\run-statusline.cmd"
 }
 ```
 
@@ -127,7 +126,7 @@ Microsoft 已於 Windows 11 預設棄用並移除 `wmic`。在查詢 CLI 行程�
 "statusLine": {
   "enabled": true,
   "type": "command",
-  "command": "node --import file:///C:/Users/John%20Doe/.gemini/antigravity-cli/hooks/statusline-quota.mjs -e 0"
+  "command": "pushd C:\\Users\\John Doe\\.gemini\\antigravity-cli\\hooks && run-statusline.cmd --popd"
 }
 ```
 

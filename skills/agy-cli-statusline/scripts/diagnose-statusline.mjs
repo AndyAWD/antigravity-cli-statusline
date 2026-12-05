@@ -1,15 +1,20 @@
 #!/usr/bin/env node
 import { readFileSync, existsSync, statSync, realpathSync } from 'fs';
-import { join, dirname, resolve } from 'path';
+import { join, dirname, resolve, isAbsolute } from 'path';
 import { fileURLToPath } from 'url';
 import os from 'os';
 import {
   hasBOM,
   sha256FileSync,
+  sha256String,
   readJsonSafeSync,
   listMjsFilesRecursiveSync,
   isDirectExecution as coreIsDirectExecution
 } from './lib/core/fs-utils.mjs';
+import {
+  LAUNCHER_FILES,
+  normalizeLauncherContent
+} from './lib/core/cli-deploy.mjs';
 import {
   getLegacyCliUpdateCachePath,
   getSharedUpdateCachePath
@@ -115,6 +120,18 @@ function inspectHookFiles(hooksDir) {
     }
   });
 
+  LAUNCHER_FILES.forEach(f => {
+    const p = join(hooksDir, f);
+    if (existsSync(p)) {
+      try {
+        const sz = statSync(p).size;
+        console.log(ok(`${f}（${sz} bytes）— ${p}`));
+      } catch (e) { console.log(warn(`${f}: ${e.message}`)); }
+    } else {
+      console.log(warn(`${f} 尚未部署（動態 Node.js 啟動器）— ${p}`));
+    }
+  });
+
   const hooksLibDir = join(hooksDir, 'lib');
   const libFiles = listMjsFilesRecursiveSync(hooksLibDir);
   if (libFiles.length > 0) {
@@ -179,6 +196,21 @@ function collectHookFileDiffs(refPluginDir, hooksDir, hookMeta) {
       }
     }
 
+    for (const launcherName of LAUNCHER_FILES) {
+      const srcLauncherPath = join(pluginScriptsDir, launcherName);
+      if (!existsSync(srcLauncherPath)) continue;
+      let expectedHash = '';
+      try {
+        expectedHash = sha256String(normalizeLauncherContent(launcherName, readFileSync(srcLauncherPath, 'utf8')));
+      } catch (_) {}
+      const dstHash = sha256FileSync(join(hooksDir, launcherName));
+      if (!dstHash) {
+        pushDiff(launcherName, 'missing_in_hooks');
+      } else if (expectedHash && expectedHash !== dstHash) {
+        pushDiff(launcherName, 'content_differs');
+      }
+    }
+
     // 僅當參考外掛來源具有 scripts/lib/*.mjs 檔案時才檢查 lib/，避免精簡測試夾具產生誤報
     const pluginLibFiles = listMjsFilesRecursiveSync(join(pluginScriptsDir, 'lib'));
     if (pluginLibFiles.length > 0) {
@@ -196,10 +228,17 @@ function collectHookFileDiffs(refPluginDir, hooksDir, hookMeta) {
     }
   }
 
-  // 若 .hook-version.json 已記錄 lib/... 檔案但實際上已從 hooksDir 被刪除，亦納入差異清單
+  // 若 .hook-version.json 已記錄 lib/... 或啟動器檔案但實際上已從 hooksDir 被刪除，亦納入差異清單
   if (hookMeta?.files && typeof hookMeta.files === 'object' && !Array.isArray(hookMeta.files)) {
     for (const recordedFile of Object.keys(hookMeta.files)) {
-      if (!recordedFile.startsWith('lib/') || seenFiles.has(recordedFile)) continue;
+      if (seenFiles.has(recordedFile)) continue;
+      if (LAUNCHER_FILES.includes(recordedFile)) {
+        if (!sha256FileSync(join(hooksDir, recordedFile))) {
+          pushDiff(recordedFile, 'missing_in_hooks');
+        }
+        continue;
+      }
+      if (!recordedFile.startsWith('lib/')) continue;
       const rel = recordedFile.slice('lib/'.length);
       if (!rel || rel.startsWith('/') || rel.split('/').includes('..')) continue;
       const dstPath = join(hooksDir, 'lib', ...rel.split('/'));
@@ -372,6 +411,26 @@ function diagnose(layers, syncResult) {
     findings.push('   → 建議：重新執行本技能以同步覆寫三層 statusLine');
   } else if (!effectiveCmd) {
     findings.push(alert('三層合併後 statusLine.command 仍為空 → CLI 不會呼叫 hook'));
+  } else if (effectiveCmd && !effectiveCmd.includes('run-statusline.sh') && !effectiveCmd.includes('run-statusline.cmd')) {
+    const trimmedCmd = String(effectiveCmd).trim();
+    const quotedMatch = trimmedCmd.match(/^"([^"]+)"|^'([^']+)'/);
+    const firstToken = quotedMatch ? (quotedMatch[1] || quotedMatch[2] || '') : trimmedCmd.split(/\s+/)[0];
+    const looksAbsolute = Boolean(firstToken && (isAbsolute(firstToken) || /^[A-Za-z]:[\\/]/.test(firstToken)));
+    if (looksAbsolute && !existsSync(firstToken)) {
+      findings.push(alert(`偵測到 statusLine.command 指向已不存在的執行檔（常見於升級 Node.js 版本後）：${firstToken}`));
+      findings.push('   → 建議：執行 /antigravity-cli-statusline:agy-cli-statusline 重新設定，改為無版號動態啟動器（run-statusline.sh / run-statusline.cmd）以自動適應 Node.js 升級');
+    } else if (effectiveEnabled === false) {
+      findings.push(warn('statusLine.enabled 為 false → 可用 /statusline 重新啟用'));
+    } else if (!effectiveItems || effectiveItems.length === 0) {
+      findings.push(warn('ui.footer.items 為空 → 腳本會走退讓模式，只顯示 "? for shortcuts | 模型名"'));
+    } else {
+      findings.push(ok('三層合併後狀態列設定看似完整。'));
+      findings.push(`   有效 command: ${effectiveCmd}`);
+      findings.push(`   有效 labelStyle: ${effectiveLabelStyle}`);
+      findings.push(`   有效 itemStyles: ${JSON.stringify(effectiveItemStyles)}`);
+      findings.push(`   有效 items（${effectiveItems.length}）: ${effectiveItems.join(', ')}`);
+      findings.push(dim('   建議升級為無版號動態啟動器（run-statusline.sh / run-statusline.cmd），以免未來升級 Node.js 時路徑失效'));
+    }
   } else if (effectiveEnabled === false) {
     findings.push(warn('statusLine.enabled 為 false → 可用 /statusline 重新啟用'));
   } else if (!effectiveItems || effectiveItems.length === 0) {

@@ -389,7 +389,7 @@ async function testCase5SimplifiedChineseConfig() {
     assert.strictEqual(globalSettings1.statusLine.enabled, true, 'statusLine.enabled 必須為 true');
     assert.strictEqual(globalSettings1.statusLine.type, 'command', 'statusLine.type 必須為 command');
     if (process.platform === 'win32') {
-      assert.ok(globalSettings1.statusLine.command.startsWith('node '), 'Windows 平台必須使用 node 裸命令');
+      assert.ok(globalSettings1.statusLine.command.endsWith('run-statusline.cmd'), 'Windows 無空格路徑必須指向 run-statusline.cmd');
       assert.ok(!globalSettings1.statusLine.command.includes('"'), 'Windows 平台絕對禁止包含雙引號（防止 Go exec.Command("cmd", "/c", command) 將引號轉義為 \\" 導致模組載入失敗）');
       const cmdExec1 = spawnSync('cmd', ['/c', globalSettings1.statusLine.command], {
         input: JSON.stringify({ model: { display_name: 'CmdTestModel' } }),
@@ -399,9 +399,8 @@ async function testCase5SimplifiedChineseConfig() {
       assert.strictEqual(cmdExec1.status, 0, `Windows cmd /c 執行狀態列指令必須成功返回 0 (stderr: ${cmdExec1.stderr})`);
       assert.ok(cmdExec1.stdout.includes('CmdTestModel'), 'Windows cmd /c 執行狀態列指令必須正常輸出模型名稱');
     } else {
-      const expectedBin = process.execPath.includes(' ') ? `"${process.execPath}"` : process.execPath;
-      assert.ok(globalSettings1.statusLine.command.startsWith(expectedBin), 'macOS / Linux 平台必須使用 process.execPath');
-      assert.strictEqual(globalSettings1.statusLine.command.endsWith('.mjs'), true, '必須指向 .mjs 腳本');
+      assert.ok(globalSettings1.statusLine.command.startsWith('exec /bin/sh '), 'macOS / Linux 平台必須以 exec /bin/sh 呼叫動態啟動器');
+      assert.ok(globalSettings1.statusLine.command.includes('run-statusline.sh'), '必須指向 run-statusline.sh 包裝腳本');
     }
 
     // 2. 測試大小寫相容性：傳入大寫 zh-CN
@@ -483,10 +482,9 @@ async function testCase6CrossPlatformCommandAndTrustDefense() {
 
     const cmd = globalSettings.statusLine.command;
     if (process.platform === 'win32') {
-      // Windows 在路徑包含空格時必須以 node --import file:///... -e 0 執行，且絕對不包含雙引號
-      assert.ok(cmd.startsWith('node --import file:///'), '當路徑包含空格時，Windows 必須使用 node --import file:///... -e 0');
-      assert.ok(cmd.endsWith('.mjs -e 0'), '當路徑包含空格時，Windows 指令必須以 .mjs -e 0 結尾');
-      assert.ok(cmd.includes('%20'), '當路徑包含空格時，file:/// URL 必須將空格編碼為 %20');
+      // Windows 在路徑包含空格時必須以無雙引號 pushd <hooksDir> && run-statusline.cmd --popd 執行
+      assert.ok(cmd.startsWith('pushd '), '當路徑包含空格時，Windows 必須使用 pushd 切換至 hooks 目錄');
+      assert.ok(cmd.endsWith('&& run-statusline.cmd --popd'), '當路徑包含空格時，Windows 指令必須以 && run-statusline.cmd --popd 結尾');
       assert.ok(!cmd.includes('"'), 'Windows 平台絕對禁止包含雙引號（防止 Go exec.Command("cmd", "/c", command) 將引號轉義為 \\" 導致模組載入失敗）');
 
       const cmdExec = spawnSync('cmd', ['/c', cmd], {
@@ -497,14 +495,24 @@ async function testCase6CrossPlatformCommandAndTrustDefense() {
       assert.strictEqual(cmdExec.status, 0, `Windows cmd /c 執行含空格路徑狀態列指令必須成功返回 0 (stderr: ${cmdExec.stderr})`);
       assert.ok(cmdExec.stdout.includes('SpacePathModel'), 'Windows cmd /c 執行含空格路徑狀態列指令必須正常輸出模型名稱');
     } else {
-      // macOS / Linux 必須使用 process.execPath 絕對路徑以避免 NVM non-interactive shell 缺少 PATH (exit status 127)
-      assert.ok(cmd.includes(process.execPath) || cmd.startsWith(process.execPath) || cmd.startsWith(`"${process.execPath}"`), 'macOS / Linux 必須使用 process.execPath 絕對路徑');
-      assert.ok(cmd.includes('"'), '當路徑包含空格時，Unix 參數必須包含雙引號包裹');
+      // macOS / Linux 必須使用 exec /bin/sh 與單引號包覆含空格之 run-statusline.sh（不寫死 process.execPath）
+      assert.ok(cmd.startsWith("exec /bin/sh '"), '當路徑包含空格時，Unix 指令必須以 exec /bin/sh 單引號包覆啟動器路徑');
+      assert.ok(cmd.endsWith("run-statusline.sh'"), '當路徑包含空格時，Unix 指令必須指向 run-statusline.sh');
+      assert.ok(!cmd.includes(process.execPath), 'macOS / Linux 不得將當前 Node.js 版號絕對路徑寫死於 settings.json');
     }
 
-    // 2. 驗證掛鉤腳本已正確部署至目標路徑
-    const deployedHookPath = path.join(mockHome, '.gemini', 'antigravity-cli', 'hooks', 'statusline-quota.mjs');
+    // 2. 驗證掛鉤腳本與無 BOM 之雙平台動態啟動器均已正確部署至目標路徑
+    const hooksDir = path.join(mockHome, '.gemini', 'antigravity-cli', 'hooks');
+    const deployedHookPath = path.join(hooksDir, 'statusline-quota.mjs');
+    const deployedShPath = path.join(hooksDir, 'run-statusline.sh');
+    const deployedCmdPath = path.join(hooksDir, 'run-statusline.cmd');
     assert.ok(fs.existsSync(deployedHookPath), 'statusline-quota.mjs 必須部署至 hooks 目錄');
+    assert.ok(fs.existsSync(deployedShPath), 'run-statusline.sh 必須部署至 hooks 目錄');
+    assert.ok(fs.existsSync(deployedCmdPath), 'run-statusline.cmd 必須部署至 hooks 目錄');
+    const shBuf = fs.readFileSync(deployedShPath);
+    const cmdBuf = fs.readFileSync(deployedCmdPath);
+    assert.ok(!shBuf.includes(13), '已部署的 run-statusline.sh 不可包含 CR (必須純 LF)');
+    assert.ok(cmdBuf.includes('\r\n'), '已部署的 run-statusline.cmd 必須使用 CRLF 換行');
 
     console.log('✅ 測試情境 6 通過！');
   } finally {
@@ -513,88 +521,88 @@ async function testCase6CrossPlatformCommandAndTrustDefense() {
 }
 
 // ==========================================
-// 測試情境 7：直接驗證 getStatusLineCommand 跨平台矩陣邏輯（Windows/macOS/Linux、空格/無空格/既有引號）
+// 測試情境 7：直接驗證 getStatusLineCommand 跨平台矩陣邏輯（Windows/macOS/Linux、無空格/含空格/特殊字元/動態啟動器）
 // ==========================================
 async function testCase7DirectGetStatusLineCommandMatrix() {
   console.log('\n--- 執行測試情境 7：直接驗證 getStatusLineCommand 跨平台矩陣邏輯 ---');
 
   // 1. Windows (win32) 平台驗證
-  // 1a. 無空格路徑：必須使用 node 裸命令且「不含雙引號」（防範 Go exec.Command("cmd", "/c", command) 將雙引號轉義為 \" 造成 Node.js 模組載入失敗）
+  // 1a. 無空格路徑：指向同目錄無版號 run-statusline.cmd 且絕對不含雙引號
   const winCmd1 = getStatusLineCommand('C:\\Users\\andy\\.gemini\\hooks\\statusline-quota.mjs', 'win32');
   assert.strictEqual(
     winCmd1,
-    'node C:\\Users\\andy\\.gemini\\hooks\\statusline-quota.mjs',
-    'Windows 無空格路徑必須為無雙引號的 node 裸命令'
+    'C:\\Users\\andy\\.gemini\\hooks\\run-statusline.cmd',
+    'Windows 無空格路徑必須直接指向 run-statusline.cmd 且不含雙引號'
   );
 
-  // 1b. 含空格路徑：必須使用 node --import file:///... -e 0（同時無雙引號且無未編碼空格，完美相容 cmd /c）
+  // 1b. 含空格路徑：使用 pushd <hooksDir> && run-statusline.cmd --popd（零雙引號且相容 cmd /c 與跨磁碟）
   const winCmd2 = getStatusLineCommand('C:\\Users\\John Doe\\.gemini\\hooks\\statusline-quota.mjs', 'win32');
   assert.strictEqual(
     winCmd2,
-    'node --import file:///C:/Users/John%20Doe/.gemini/hooks/statusline-quota.mjs -e 0',
-    'Windows 含空格路徑必須轉換為無雙引號的 node --import file:///... -e 0'
+    'pushd C:\\Users\\John Doe\\.gemini\\hooks && run-statusline.cmd --popd',
+    'Windows 含空格路徑必須轉換為無雙引號之 pushd <hooksDir> && run-statusline.cmd --popd'
   );
 
   // 1c. 傳入已含雙引號之路徑：必須自動剝除外層雙引號後依規則產生無雙引號指令
   const winCmd3 = getStatusLineCommand('"C:\\Users\\John Doe\\.gemini\\hooks\\statusline-quota.mjs"', 'win32');
   assert.strictEqual(
     winCmd3,
-    'node --import file:///C:/Users/John%20Doe/.gemini/hooks/statusline-quota.mjs -e 0',
-    'Windows 既有雙引號含空格路徑必須正確剝除引號並轉為 file:/// URL'
+    'pushd C:\\Users\\John Doe\\.gemini\\hooks && run-statusline.cmd --popd',
+    'Windows 既有雙引號含空格路徑必須正確剝除引號'
   );
   const winCmd4 = getStatusLineCommand('"C:\\Users\\andy\\.gemini\\hooks\\statusline-quota.mjs"', 'win32');
   assert.strictEqual(
     winCmd4,
-    'node C:\\Users\\andy\\.gemini\\hooks\\statusline-quota.mjs',
+    'C:\\Users\\andy\\.gemini\\hooks\\run-statusline.cmd',
     'Windows 既有雙引號無空格路徑必須正確剝除雙引號'
   );
 
-  // 2. macOS (darwin) 平台驗證
-  // 2a. Node 執行檔無空格、腳本無空格：直接以空格拼接
-  const macCmd1 = getStatusLineCommand('/Users/andy/.gemini/hooks/statusline-quota.mjs', 'darwin', '/usr/local/bin/node');
+  // 1d. 含 cmd 控制字元（如 &）之極端邊界路徑：防禦性退讓為無雙引號 file:/// URL
+  const winCmdSpecial = getStatusLineCommand('C:\\Users\\A&B\\.gemini\\hooks\\statusline-quota.mjs', 'win32');
+  assert.strictEqual(
+    winCmdSpecial,
+    'node --import file:///C:/Users/A%26B/.gemini/hooks/statusline-quota.mjs -e 0',
+    'Windows 含 cmd 控制字元路徑必須安全退讓為 URL 編碼指令且不含雙引號'
+  );
+
+  // 2. macOS (darwin) 平台驗證（不論當前 execPath 為何，不得寫死 Node 版本路徑）
+  // 2a. 無空格路徑：使用 exec /bin/sh <hooksDir>/run-statusline.sh
+  const macCmd1 = getStatusLineCommand('/Users/andy/.gemini/hooks/statusline-quota.mjs', 'darwin', '/Users/andy/.nvm/versions/node/v24.0.0/bin/node');
   assert.strictEqual(
     macCmd1,
-    '/usr/local/bin/node /Users/andy/.gemini/hooks/statusline-quota.mjs',
-    'macOS 無空格環境直接以空格拼接'
+    'exec /bin/sh /Users/andy/.gemini/hooks/run-statusline.sh',
+    'macOS 無空格環境必須使用 exec /bin/sh 呼叫 run-statusline.sh 且不寫死 NVM 路徑'
   );
 
-  // 2b. Node 執行檔無空格、腳本含空格：腳本加上雙引號
-  const macCmd2 = getStatusLineCommand('/Users/John Doe/.gemini/hooks/statusline-quota.mjs', 'darwin', '/usr/local/bin/node');
+  // 2b. 含空格路徑：使用單引號包覆腳本路徑
+  const macCmd2 = getStatusLineCommand('/Users/John Doe/.gemini/hooks/statusline-quota.mjs', 'darwin', '/opt/home brew/bin/node');
   assert.strictEqual(
     macCmd2,
-    '/usr/local/bin/node "/Users/John Doe/.gemini/hooks/statusline-quota.mjs"',
-    'macOS 腳本含空格時必須加上雙引號'
+    "exec /bin/sh '/Users/John Doe/.gemini/hooks/run-statusline.sh'",
+    'macOS 腳本含空格時必須以安全單引號包覆 run-statusline.sh'
   );
 
-  // 2c. Node 執行檔含空格、腳本無空格：Node 執行檔加上雙引號
-  const macCmd3 = getStatusLineCommand('/Users/andy/.gemini/hooks/statusline-quota.mjs', 'darwin', '/opt/home brew/bin/node');
+  // 2c. 含單引號之極端邊界路徑：正確 POSIX 單引號跳脫
+  const macCmdQuote = getStatusLineCommand("/Users/O'Brien/.gemini/hooks/statusline-quota.mjs", 'darwin');
+  assert.strictEqual(
+    macCmdQuote,
+    "exec /bin/sh '/Users/O'\\''Brien/.gemini/hooks/run-statusline.sh'",
+    'macOS 路徑含單引號時必須正確執行 POSIX 跳脫'
+  );
+
+  // 2d. 既有雙引號傳入：正確剝除不重複包覆
+  const macCmd3 = getStatusLineCommand('"/Users/John Doe/.gemini/hooks/statusline-quota.mjs"', 'darwin');
   assert.strictEqual(
     macCmd3,
-    '"/opt/home brew/bin/node" /Users/andy/.gemini/hooks/statusline-quota.mjs',
-    'macOS Node 執行檔含空格時必須加上雙引號'
-  );
-
-  // 2d. Node 執行檔含空格、腳本含空格：兩者皆加上雙引號
-  const macCmd4 = getStatusLineCommand('/Users/John Doe/.gemini/hooks/statusline-quota.mjs', 'darwin', '/opt/home brew/bin/node');
-  assert.strictEqual(
-    macCmd4,
-    '"/opt/home brew/bin/node" "/Users/John Doe/.gemini/hooks/statusline-quota.mjs"',
-    'macOS 兩者皆含空格時皆須加上雙引號'
-  );
-
-  // 2e. 既有雙引號傳入：不可雙重包裹
-  const macCmd5 = getStatusLineCommand('"/Users/John Doe/.gemini/hooks/statusline-quota.mjs"', 'darwin', '/usr/local/bin/node');
-  assert.strictEqual(
-    macCmd5,
-    '/usr/local/bin/node "/Users/John Doe/.gemini/hooks/statusline-quota.mjs"',
-    'macOS 既有雙引號不可雙重包裹'
+    "exec /bin/sh '/Users/John Doe/.gemini/hooks/run-statusline.sh'",
+    'macOS 既有雙引號必須先剝除再產生指令'
   );
 
   // 3. Linux 平台驗證
   const linuxCmd = getStatusLineCommand('/home/user with space/.gemini/hooks/statusline-quota.mjs', 'linux', '/usr/bin/node');
   assert.strictEqual(
     linuxCmd,
-    '/usr/bin/node "/home/user with space/.gemini/hooks/statusline-quota.mjs"',
+    "exec /bin/sh '/home/user with space/.gemini/hooks/run-statusline.sh'",
     'Linux 平台行為必須與 Unix 一致'
   );
 
@@ -1516,8 +1524,16 @@ async function testCase16RecursiveHookLibDeployment() {
         `hooks/lib/${rel} 內容必須與來源一致`
       );
     }
-    for (const entry of ['statusline-quota.mjs', 'fetch-local-quota.mjs']) {
-      assert.ok(!hasBom(fs.readFileSync(path.join(hooksDir, entry))), `${entry} 不可含 UTF-8 BOM`);
+    for (const entry of ['statusline-quota.mjs', 'fetch-local-quota.mjs', 'run-statusline.sh', 'run-statusline.cmd']) {
+      const dstPath = path.join(hooksDir, entry);
+      assert.ok(fs.existsSync(dstPath), `${entry} 必須已部署`);
+      const buf = fs.readFileSync(dstPath);
+      assert.ok(!hasBom(buf), `${entry} 不可含 UTF-8 BOM`);
+      if (entry === 'run-statusline.sh') {
+        assert.ok(!buf.includes(13), 'run-statusline.sh 不可含 CR（必須純 LF）');
+      } else if (entry === 'run-statusline.cmd') {
+        assert.ok(buf.includes('\r\n'), 'run-statusline.cmd 必須使用 CRLF 換行');
+      }
     }
 
     // 2. 過時 .mjs 已清除；非 .mjs 檔案保留
@@ -1535,13 +1551,15 @@ async function testCase16RecursiveHookLibDeployment() {
       assert.ok(fs.existsSync(path.join(outsideDir)), '外部目錄必須完好');
     }
 
-    // 4. .hook-version.json 記錄入口腳本與所有 lib/... 檔案之雜湊（不含 BOM）
+    // 4. .hook-version.json 記錄入口腳本、動態啟動器與所有 lib/... 檔案之雜湊（不含 BOM）
     const hookMetaPath = path.join(hooksDir, '.hook-version.json');
     const rawMeta = fs.readFileSync(hookMetaPath);
     assert.ok(!hasBom(rawMeta), '.hook-version.json 不可含 UTF-8 BOM');
     const hookMeta = JSON.parse(rawMeta.toString('utf8'));
     assert.strictEqual(hookMeta.files['statusline-quota.mjs'], sha256(fs.readFileSync(path.join(hooksDir, 'statusline-quota.mjs'), 'utf8')));
     assert.strictEqual(hookMeta.files['fetch-local-quota.mjs'], sha256(fs.readFileSync(path.join(hooksDir, 'fetch-local-quota.mjs'), 'utf8')));
+    assert.strictEqual(hookMeta.files['run-statusline.sh'], sha256(fs.readFileSync(path.join(hooksDir, 'run-statusline.sh'), 'utf8')));
+    assert.strictEqual(hookMeta.files['run-statusline.cmd'], sha256(fs.readFileSync(path.join(hooksDir, 'run-statusline.cmd'), 'utf8')));
     for (const rel of srcLibFiles) {
       const key = `lib/${rel}`;
       assert.ok(hookMeta.files[key], `.hook-version.json 必須記錄 ${key}`);
@@ -1912,6 +1930,243 @@ async function testCase19PanelPreferencesCliSync() {
 }
 
 // ==========================================
+// 測試情境 20：雙平台動態啟動器實機執行、Node.js 版本升級自適應、找不到 Node 退讓及診斷警示
+// ==========================================
+async function testCase20DynamicNodeLauncherAdaptationAndDiagnostics() {
+  console.log('\n--- 執行測試情境 20：雙平台動態啟動器實機執行、Node 升級自適應與診斷警示 ---');
+  const sandbox = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-test-case20-'));
+  const launcherShSrc = path.join(originalScriptsDir, 'run-statusline.sh');
+  const launcherCmdSrc = path.join(originalScriptsDir, 'run-statusline.cmd');
+
+  try {
+    // 1. Windows run-statusline.cmd 端對端驗證
+    if (process.platform === 'win32') {
+      const winHooksSpace = path.join(sandbox, 'win hooks with space');
+      fs.mkdirSync(winHooksSpace, { recursive: true });
+      fs.copyFileSync(launcherCmdSrc, path.join(winHooksSpace, 'run-statusline.cmd'));
+      fs.writeFileSync(
+        path.join(winHooksSpace, 'statusline-quota.mjs'),
+        `let s='';process.stdin.on('data',d=>s+=d);process.stdin.on('end',()=>{console.log(JSON.stringify({execPath:process.execPath,cwd:process.cwd(),stdin:s}));});\n`,
+        'utf8'
+      );
+
+      // 1a. 含空白路徑 pushd ... && run-statusline.cmd --popd 應透傳 stdin 並還原 CWD
+      const origCwd = process.cwd();
+      const cmdPopd = `pushd ${winHooksSpace} && run-statusline.cmd --popd`;
+      const resPopd = spawnSync('cmd', ['/c', cmdPopd], {
+        cwd: origCwd,
+        input: '{"hello":"world"}',
+        encoding: 'utf8'
+      });
+      assert.strictEqual(resPopd.status, 0, `Windows --popd 應成功 (stderr: ${resPopd.stderr})`);
+      const outPopd = JSON.parse(resPopd.stdout.trim());
+      assert.strictEqual(outPopd.cwd.toLowerCase(), origCwd.toLowerCase(), '--popd 必須將工作目錄還原為原始路徑');
+      assert.strictEqual(outPopd.stdin, '{"hello":"world"}', 'run-statusline.cmd 必須完整透傳 stdin');
+
+      // 1b. PATH 僅剩 System32 時，從模擬 NVM_HOME 多版本目錄依數值 SemVer 選中 v26.1.0 而非 v9.9.9
+      const fakeNvmHome = path.join(sandbox, 'fake-nvm-win');
+      const v9Dir = path.join(fakeNvmHome, 'v9.9.9');
+      const v24Dir = path.join(fakeNvmHome, 'v24.14.0');
+      const v26Dir = path.join(fakeNvmHome, 'v26.1.0');
+      fs.mkdirSync(v9Dir, { recursive: true });
+      fs.mkdirSync(v24Dir, { recursive: true });
+      fs.mkdirSync(v26Dir, { recursive: true });
+
+      const linkOrCopyNode = (dstExe) => {
+        try {
+          fs.linkSync(process.execPath, dstExe);
+        } catch (_) {
+          fs.copyFileSync(process.execPath, dstExe);
+        }
+      };
+      linkOrCopyNode(path.join(v9Dir, 'node.exe'));
+      linkOrCopyNode(path.join(v24Dir, 'node.exe'));
+      linkOrCopyNode(path.join(v26Dir, 'node.exe'));
+
+      const isolatedProfile = path.join(sandbox, 'iso-profile');
+      const isolatedAppData = path.join(isolatedProfile, 'AppData', 'Roaming');
+      const isolatedLocal = path.join(isolatedProfile, 'AppData', 'Local');
+      const isolatedPF = path.join(sandbox, 'iso-pf');
+      fs.mkdirSync(isolatedAppData, { recursive: true });
+      fs.mkdirSync(isolatedLocal, { recursive: true });
+      fs.mkdirSync(isolatedPF, { recursive: true });
+
+      const sysRoot = process.env.SystemRoot || 'C:\\Windows';
+      const isolatedWinEnv = {
+        SystemRoot: sysRoot,
+        ComSpec: process.env.ComSpec || path.join(sysRoot, 'System32', 'cmd.exe'),
+        PATHEXT: process.env.PATHEXT || '.COM;.EXE;.BAT;.CMD',
+        PATH: path.join(sysRoot, 'System32'),
+        USERPROFILE: isolatedProfile,
+        APPDATA: isolatedAppData,
+        LOCALAPPDATA: isolatedLocal,
+        ProgramFiles: isolatedPF,
+        NVM_HOME: fakeNvmHome,
+        NVM_SYMLINK: path.join(sandbox, 'no-symlink'),
+        FNM_DIR: path.join(sandbox, 'no-fnm'),
+        STATUSLINE_LAUNCHER_NO_SYSTEM_PATHS: '1'
+      };
+
+      const resVer = spawnSync('cmd', ['/c', cmdPopd], {
+        cwd: origCwd,
+        input: '{"upgrade":true}',
+        encoding: 'utf8',
+        env: isolatedWinEnv
+      });
+      assert.strictEqual(resVer.status, 0, `Windows 模擬 NVM_HOME 多版本啟動應成功 (stderr: ${resVer.stderr})`);
+      const outVer = JSON.parse(resVer.stdout.trim());
+      assert.strictEqual(
+        path.resolve(outVer.execPath).toLowerCase(),
+        path.resolve(path.join(v26Dir, 'node.exe')).toLowerCase(),
+        `Windows 必須依數值 SemVer 選中 v26.1.0，實際選中: ${outVer.execPath}`
+      );
+
+      // 1c. 刪除所有模擬 Node 後找不到 node.exe：輸出純 ASCII 提示且以退出碼 0 結束（不觸發 30 次失敗停用）
+      rmRfSync(fakeNvmHome);
+      const resMissingWin = spawnSync('cmd', ['/c', cmdPopd], {
+        cwd: origCwd,
+        input: '{}',
+        encoding: 'utf8',
+        env: isolatedWinEnv
+      });
+      assert.strictEqual(resMissingWin.status, 0, 'Windows 找不到 Node.js 時必須返回退出碼 0 以免觸發 agy 暫停狀態列');
+      assert.strictEqual(
+        resMissingWin.stdout.trim(),
+        '[Statusline] Node.js not found - install Node.js to resume',
+        'Windows 找不到 Node.js 時必須印出標準提示文字'
+      );
+    }
+
+    // 2. Unix / POSIX run-statusline.sh 端對端驗證（於 Unix 用 /bin/sh；於 Windows 若偵測到 Git Bash sh.exe 亦執行）
+    const shBin = process.platform === 'win32'
+      ? ['C:\\Program Files\\Git\\bin\\sh.exe', 'C:\\Program Files\\Git\\usr\\bin\\sh.exe'].find(p => fs.existsSync(p))
+      : '/bin/sh';
+
+    if (shBin) {
+      const toPosixPath = (p) => {
+        if (process.platform !== 'win32') return p;
+        const m = String(p).match(/^([A-Za-z]):[\\/](.*)$/);
+        return m ? `/${m[1].toLowerCase()}/${m[2].replace(/\\/g, '/')}` : String(p).replace(/\\/g, '/');
+      };
+
+      // 2a. sh -n 語法檢查與無 CR 驗證
+      const shCheck = spawnSync(shBin, ['-n', toPosixPath(launcherShSrc)], { encoding: 'utf8' });
+      assert.strictEqual(shCheck.status, 0, `run-statusline.sh 語法檢查必須通過: ${shCheck.stderr}`);
+
+      const unixHooksDir = path.join(sandbox, 'unix hooks with space');
+      fs.mkdirSync(unixHooksDir, { recursive: true });
+      const copiedSh = path.join(unixHooksDir, 'run-statusline.sh');
+      fs.copyFileSync(launcherShSrc, copiedSh);
+      try { fs.chmodSync(copiedSh, 0o755); } catch (_) {}
+
+      const unixTarget = path.join(unixHooksDir, 'statusline-quota.mjs');
+      fs.writeFileSync(unixTarget, '// target\n', 'utf8');
+
+      // 建立模擬可執行 node 腳本以獨立驗證 alias/default 鏈與 SemVer 排序
+      const mockNvmDir = path.join(sandbox, 'mock-nvm-unix');
+      const mkMockNode = (verLabel) => {
+        const binDir = path.join(mockNvmDir, 'versions', 'node', verLabel, 'bin');
+        fs.mkdirSync(binDir, { recursive: true });
+        const nodeStub = path.join(binDir, 'node');
+        fs.writeFileSync(
+          nodeStub,
+          `#!/bin/sh\nprintf 'NODE=%s TARGET=%s\\n' '${verLabel}' "$1"\n`,
+          'utf8'
+        );
+        try { fs.chmodSync(nodeStub, 0o755); } catch (_) {}
+      };
+      mkMockNode('v9.9.9');
+      mkMockNode('v24.14.0');
+      mkMockNode('v26.1.0');
+
+      const aliasLtsDir = path.join(mockNvmDir, 'alias', 'lts');
+      fs.mkdirSync(aliasLtsDir, { recursive: true });
+      if (process.platform !== 'win32') {
+        fs.writeFileSync(path.join(mockNvmDir, 'alias', 'default'), 'lts/*\n', 'utf8');
+        fs.writeFileSync(path.join(aliasLtsDir, '*'), 'lts/custom\n', 'utf8');
+      } else {
+        fs.writeFileSync(path.join(mockNvmDir, 'alias', 'default'), 'lts/custom\n', 'utf8');
+      }
+      fs.writeFileSync(path.join(aliasLtsDir, 'custom'), '24\n', 'utf8');
+
+      const isoUnixHome = path.join(sandbox, 'unix-home');
+      fs.mkdirSync(isoUnixHome, { recursive: true });
+      const unixEnvBase = {
+        PATH: '',
+        HOME: toPosixPath(isoUnixHome),
+        NVM_DIR: toPosixPath(mockNvmDir),
+        STATUSLINE_LAUNCHER_NO_SYSTEM_PATHS: '1',
+        ...(process.platform === 'win32' ? { SystemRoot: process.env.SystemRoot || 'C:\\Windows' } : {})
+      };
+
+      // 2b. 追蹤 alias/default -> lts/* -> lts/custom -> 24 -> v24.14.0
+      const resAlias = spawnSync(shBin, [toPosixPath(copiedSh)], {
+        encoding: 'utf8',
+        env: unixEnvBase
+      });
+      assert.strictEqual(resAlias.status, 0, `run-statusline.sh alias 追蹤應成功 (stderr: ${resAlias.stderr})`);
+      assert.ok(resAlias.stdout.includes('NODE=v24.14.0'), `alias/default 鏈應選中 v24.14.0，實際輸出: ${resAlias.stdout}`);
+      assert.ok(resAlias.stdout.includes('TARGET=') && resAlias.stdout.includes('statusline-quota.mjs'), '必須正確傳入 statusline-quota.mjs 路徑');
+
+      // 2c. 移除 alias/default 後，從多版本目錄依數值 SemVer 選中 v26.1.0（而非字典序較大的 v9.9.9）
+      fs.unlinkSync(path.join(mockNvmDir, 'alias', 'default'));
+      const resHighest = spawnSync(shBin, [toPosixPath(copiedSh)], {
+        encoding: 'utf8',
+        env: unixEnvBase
+      });
+      assert.strictEqual(resHighest.status, 0, `run-statusline.sh SemVer 掃描應成功 (stderr: ${resHighest.stderr})`);
+      assert.ok(resHighest.stdout.includes('NODE=v26.1.0'), `無 alias 時必須依數值 SemVer 選中 v26.1.0，實際輸出: ${resHighest.stdout}`);
+
+      // 2d. 清除版本目錄後完全找不到 node：輸出純 ASCII 提示且以退出碼 0 結束
+      rmRfSync(mockNvmDir);
+      const resMissingUnix = spawnSync(shBin, [toPosixPath(copiedSh)], {
+        encoding: 'utf8',
+        env: unixEnvBase
+      });
+      assert.strictEqual(resMissingUnix.status, 0, 'Unix 找不到 Node.js 時必須返回退出碼 0 以免觸發 agy 暫停狀態列');
+      assert.strictEqual(
+        resMissingUnix.stdout.trim(),
+        '[Statusline] Node.js not found - install Node.js to resume',
+        'Unix 找不到 Node.js 時必須印出標準提示文字'
+      );
+    }
+
+    // 3. diagnose-statusline.mjs 偵測舊版寫死但已不存在之 Node.js 路徑應輸出升級警示
+    const diagHome = path.join(sandbox, 'diag-home');
+    const diagCliSettings = path.join(diagHome, '.gemini', 'antigravity-cli', 'settings.json');
+    fs.mkdirSync(path.dirname(diagCliSettings), { recursive: true });
+    const deadNodePath = path.join(sandbox, 'removed-node-v24', 'bin', 'node');
+    fs.writeFileSync(diagCliSettings, JSON.stringify({
+      statusLine: {
+        enabled: true,
+        type: 'command',
+        command: `${deadNodePath} /tmp/statusline-quota.mjs`
+      },
+      ui: {
+        language: 'zh-tw',
+        footer: { items: ['model-name', 'quota'] }
+      }
+    }, null, 2), 'utf8');
+
+    const diagRes = await runScript(
+      path.join(originalScriptsDir, 'diagnose-statusline.mjs'),
+      [],
+      { HOME: diagHome, USERPROFILE: diagHome },
+      { cwd: sandbox }
+    );
+    assert.strictEqual(diagRes.code, 0, `diagnose-statusline.mjs 應成功執行 (stderr: ${diagRes.stderr})`);
+    assert.ok(
+      diagRes.stdout.includes('指向已不存在的執行檔') && diagRes.stdout.includes('run-statusline.sh'),
+      `診斷報告必須偵測失效舊版 Node.js 路徑並建議升級為動態啟動器，實際輸出:\n${diagRes.stdout}`
+    );
+
+    console.log('✅ 測試情境 20 通過！');
+  } finally {
+    rmRfSync(sandbox);
+  }
+}
+
+// ==========================================
 // 執行所有測試
 // ==========================================
 async function runAllTests() {
@@ -1935,6 +2190,7 @@ async function runAllTests() {
     await testCase17IsDirectExecutionAndDiagnoseCli();
     await testCase18CheckPluginHookSyncAudit5();
     await testCase19PanelPreferencesCliSync();
+    await testCase20DynamicNodeLauncherAdaptationAndDiagnostics();
     console.log('\n🎉 所有跨平台整合測試皆已成功通過！');
     process.exit(0);
   } catch (error) {

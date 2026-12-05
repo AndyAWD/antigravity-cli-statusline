@@ -14,6 +14,38 @@ import { discoverInstalledPluginSync, readPluginManifestFromDirSync } from './pl
 import { safeRemoveSync } from './safe-cleanup.mjs';
 import { compareSemver } from './semver.mjs';
 
+export const LAUNCHER_FILES = ['run-statusline.sh', 'run-statusline.cmd'];
+
+/**
+ * 移除 BOM 並依包裝腳本類型正規化換行符號（.sh 使用純 LF，.cmd 使用純 CRLF）。
+ * @param {string} fileName
+ * @param {string} content
+ * @returns {string}
+ */
+export function normalizeLauncherContent(fileName, content) {
+  const noBom = String(content ?? '').replace(/^\uFEFF/, '');
+  const lf = noBom.replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+  if (String(fileName).endsWith('.cmd')) {
+    return lf.replace(/\n/g, '\r\n');
+  }
+  return lf;
+}
+
+/**
+ * 判斷 statusLine.command 是否屬於本外掛所管理的啟動指令（含舊版直呼 statusline-quota.mjs 與新版動態啟動器）。
+ * @param {string} cmd
+ * @returns {boolean}
+ */
+export function isOwnedStatusLineCommand(cmd) {
+  const text = typeof cmd === 'string' ? cmd.trim() : '';
+  if (!text) return false;
+  return (
+    text.includes('statusline-quota.mjs') ||
+    text.includes('run-statusline.sh') ||
+    text.includes('run-statusline.cmd')
+  );
+}
+
 /**
  * 檢查目標路徑是否位於指定父目錄內（strict=true 時排除目錄本身）。
  * @param {string} targetPath
@@ -111,6 +143,20 @@ export function deployCliHooksFromPluginSync({
     if (fileName === 'statusline-quota.mjs') statuslineQuotaContent = content;
     writeFileAtomicRetrySync(dstPath, content);
     filesMeta[fileName] = sha256String(fs.readFileSync(dstPath, 'utf8'));
+  }
+
+  for (const launcherName of LAUNCHER_FILES) {
+    const srcPath = path.join(srcScriptsDir, launcherName);
+    if (!fs.existsSync(srcPath)) continue;
+    const dstPath = path.join(hooksDir, launcherName);
+    const normalized = normalizeLauncherContent(launcherName, fs.readFileSync(srcPath, 'utf8'));
+    writeFileAtomicRetrySync(dstPath, normalized);
+    if (launcherName.endsWith('.sh')) {
+      try {
+        fs.chmodSync(dstPath, 0o755);
+      } catch (_) {}
+    }
+    filesMeta[launcherName] = sha256String(fs.readFileSync(dstPath, 'utf8'));
   }
 
   const srcLibDir = path.join(srcScriptsDir, 'lib');
@@ -254,6 +300,18 @@ export function maybeAutoSyncCliHooksSync(options = {}) {
       }
     }
     if (!mismatchReason) {
+      for (const launcherName of LAUNCHER_FILES) {
+        const srcLauncher = path.join(pluginScriptsDir, launcherName);
+        if (!fs.existsSync(srcLauncher)) continue;
+        const expectedHash = sha256String(normalizeLauncherContent(launcherName, fs.readFileSync(srcLauncher, 'utf8')));
+        const actualHash = sha256FileSync(path.join(hooksDir, launcherName));
+        if (!actualHash || actualHash !== expectedHash) {
+          mismatchReason = 'content_mismatch';
+          break;
+        }
+      }
+    }
+    if (!mismatchReason) {
       const pluginLibFiles = listMjsFilesRecursiveSync(path.join(pluginScriptsDir, 'lib'));
       const hookLibFiles = listMjsFilesRecursiveSync(path.join(hooksDir, 'lib'));
       if (
@@ -273,7 +331,15 @@ export function maybeAutoSyncCliHooksSync(options = {}) {
         }
       }
     }
-  } else if (!mismatchReason && !fs.existsSync(path.join(hooksDir, 'lib', 'collectors', 'runtime-model.mjs'))) {
+  } else if (
+    !mismatchReason &&
+    (
+      !fs.existsSync(path.join(hooksDir, 'lib', 'collectors', 'runtime-model.mjs')) ||
+      LAUNCHER_FILES.some(
+        f => fs.existsSync(path.join(pluginScriptsDir, f)) && !fs.existsSync(path.join(hooksDir, f))
+      )
+    )
+  ) {
     mismatchReason = 'content_mismatch';
   }
 
@@ -382,7 +448,7 @@ export function updateSingleSettingsAtomicSync(settingsPath, config, options = {
       ? settings.statusLine
       : {};
     const existingCmd = typeof existingSl.command === 'string' ? existingSl.command.trim() : '';
-    const keepExisting = Boolean(options.preserveExistingStatuslineCommand && existingCmd.includes('statusline-quota.mjs'));
+    const keepExisting = Boolean(options.preserveExistingStatuslineCommand && isOwnedStatusLineCommand(existingCmd));
     settings.statusLine = {
       ...existingSl,
       enabled: true,
