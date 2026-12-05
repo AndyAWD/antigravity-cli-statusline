@@ -4,28 +4,28 @@
     "SessionStart": [
       {
         "type": "command",
-        "command": "node ./scripts/hooks/record-session.mjs SessionStart",
+        "command": "node ./scripts/hooks/record-session.mjs SessionStart || scripts\\hooks\\run-hook.cmd SessionStart || /bin/sh ./scripts/hooks/run-hook.sh SessionStart",
         "timeout": 5
       }
     ],
     "PreInvocation": [
       {
         "type": "command",
-        "command": "node ./scripts/hooks/record-session.mjs PreInvocation",
+        "command": "node ./scripts/hooks/record-session.mjs PreInvocation || scripts\\hooks\\run-hook.cmd PreInvocation || /bin/sh ./scripts/hooks/run-hook.sh PreInvocation",
         "timeout": 5
       }
     ],
     "PostInvocation": [
       {
         "type": "command",
-        "command": "node ./scripts/hooks/record-session.mjs PostInvocation",
+        "command": "node ./scripts/hooks/record-session.mjs PostInvocation || scripts\\hooks\\run-hook.cmd PostInvocation || /bin/sh ./scripts/hooks/run-hook.sh PostInvocation",
         "timeout": 5
       }
     ],
     "Stop": [
       {
         "type": "command",
-        "command": "node ./scripts/hooks/record-session.mjs Stop",
+        "command": "node ./scripts/hooks/record-session.mjs Stop || scripts\\hooks\\run-hook.cmd Stop || /bin/sh ./scripts/hooks/run-hook.sh Stop",
         "timeout": 5
       }
     ]
