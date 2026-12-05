@@ -4,7 +4,10 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseOrderAndStyles } from '../../skills/agy-cli-statusline/scripts/configure-statusline.mjs';
 import { checkPluginHookSync } from '../../skills/agy-cli-statusline/scripts/diagnose-statusline.mjs';
-import { isOutdatedCliHookSync } from '../../skills/agy-cli-statusline/scripts/lib/core/cli-deploy.mjs';
+import {
+  isDeadDeployedHardcodedStatusLineCommand,
+  isOutdatedCliHookSync
+} from '../../skills/agy-cli-statusline/scripts/lib/core/cli-deploy.mjs';
 import {
   GITHUB_LATEST_RELEASE_URL
 } from '../../skills/agy-cli-statusline/scripts/lib/core/constants.mjs';
@@ -1054,6 +1057,32 @@ export class StatuslineService {
       const shouldAutoUpdateHooks = explicitDeploy === undefined && isOutdatedCliHookSync(hookSyncBefore);
       const effectiveDeployHooks = explicitDeploy === true || shouldAutoUpdateHooks;
 
+      let shouldHealDeadStatusLine = false;
+      if (effectiveDeployHooks && explicitDeploy !== false) {
+        const hooksDir = path.join(this.homeDir, '.gemini', 'antigravity-cli', 'hooks');
+        const candidateSettingsPaths = [
+          path.join(this.homeDir, '.gemini', 'settings.json'),
+          path.join(this.homeDir, '.gemini', 'antigravity-cli', 'settings.json')
+        ];
+        if (workspacePath && typeof workspacePath === 'string' && workspacePath.trim()) {
+          candidateSettingsPaths.push(path.join(workspacePath.trim(), '.gemini', 'settings.json'));
+        }
+        const layerSettings = await Promise.all(candidateSettingsPaths.map(p => readJsonSafeAsync(p)));
+        for (const layerObj of layerSettings) {
+          const existingSl = (layerObj?.statusLine && typeof layerObj.statusLine === 'object')
+            ? layerObj.statusLine
+            : null;
+          if (
+            existingSl &&
+            existingSl.enabled !== false &&
+            isDeadDeployedHardcodedStatusLineCommand(existingSl.command, hooksDir)
+          ) {
+            shouldHealDeadStatusLine = true;
+            break;
+          }
+        }
+      }
+
       const syncOut = saveCliSettingsAtomicSync({
         homeDir: this.homeDir,
         pluginRootDir: this.pluginRootDir,
@@ -1061,7 +1090,8 @@ export class StatuslineService {
         knownWorkspaces,
         config: validatedLayout,
         deployHooks: effectiveDeployHooks,
-        updateStatusLine: explicitDeploy === true
+        updateStatusLine: explicitDeploy === true,
+        healDeadStatusLineOnly: explicitDeploy !== true && shouldHealDeadStatusLine
       });
       cliSyncResult = {
         ...syncOut,
