@@ -170,9 +170,31 @@ export function rmRfSync(dirPath) {
     fs.readdirSync(dirPath).forEach((file) => {
       rmRfSync(path.join(dirPath, file));
     });
-    fs.rmdirSync(dirPath);
+    for (let attempt = 0; attempt < 10; attempt++) {
+      try {
+        fs.rmdirSync(dirPath);
+        break;
+      } catch (err) {
+        if ((err.code === 'EBUSY' || err.code === 'EPERM' || err.code === 'ENOTEMPTY') && attempt < 9) {
+          Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
+          continue;
+        }
+        throw err;
+      }
+    }
   } else {
-    fs.unlinkSync(dirPath);
+    for (let attempt = 0; attempt < 10; attempt++) {
+      try {
+        fs.unlinkSync(dirPath);
+        break;
+      } catch (err) {
+        if ((err.code === 'EBUSY' || err.code === 'EPERM') && attempt < 9) {
+          Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
+          continue;
+        }
+        throw err;
+      }
+    }
   }
 }
 
@@ -197,15 +219,18 @@ export function copyDirRecursiveSync(srcDir, dstDir, filter = () => true) {
 }
 
 /**
- * 將 scripts/ 下的頂層 .mjs entry scripts 與 lib/ 目錄遞迴複製到沙箱，
- * 讓複製後的 entry script 之 `./lib/...` 相對匯入可正常解析。
+ * 將 scripts/ 下的頂層 .mjs entry scripts、動態啟動包裝腳本（.sh / .cmd）與 lib/ 目錄遞迴複製到沙箱，
+ * 讓複製後的 entry script 之 `./lib/...` 相對匯入及跨平台包裝部署可正常解析。
  * @param {string} srcScriptsDir - 來源 scripts 目錄
  * @param {string} dstScriptsDir - 目的 scripts 目錄（自動建立）
  */
 export function copyScriptsWithLib(srcScriptsDir, dstScriptsDir) {
   fs.mkdirSync(dstScriptsDir, { recursive: true });
   for (const entry of fs.readdirSync(srcScriptsDir, { withFileTypes: true })) {
-    if (entry.isFile() && entry.name.endsWith('.mjs')) {
+    if (
+      entry.isFile() &&
+      (entry.name.endsWith('.mjs') || entry.name.endsWith('.sh') || entry.name.endsWith('.cmd'))
+    ) {
       fs.copyFileSync(path.join(srcScriptsDir, entry.name), path.join(dstScriptsDir, entry.name));
     }
   }
