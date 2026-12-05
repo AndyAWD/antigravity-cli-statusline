@@ -59,7 +59,7 @@
 > [!IMPORTANT]
 > **為什麼 macOS / Linux 改用無版號動態啟動器 `exec /bin/sh .../run-statusline.sh`**：
 > `agy` CLI 的狀態列執行器底層透過非互動式（Non-interactive）`/bin/sh -c "<command>"` 呼叫掛鉤，預設 `PATH` 僅包含 `/usr/bin:/bin:/usr/sbin:/sbin`。過去若將 `process.execPath`（例如 `~/.nvm/versions/node/v24.0.0/bin/node`）寫死於 `settings.json`，只要使用者日後升級至 Node.js v26 並移除舊版 v24，狀態列便會立刻報錯並於累積失敗 30 次後在該次工作階段暫停。
-> 透過 `run-statusline.sh` 無狀態即時探測（依序檢查 `PATH`、Homebrew / Volta / mise / fnm / asdf / nodenv shim、NVM `alias/default` 鏈與數值 SemVer 最高版本目錄，且絕不 `source nvm.sh` 以免超過 5 秒逾時）並搭配前導 `exec /bin/sh` 與腳本尾端 `exec "$NODE_BIN" ...`，既能保持兩層父行程樹（相容 `getCliMemoryMB()`）與自動適應未來 Node.js 升級，亦不依賴 `+x` 執行權限。
+> 透過 `run-statusline.sh` 無狀態即時探測（依序檢查顯式覆寫 `STATUSLINE_NODE_BIN`、逐段掃描 `PATH`、NVM `alias/default` 鏈與 `fnm` 預設別名、Homebrew 穩定連結與 `node@*` keg-only、NVM / fnm / Volta / mise / asdf / nodenv / proto / `n` 真實版本安裝目錄並以數值 SemVer 排序擇高，最後才退回系統路徑與 shims；同時精準僅排除 `.app/` 與內嵌資源路徑，絕不誤殺路徑含 `antigravity` 的家目錄，亦絕不 `source nvm.sh` 以免超過 5 秒逾時），搭配前導 `exec /bin/sh` 與腳本尾端 `exec "$NODE_BIN" ...`，既能保持兩層父行程樹（相容 `getCliMemoryMB()`）與自動適應未來 Node.js 升級，亦不依賴 `+x` 執行權限；並支援 `--hook-target` 供 `hooks.json` 跨平台複用。
 > 若環境暫時完全找不到任何 `node`，`run-statusline.sh` 會輸出 `[Statusline] Node.js not found - install Node.js to resume` 並以退出碼 `0` 結束，避免累積 30 次失敗遭 `agy` 停用，待裝好 Node.js 後下次刷新即可自動恢復。
 
 > ⚠️ **絕對禁止照抄** `<真實的使用者家目錄絕對路徑>` 此類佔位符。AI 代理必須透過 `configure-statusline.mjs` 動態解析當前系統環境中真實的絕對路徑。
@@ -92,7 +92,7 @@
 - 僅當路徑包含 `&`、`^`、`%`、`(`、`)`、`!` 等極端 cmd 控制字元時，才防禦性退讓為無雙引號的 `node --import file:///... -e 0`。
 
 > [!NOTE]
-> Windows 系統下即使 `PATH` 暫時缺少 `node.exe`（或剛切換/升級 Node.js 版本如 `nvm-windows`、`fnm`、`Volta`、`mise`、`Scoop`、官方安裝包），`run-statusline.cmd` 會先透過 `cmd.exe` 內建 `%%~$PATH:I`（零 `where.exe` 子行程）與各版本管理工具目錄依數值 SemVer 自動挑選最新可用版本；若完全找不到 `node.exe`，則輸出 `[Statusline] Node.js not found - install Node.js to resume` 並以 `exit /b 0` 結束，防止觸發連續 30 次失敗停用機制。
+> Windows 系統下即使 `PATH` 暫時缺少 `node.exe`（或剛切換/升級 Node.js 版本如 `nvm-windows`、`fnm`、`Volta`、`mise`、`proto`、`Scoop`、官方安裝包），`run-statusline.cmd` 會先透過 `cmd.exe` 內建 `%%~$PATH:I`（零 `where.exe` 子行程）與標準安裝路徑，再掃描各版本管理工具真實安裝目錄（支援有無 `v` 前綴資料夾，含 `%LOCALAPPDATA%\Volta`、`%MISE_DATA_DIR%`／`%LOCALAPPDATA%\mise`、`%PROTO_HOME%`、`%SCOOP%`）依純十進位數值 SemVer 自動挑選最新可用版本（最後才退回 shims）；若完全找不到 `node.exe`，則輸出 `[Statusline] Node.js not found - install Node.js to resume` 並以 `exit /b 0` 結束，防止觸發連續 30 次失敗停用機制。
 
 ---
 
@@ -143,8 +143,8 @@ Antigravity CLI 內建 `/statusline` 斜線指令，可於 TUI 互動介面中�
 
 ### 寫入 `settings.json` 時
 
-- **macOS / Linux**：使用 `exec /bin/sh <hooksDir>/run-statusline.sh`（路徑含空白或特殊字元時以單引號安全包裹），不再寫死特定版本 `process.execPath`。啟動器會於執行當下即時解析 `PATH`、Homebrew、NVM、fnm、Volta、mise 等路徑，升級 Node.js 後免重設即可自動適應。
-- **Windows**：使用無雙引號的 `<hooksDir>\run-statusline.cmd`（含空白路徑使用 `pushd <hooksDir> && run-statusline.cmd --popd`；極端控制字元才退回 `node --import file:///... -e 0`）。完全避開 Go `exec.Command("cmd", "/c", command)` 的 `\"` 字面引號污染，同時支援在版本切換或 `PATH` 遺失時自動退讓搜尋可用 `node.exe`。
+- **macOS / Linux**：使用 `exec /bin/sh <hooksDir>/run-statusline.sh`（路徑含空白或特殊字元時以單引號安全包裹），不再寫死特定版本 `process.execPath`。啟動器會於執行當下即時解析 `PATH`、NVM、fnm、Homebrew（含 `node@*`）、Volta、mise、asdf、nodenv、proto 與 `n` 等路徑，升級 Node.js 後免重設即可自動適應。
+- **Windows**：使用無雙引號的 `<hooksDir>\run-statusline.cmd`（含空白路徑使用 `pushd <hooksDir> && run-statusline.cmd --popd`；極端控制字元才退回 `node --import file:///... -e 0`）。完全避開 Go `exec.Command("cmd", "/c", command)` 的 `\"` 字面引號污染，同時支援在版本切換或 `PATH` 遺失時自動退讓搜尋可用 `node.exe`（含無 `v` 前綴之 Volta / mise / proto 目錄）。
 
 ### 跨電腦移植時的自動更新機制
 
@@ -159,4 +159,4 @@ Antigravity CLI 內建 `/statusline` 斜線指令，可於 TUI 互動介面中�
    - 執行 `configure-statusline.mjs` 時，會一併將 `statusline-quota.mjs`、`fetch-local-quota.mjs`、跨平台動態啟動器（`run-statusline.sh` 純 LF 與 `0o755`、`run-statusline.cmd` 純 CRLF）、遞迴複製的 `hooks/lib/`（保留四層目錄結構）以及 `.hook-version.json` 部署至 `~/.gemini/antigravity-cli/hooks/`。
    - `hooks/.hook-version.json` 記錄所有已部署檔案（含 `statusline-quota.mjs`、`fetch-local-quota.mjs`、`run-statusline.sh`、`run-statusline.cmd` 與 `lib/**/*.mjs`）的 SHA-256 雜湊值，供 `diagnose-statusline.mjs` 驗證同步狀態。
 2. **`statusLine.command` 與 `trusted_hooks.json` 相容性**：
-   - 採用固定無版號動態啟動器（`run-statusline.sh` / `run-statusline.cmd`）後，使用者僅需在首次從舊版升級時執行 `/statusline <command>` 或重啟 `agy` 完成一次 `~/.gemini/trusted_hooks.json` 白名單（`statusLine:<command>`）授權，日後無論升級或切換 Node.js 版本（如 v24 → v26）或更新外掛內部模組，指令字串皆維持不變，無須重複授權。
+   - 採用固定無版號動態啟動器（`run-statusline.sh` / `run-statusline.cmd`）後，使用者僅需在首次從舊版升級時執行 `/statusline <command>` 或重啟 `agy` 完成一次 `~/.gemini/trusted_hooks.json` 白名單（`statusLine:<command>`；註：屬未定義於官方手冊之 CLI 實作觀察行為）授權，日後無論升級或切換 Node.js 版本（如 v24 → v26）或更新外掛內部模組，指令字串皆維持不變，無須重複授權。

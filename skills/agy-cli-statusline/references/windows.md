@@ -102,8 +102,8 @@ Microsoft 已於 Windows 11 預設棄用並移除 `wmic`。在查詢 CLI 行程�
 在跨平台評估中，Windows 的 `statusLine.command` 存在幾個關鍵的系統底層限制：
 1. **Go `exec.CommandContext(ctx, "cmd", "/c", command)` 與 `\"` 字面引號污染陷阱（最關鍵）**：
    在 Windows 版 `agy.exe` 中，底層是透過 Go 標準庫 `exec.CommandContext(ctx, "cmd", "/c", command)` 執行狀態列指令。Go 的 `syscall.EscapeArg` 在組裝 Windows `CreateProcessW` 命令列時，只要參數包含空白或雙引號，就會在外層包裹雙引號 `"..."`，並將**內部所有的雙引號 `"` 強制加上反斜線轉義為 `\"`**。然而 `cmd.exe /c` 僅會剝除最外層的雙引號，**不會解開 `\"` 跳脫**，因而導致字面引號污染路徑與命令。
-2. **升級／切換 Node.js 版本自適應需求**：為讓 Windows 使用者在透過官方安裝包、`nvm-windows`、`fnm`、`Volta`、`mise` 或 `Scoop` 升級、切換或重裝 Node.js 後（即使當下 `PATH` 未立即生效）皆可自動恢復，改以同目錄的無狀態 Batch 啟動器 `run-statusline.cmd` 統一入口；並強制使用純 CRLF 與無 UTF-8 BOM。
-3. **`.cmd` 安全設計鐵則**：`run-statusline.cmd` **嚴禁開啟 `EnableDelayedExpansion`**（避免含 `!` 路徑遭吃字），先以 `cmd.exe` 內建 `%%~$PATH:I`（零 `where.exe` 子行程）尋找 `node.exe`，找不到時再依序探測穩定別名與版本目錄並以純十進位數值 SemVer 比較取最高版；若完全找不到 `node.exe`，僅印出純 ASCII `[Statusline] Node.js not found - install Node.js to resume`（避免 CP950 亂碼）並回傳 `exit /b 0`（避免觸發 `agy` 連續 30 次失敗停用該次工作階段狀態列）。
+2. **升級／切換 Node.js 版本自適應需求**：為讓 Windows 使用者在透過官方安裝包、`nvm-windows`、`fnm`、`Volta`（含 `%VOLTA_HOME%` 與 `%LOCALAPPDATA%\Volta`）、`mise`、`proto` 或 `Scoop` 升級、切換或重裝 Node.js 後（即使當下 `PATH` 未立即生效）皆可自動恢復，改以同目錄的無狀態 Batch 啟動器 `run-statusline.cmd` 統一入口；並強制使用純 CRLF 與無 UTF-8 BOM。
+3. **`.cmd` 安全設計鐵則**：`run-statusline.cmd` **嚴禁開啟 `EnableDelayedExpansion`**（避免含 `!` 路徑遭吃字），**嚴禁使用包覆 `%USERPROFILE%` / `%LOCALAPPDATA%` 等外部路徑變數的 `if (...)` 括號區塊**（避免路徑含 `)` 造成 `cmd.exe` 語法錯誤），先以 `cmd.exe` 內建 `%%~$PATH:I`（零 `where.exe` 子行程）尋找 `node.exe`，找不到時再依序探測穩定別名與真實版本目錄（掃描 `*` 並支援有無 `v` 前綴之版本目錄，最後才退回 shims）並以純十進位數值 SemVer 比較取最高版，且精準僅排除 `electron.exe` / `antigravity.exe` 與嵌入式資源路徑段（絕不誤殺 `C:\Users\antigravity\...`）；若完全找不到 `node.exe`，僅印出純 ASCII `[Statusline] Node.js not found - install Node.js to resume`（避免 CP950 亂碼）並回傳 `exit /b 0`（避免觸發 `agy` 連續 30 次失敗停用該次工作階段狀態列），亦支援 `--hook-target` 模式供 `hooks.json` 複用。
 
 因此，Windows 平台上的 `statusLine.command` **絕對禁止包含任何雙引號 `"`**，並依掛鉤目錄路徑特性自動選擇：
 - **路徑不含空白與 cmd 控制字元時（多數情況）**：直接寫入 `<hooksDir>\run-statusline.cmd`。

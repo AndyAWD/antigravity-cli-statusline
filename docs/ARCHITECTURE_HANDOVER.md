@@ -25,7 +25,10 @@ antigravity-cli-statusline/
 ├── src/app/                                      # Antigravity 2.0 MCP Apps 前端原始碼（esbuild 預編譯）
 ├── scripts/
 │   ├── build-app.mjs                             # 編譯 src/app/ 為 scripts/mcp/statusline-app.html（含 source-sha256 與 app-version）
-│   ├── hooks/record-session.mjs                  # 2.0 生命週期掛鉤記錄腳本（隔離於 ${PLUGIN_DATA}）
+│   ├── hooks/
+│   │   ├── record-session.mjs                    # 2.0 生命週期掛鉤記錄腳本（隔離於 ${PLUGIN_DATA}）
+│   │   ├── run-hook.sh                           # Unix hooks.json 動態 Node.js 退讓啟動器（純 LF）
+│   │   └── run-hook.cmd                          # Windows hooks.json 動態 Node.js 退讓啟動器（純 CRLF）
 │   ├── mcp/                                      # MCP 伺服器、LS 遙測、對話紀錄讀取與 CLI 橋接
 │   └── tests/                                    # 2.0 Hook、MCP 與同步契約測試
 └── skills/
@@ -74,8 +77,9 @@ antigravity-cli-statusline/
 > [!NOTE]
 > `configure-statusline.mjs` 部署掛鉤時，會將 `statusline-quota.mjs`、`fetch-local-quota.mjs`、跨平台動態啟動器（`run-statusline.sh` 純 LF 與 `0o755`、`run-statusline.cmd` 純 CRLF）及整個 `scripts/lib/` 遞迴複製至 `~/.gemini/antigravity-cli/hooks/`（含 `hooks/lib/`），並將全部已部署檔案的 SHA-256 雜湊寫入 `~/.gemini/antigravity-cli/hooks/.hook-version.json`（並由 `.gitattributes` 與 `normalizeLauncherContent` 雙重鎖定換行與無 BOM）；`diagnose-statusline.mjs` 會交叉核對此清單並檢查舊版寫死 Node.js 路徑是否失效。
 >
-> **為什麼 `mcp_config.json` 與 `hooks.json` 仍維持 `"command": "node"`**：
-> 經官方規範驗證，Antigravity 2.0 僅於 `"command": "node"` 時才會在 GUI 找不到系統 `node`（如 macOS NVM 環境）時退回使用隨附的內建 Node.js 執行環境（Bundled Runtime）；而 `hooks.json` 的 `cwd` 已指向外掛根目錄且不替換 `${PLUGIN_ROOT}`，因此兩者保持不變並由 `scripts/tests/sync-contract.test.mjs` 守護。
+> **為什麼 `mcp_config.json` 維持 `"command": "node"`，而 `hooks.json` 採用動態退讓啟動器**：
+> - `mcp_config.json`：官方即時文件明確規定外掛 `mcp_config.json` 僅於 `"command": "node"` 時才會退回使用 Antigravity 2.0 內建 Node.js 執行環境（且 Stdio MCP `command` 為單一跨平台直接執行檔欄位、無作業系統分流），因此維持 `"command": "node"`（並由 `scripts/tests/sync-contract.test.mjs` 守護）；`cwd` 與 `args` 維持使用官方支援展開之 `${PLUGIN_ROOT}` 變數（不寫死絕對路徑）。
+> - `hooks.json` 在 Unix 經由 `sh -c`、Windows 經由 `cmd /c` 執行，且官方手冊未定義 macOS GUI（Antigravity 2.0）是否會自動載入登入 shell `PATH`（NVM / Homebrew / fnm / Volta）或提供內建 Node.js；因此 `hooks.json` 透過 `node ./scripts/hooks/record-session.mjs <Event> || scripts\hooks\run-hook.cmd <Event> || /bin/sh ./scripts/hooks/run-hook.sh <Event>` 先走 `node` 快速路徑，當系統預設 `PATH` 找不到 `node` 時自動轉由 `run-statusline.cmd` / `run-statusline.sh`（`--hook-target` 模式）即時探測可用 Node.js，並於無任何可用 Node.js 時回傳合法 fail-open JSON。
 
 ---
 
@@ -105,7 +109,7 @@ antigravity-cli-statusline/
 4. **使用明確設定鍵，嚴禁重複使用 `ui.footer.theme`**：
    > [!CAUTION]
    > `lib/core/settings.mjs`（`getSettingsAsync`）與 `configure-statusline.mjs` 內建歷史相容防禦，會在讀取與寫入 `settings.json` 時**主動刪除 `settings.ui.footer.theme`**（以及 `ui.footer.style`、`ui.labelStyle`）。新增渲染樣式時必須採用明確的新設定鍵（例如 `ui.footer.renderer`，預設 `'standard'`），絕對不可寫入 `ui.footer.theme`。
-5. **維持掛鉤入口穩定**：`statusLine.command` 固定指向 `~/.gemini/antigravity-cli/hooks/run-statusline.sh`（Unix）或 `run-statusline.cmd`（Windows），再轉呼叫 `statusline-quota.mjs`，由主入口依據渲染器設定鍵從 `getRenderer(...)` 分派渲染，避免破壞 `~/.gemini/trusted_hooks.json` 命令白名單。
+5. **維持掛鉤入口穩定**：`statusLine.command` 固定指向 `~/.gemini/antigravity-cli/hooks/run-statusline.sh`（Unix）或 `run-statusline.cmd`（Windows），再轉呼叫 `statusline-quota.mjs`，由主入口依據渲染器設定鍵從 `getRenderer(...)` 分派渲染，以相容 CLI 本機既有 `~/.gemini/trusted_hooks.json` 命令白名單觀察行為（註：`trusted_hooks.json` 屬未定義於官方手冊之 CLI 實作行為）。
 
 ---
 
@@ -122,11 +126,11 @@ antigravity-cli-statusline/
 | 限制項目 | 強制規範與原因 | 參考位置 |
 |---|---|---|
 | **Windows 無位元組順序記號 UTF-8** | 所有設定檔與掛鉤寫入皆須指定 `{ encoding: 'utf8' }` 並剝除開頭 `EF BB BF`（透過 `lib/core/fs-utils.mjs`），否則 Go JSON 解析器會直接崩潰。 | [`windows.md`](../skills/agy-cli-statusline/references/windows.md) |
-| **Windows `statusLine.command` 禁雙引號** | `agy.exe` 經 Go `exec.CommandContext` + `cmd /c` 執行時會將 `"` 轉義為 `\"`。常規路徑用 `<hooksDir>\run-statusline.cmd`；含空格用 `pushd <hooksDir> && run-statusline.cmd --popd`；極端控制字元路徑退回 `node --import file:///... -e 0`。 | [`windows.md`](../skills/agy-cli-statusline/references/windows.md) |
+| **Windows `statusLine.command` 禁雙引號** | 實測觀察 Windows 版 `agy.exe` 透過 `cmd /c` 執行（推論與 Go `exec.CommandContext` / `syscall.EscapeArg` 雙引號轉義行為有關；此轉義細節未定義於官方手冊）。常規路徑用 `<hooksDir>\run-statusline.cmd`；含空格用 `pushd <hooksDir> && run-statusline.cmd --popd`；極端控制字元路徑退回 `node --import file:///... -e 0`。 | [`windows.md`](../skills/agy-cli-statusline/references/windows.md) |
 | **Windows `windowsHide: true`** | 所有 `spawn`、`execFile`、`exec` 子行程呼叫必須設定 `windowsHide: true`（集中於 `lib/core/process-utils.mjs`），防止終端視窗閃爍。 | [`windows.md`](../skills/agy-cli-statusline/references/windows.md) |
-| **跨平台動態 Node.js 啟動器** | 以無狀態包裝腳本 `run-statusline.sh`（前導 `exec /bin/sh` + 數值 SemVer 排序）與 `run-statusline.cmd`（`%%~$PATH:I` + 純十進位 SemVer 比較）取代寫死版本 `process.execPath`；找不到 Node.js 時印出 `[Statusline] Node.js not found - install Node.js to resume` 並回傳 `0`（避免 30 次失敗暫停）。 | [`config-files.md`](../skills/agy-cli-statusline/references/config-files.md) |
+| **跨平台動態 Node.js 啟動器** | 以無狀態包裝腳本 `run-statusline.sh`（前導 `exec /bin/sh`、`set -f` 防擴展、精準排除 `.app/` 內嵌執行檔、支援 NVM／fnm／Volta／mise／asdf／nodenv／proto／n／Homebrew `node@*` 真實安裝目錄與數值 SemVer 排序，並支援 `--hook-target` 供 `hooks.json` 複用）與 `run-statusline.cmd`（`%%~$PATH:I`、零括號區塊、支援含無 `v` 前綴目錄、Volta `%LOCALAPPDATA%\Volta`、mise／proto／Scoop 與十進位 SemVer 比較）取代寫死版本 `process.execPath`；找不到 Node.js 時依模式印出 `[Statusline] Node.js not found - install Node.js to resume` 或 fail-open JSON 並回傳 `0`。 | [`config-files.md`](../skills/agy-cli-statusline/references/config-files.md) |
 | **`SKILL.md` 容量與命名驗證** | 檔案總大小必須嚴格低於 Antigravity CLI 的 24 KB 上限（目前精簡至約 6–10 KB，四語系靜態問卷統一放於 `resources/prompts.json`）；YAML `name` 必須與資料夾名稱 `agy-cli-statusline` 一致以通過 `agy plugin validate .`。 | [`SKILL.md`](../skills/agy-cli-statusline/SKILL.md) |
-| **`trusted_hooks.json` 白名單相容** | `~/.gemini/trusted_hooks.json` 以 `statusLine:<command>` 字串精確比對許可執行；採用無版號動態啟動器（`run-statusline.sh` / `run-statusline.cmd`）後，僅首次升級須授權一次，日後升級 Node.js 指令字串不變、免重複授權。 | [`config-files.md`](../skills/agy-cli-statusline/references/config-files.md) |
+| **`trusted_hooks.json` 白名單相容** | `~/.gemini/trusted_hooks.json`（未定義於官方手冊之 CLI 實作觀察行為）以 `statusLine:<command>` 字串精確比對許可執行；採用無版號動態啟動器（`run-statusline.sh` / `run-statusline.cmd`）後，僅首次升級須授權一次，日後升級 Node.js 指令字串不變、免重複授權。 | [`config-files.md`](../skills/agy-cli-statusline/references/config-files.md) |
 | **`~/.gemini/` 系統保護邊界** | 執行技能期間嚴禁使用 `read_file`、`write_file` 或 `edit_file` 直接存取 `~/.gemini/**/settings.json`；所有變更一律透過 `configure-statusline.mjs` 執行。 | [`pitfalls.md`](../skills/agy-cli-statusline/references/pitfalls.md) |
 
 ### 4.2 版本釋出同步檢查清單（Release Checklist）
