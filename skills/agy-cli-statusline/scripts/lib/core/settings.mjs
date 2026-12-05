@@ -1,6 +1,6 @@
 import { promises as fs } from 'fs';
 import os from 'os';
-import { join } from 'path';
+import path, { join } from 'path';
 import { fileURLToPath } from 'url';
 
 /**
@@ -169,25 +169,43 @@ export function resolveTerminalWidth(meta, cachedAccount = {}) {
 }
 
 /**
- * 依作業系統產生最穩定的 statusLine.command 執行指令字串：
- * - Windows：不可含任何雙引號（避免 Go exec.Command("cmd", "/c", ...) 轉義為 \"）；
- *   無空格時為 `node <path>`，含空格時轉為 `node --import file:///... -e 0`。
- * - macOS / Linux：使用 Node.js 執行檔絕對路徑（process.execPath），含空格時以雙引號包覆。
+ * 依作業系統產生無版號、升級 Node.js 後可自動適應的 statusLine.command 執行指令字串：
+ * - Windows：絕對不含雙引號（避免 Go exec.Command("cmd", "/c", ...) 轉義為 \"）；
+ *   常規路徑直接呼叫 `<hooksDir>\run-statusline.cmd`，含空白則使用 `pushd <hooksDir> && run-statusline.cmd --popd`；
+ *   若路徑含 cmd 控制字元（極端邊界）才防禦性退讓為無雙引號 `node --import file:///... -e 0`。
+ * - macOS / Linux：產生 `exec /bin/sh <hooksDir>/run-statusline.sh`（含空白或特殊字元以安全單引號跳脫），
+ *   不寫死特定版本 `process.execPath`，並以雙重 `exec` 原地替換保持兩層父行程樹完整。
  * @param {string} statuslineScriptPath
  * @param {string} [platform=process.platform]
- * @param {string} [execPath=process.execPath]
+ * @param {string} [_execPath=process.execPath]
  * @returns {string}
  */
-export function getStatusLineCommand(statuslineScriptPath, platform = process.platform, execPath = process.execPath) {
-  const cleanPath = statuslineScriptPath.replace(/^"(.*)"$/, '$1');
+export function getStatusLineCommand(statuslineScriptPath, platform = process.platform, _execPath = process.execPath) {
+  const cleanPath = String(statuslineScriptPath || '').replace(/^"(.*)"$/, '$1');
+  const p = platform === 'win32' ? path.win32 : path.posix;
+  const hooksDir = p.dirname(cleanPath);
+
   if (platform === 'win32') {
-    if (cleanPath.includes(' ')) {
-      const fileUrl = 'file:///' + cleanPath.replace(/\\/g, '/').replace(/^\//, '').replace(/ /g, '%20');
-      return `node --import ${fileUrl} -e 0`;
+    const launcherPath = p.join(hooksDir, 'run-statusline.cmd');
+    if (/[&|^%()!<>"]/.test(hooksDir)) {
+      const encodedPath = cleanPath
+        .replace(/\\/g, '/')
+        .replace(/^\//, '')
+        .split('/')
+        .map((seg, idx) => (idx === 0 && /^[A-Za-z]:$/.test(seg) ? seg : encodeURIComponent(seg).replace(/!/g, '%21')))
+        .join('/');
+      return `node --import file:///${encodedPath} -e 0`;
     }
-    return `node ${cleanPath}`;
+    if (/\s/.test(hooksDir)) {
+      return `pushd ${hooksDir} && run-statusline.cmd --popd`;
+    }
+    return launcherPath;
   }
-  const nodeBin = execPath.includes(' ') ? `"${execPath}"` : execPath;
-  const scriptArg = cleanPath.includes(' ') ? `"${cleanPath}"` : cleanPath;
-  return `${nodeBin} ${scriptArg}`;
+
+  const launcherPath = p.join(hooksDir, 'run-statusline.sh');
+  if (/^[A-Za-z0-9_./@+-]+$/.test(launcherPath)) {
+    return `exec /bin/sh ${launcherPath}`;
+  }
+  const quoted = `'${launcherPath.replace(/'/g, "'\\''")}'`;
+  return `exec /bin/sh ${quoted}`;
 }
