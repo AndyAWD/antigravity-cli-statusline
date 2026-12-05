@@ -2035,6 +2035,35 @@ async function testCase20DynamicNodeLauncherAdaptationAndDiagnostics() {
         '[Statusline] Node.js not found - install Node.js to resume',
         'Windows 找不到 Node.js 時必須印出標準提示文字'
       );
+
+      // 1d. 路徑含 ')' 與 'antigravity'、無 'v' 前綴版本目錄（mise / Volta），以及 --hook-target 模式
+      const parenProfile = path.join(sandbox, 'win(user) antigravity');
+      const miseWinNoV = path.join(parenProfile, 'AppData', 'Local', 'mise', 'installs', 'node', '24.5.0');
+      fs.mkdirSync(miseWinNoV, { recursive: true });
+      linkOrCopyNode(path.join(miseWinNoV, 'node.exe'));
+
+      const hookTargetJs = path.join(sandbox, 'mock-hook-target.mjs');
+      fs.writeFileSync(hookTargetJs, 'console.log(JSON.stringify({ argv: process.argv.slice(2), execPath: process.execPath }));\n', 'utf8');
+
+      const parenWinEnv = {
+        ...isolatedWinEnv,
+        USERPROFILE: parenProfile,
+        APPDATA: path.join(parenProfile, 'AppData', 'Roaming'),
+        LOCALAPPDATA: path.join(parenProfile, 'AppData', 'Local'),
+        NVM_HOME: path.join(sandbox, 'no-nvm-win')
+      };
+      const resWinNoV = spawnSync('cmd', ['/c', path.join(winHooksSpace, 'run-statusline.cmd'), '--hook-target', hookTargetJs, 'SessionStart'], {
+        cwd: origCwd,
+        encoding: 'utf8',
+        env: parenWinEnv
+      });
+      assert.strictEqual(resWinNoV.status, 0, `Windows 含括號路徑與無 v 前綴版本目錄應成功 (stderr: ${resWinNoV.stderr})`);
+      const outWinNoV = JSON.parse(resWinNoV.stdout.trim());
+      assert.deepStrictEqual(outWinNoV.argv, ['SessionStart']);
+      assert.strictEqual(
+        path.resolve(outWinNoV.execPath).toLowerCase(),
+        path.resolve(path.join(miseWinNoV, 'node.exe')).toLowerCase()
+      );
     }
 
     // 2. Unix / POSIX run-statusline.sh 端對端驗證（於 Unix 用 /bin/sh；於 Windows 若偵測到 Git Bash sh.exe 亦執行）
@@ -2129,7 +2158,143 @@ async function testCase20DynamicNodeLauncherAdaptationAndDiagnostics() {
         '[Statusline] Node.js not found - install Node.js to resume',
         'Unix 找不到 Node.js 時必須印出標準提示文字'
       );
+
+      // 2e. 路徑含 antigravity（如家目錄）不可被誤殺，而 .app/ 內嵌路徑必須跳過並繼續掃描 PATH 下一項
+      const antigravityUserHome = path.join(sandbox, 'antigravity-user');
+      const antigravityNodeBinDir = path.join(antigravityUserHome, '.nvm', 'versions', 'node', 'v24.1.0', 'bin');
+      fs.mkdirSync(antigravityNodeBinDir, { recursive: true });
+      const antigravityNodeStub = path.join(antigravityNodeBinDir, 'node');
+      fs.writeFileSync(antigravityNodeStub, `#!/bin/sh\nprintf 'NODE=antigravity-user-ok TARGET=%s\\n' "$1"\n`, 'utf8');
+      try { fs.chmodSync(antigravityNodeStub, 0o755); } catch (_) {}
+
+      const embeddedAppBinDir = path.join(sandbox, 'Antigravity.app', 'Contents', 'MacOS');
+      fs.mkdirSync(embeddedAppBinDir, { recursive: true });
+      const embeddedAppNodeStub = path.join(embeddedAppBinDir, 'node');
+      fs.writeFileSync(embeddedAppNodeStub, `#!/bin/sh\nprintf 'NODE=EMBEDDED_BAD\\n'\n`, 'utf8');
+      try { fs.chmodSync(embeddedAppNodeStub, 0o755); } catch (_) {}
+
+      const secondPathBinDir = path.join(sandbox, 'real-path-bin');
+      fs.mkdirSync(secondPathBinDir, { recursive: true });
+      const secondPathNodeStub = path.join(secondPathBinDir, 'node');
+      fs.writeFileSync(secondPathNodeStub, `#!/bin/sh\nprintf 'NODE=PATH_SECOND_OK\\n'\n`, 'utf8');
+      try { fs.chmodSync(secondPathNodeStub, 0o755); } catch (_) {}
+
+      const resPathSkipEmbedded = spawnSync(shBin, [toPosixPath(copiedSh)], {
+        encoding: 'utf8',
+        env: {
+          ...unixEnvBase,
+          HOME: toPosixPath(antigravityUserHome),
+          PATH: `${toPosixPath(embeddedAppBinDir)}:${toPosixPath(secondPathBinDir)}`
+        }
+      });
+      assert.strictEqual(resPathSkipEmbedded.status, 0);
+      assert.ok(
+        resPathSkipEmbedded.stdout.includes('NODE=PATH_SECOND_OK'),
+        `PATH 命中 .app/ 內嵌檔後應繼續掃描後續項目，實際輸出: ${resPathSkipEmbedded.stdout}`
+      );
+
+      // 2e-2. PATH 含空段（::）或 '.' 時，不得從不可信 CWD 誤執行 ./node
+      const untrustedCwd = path.join(sandbox, 'untrusted-cwd');
+      fs.mkdirSync(untrustedCwd, { recursive: true });
+      const cwdEvilNode = path.join(untrustedCwd, 'node');
+      fs.writeFileSync(cwdEvilNode, `#!/bin/sh\nprintf 'NODE=CWD_HIJACK_BAD\\n'\n`, 'utf8');
+      try { fs.chmodSync(cwdEvilNode, 0o755); } catch (_) {}
+
+      const resSkipDotPath = spawnSync(shBin, [toPosixPath(copiedSh)], {
+        cwd: untrustedCwd,
+        encoding: 'utf8',
+        env: {
+          ...unixEnvBase,
+          HOME: toPosixPath(antigravityUserHome),
+          PATH: `:.:${toPosixPath(secondPathBinDir)}`
+        }
+      });
+      assert.strictEqual(resSkipDotPath.status, 0);
+      assert.ok(
+        resSkipDotPath.stdout.includes('NODE=PATH_SECOND_OK'),
+        `PATH 含空段或 '.' 時必須略過 CWD ./node，實際輸出: ${resSkipDotPath.stdout}`
+      );
+
+      // 2f. 驗證包含 antigravity 字樣之家目錄下的 NVM 版本目錄不被誤殺
+      const resAntigravityHomeNvm = spawnSync(shBin, [toPosixPath(copiedSh)], {
+        encoding: 'utf8',
+        env: {
+          ...unixEnvBase,
+          HOME: toPosixPath(antigravityUserHome),
+          NVM_DIR: toPosixPath(path.join(antigravityUserHome, '.nvm'))
+        }
+      });
+      assert.strictEqual(resAntigravityHomeNvm.status, 0);
+      assert.ok(
+        resAntigravityHomeNvm.stdout.includes('NODE=antigravity-user-ok'),
+        `家目錄含 antigravity 字樣時不得誤殺 NVM node，實際輸出: ${resAntigravityHomeNvm.stdout}`
+      );
+
+      // 2g. 無 PATH 與 NVM 時，支援 mise / Volta / asdf / proto 真實安裝目錄數值 SemVer 比較並優先於壞 shim
+      const multiMgrRoot = path.join(sandbox, 'multi-mgr');
+      const mkVerStub = (fullPath, label) => {
+        fs.mkdirSync(path.dirname(fullPath), { recursive: true });
+        fs.writeFileSync(fullPath, `#!/bin/sh\nprintf 'MGR=%s\\n' '${label}'\n`, 'utf8');
+        try { fs.chmodSync(fullPath, 0o755); } catch (_) {}
+      };
+      const miseDir = path.join(multiMgrRoot, 'mise');
+      const voltaDir = path.join(multiMgrRoot, 'volta');
+      const asdfDir = path.join(multiMgrRoot, 'asdf');
+      const protoDir = path.join(multiMgrRoot, 'proto');
+      mkVerStub(path.join(miseDir, 'installs', 'node', '24.2.0', 'bin', 'node'), 'mise-24.2.0');
+      mkVerStub(path.join(voltaDir, 'tools', 'image', 'node', '25.0.0', 'bin', 'node'), 'volta-25.0.0');
+      mkVerStub(path.join(voltaDir, 'bin', 'node'), 'broken-shim');
+      mkVerStub(path.join(asdfDir, 'installs', 'nodejs', '22.1.0', 'bin', 'node'), 'asdf-22.1.0');
+      mkVerStub(path.join(protoDir, 'tools', 'node', '23.0.0', 'bin', 'node'), 'proto-23.0.0');
+
+      const resMultiMgr = spawnSync(shBin, [toPosixPath(copiedSh)], {
+        encoding: 'utf8',
+        env: {
+          ...unixEnvBase,
+          NVM_DIR: toPosixPath(path.join(sandbox, 'no-nvm-here')),
+          MISE_DATA_DIR: toPosixPath(miseDir),
+          VOLTA_HOME: toPosixPath(voltaDir),
+          ASDF_DATA_DIR: toPosixPath(asdfDir),
+          PROTO_HOME: toPosixPath(protoDir)
+        }
+      });
+      assert.strictEqual(resMultiMgr.status, 0);
+      assert.ok(
+        resMultiMgr.stdout.includes('MGR=volta-25.0.0'),
+        `必須優先掃描真實版本目錄並選中最高 SemVer 25.0.0（優於 shim），實際輸出: ${resMultiMgr.stdout}`
+      );
+
+      // 2h. --hook-target 找不到 Node.js 時依事件輸出合法 fail-open JSON（Stop 與非 Stop）
+      const missingHookStop = spawnSync(shBin, [toPosixPath(copiedSh), '--hook-target', '/nonexistent/record-session.mjs', 'Stop'], {
+        encoding: 'utf8',
+        env: unixEnvBase
+      });
+      assert.strictEqual(missingHookStop.status, 0);
+      assert.deepStrictEqual(JSON.parse(missingHookStop.stdout), { decision: 'allow' });
+
+      const missingHookStart = spawnSync(shBin, [toPosixPath(copiedSh), '--hook-target', '/nonexistent/record-session.mjs', 'SessionStart'], {
+        encoding: 'utf8',
+        env: unixEnvBase
+      });
+      assert.strictEqual(missingHookStart.status, 0);
+      assert.deepStrictEqual(JSON.parse(missingHookStart.stdout), {});
+
+      const missingHookNoEvent = spawnSync(shBin, [toPosixPath(copiedSh), '--hook-target', '/nonexistent/record-session.mjs'], {
+        encoding: 'utf8',
+        env: unixEnvBase
+      });
+      assert.strictEqual(missingHookNoEvent.status, 0);
+      assert.deepStrictEqual(JSON.parse(missingHookNoEvent.stdout), {});
     }
+
+    // 2i. Windows run-statusline.cmd 靜態安全契約驗證（全平台執行）
+    const cmdRawText = fs.readFileSync(launcherCmdSrc, 'utf8');
+    assert.strictEqual(cmdRawText.startsWith('\uFEFF'), false, 'run-statusline.cmd 不得包含 UTF-8 BOM');
+    assert.strictEqual(/\r?\n/.test(cmdRawText), true);
+    assert.strictEqual(/[^\r]\n/.test(cmdRawText), false, 'run-statusline.cmd 必須全數為純 CRLF');
+    assert.strictEqual(/EnableDelayedExpansion/i.test(cmdRawText), false, 'run-statusline.cmd 嚴禁開啟 EnableDelayedExpansion');
+    assert.strictEqual(/if\s+defined\s+[A-Za-z0-9_()]+[ \t]+\(/i.test(cmdRawText), false, 'run-statusline.cmd 嚴禁包覆環境變數的 if (...) 括號區塊');
+    assert.strictEqual(/for\s+\/f[^\r\n]*\bdo\s+set\b[^\r\n]*&/i.test(cmdRawText), false, 'run-statusline.cmd 嚴禁於無括號 for /f 中使用 & 拼接多個 set');
 
     // 3. diagnose-statusline.mjs 偵測舊版寫死但已不存在之 Node.js 路徑應輸出升級警示
     const diagHome = path.join(sandbox, 'diag-home');
