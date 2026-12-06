@@ -6,7 +6,7 @@ English | [繁體中文](README.zh-TW.md) | [简体中文](README.zh-CN.md) | [�
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-lightgrey.svg)]()
 
-A dual-interface telemetry and statusline plugin built for both **Antigravity CLI (`agy`)** and **Antigravity App (2.0, `v2.34.0+`)** — monitor 39 real-time indicators (AI model & Orchestrator active model tracking, conversation title, 5-hour & 7-day quotas, context token breakdown & prompt cache hit rate, Git/VCS status, agent activity, and CLI & 2.0 versions), mix and match Text (`text`) and Emoji (`emoji`) label styles, arrange rows visually with drag-and-drop in Antigravity 2.0 or via the 7-step CLI wizard, across 4 languages (`us`, `zh-tw`, `zh-cn`, `jp`).
+A dual-interface telemetry and statusline plugin built for both **Antigravity CLI (`agy`)** and **Antigravity App (2.0, `v2.34.0+`)** — monitor 41 real-time indicators (AI model & Orchestrator active model tracking, conversation title, 5-hour & 7-day quotas, context token breakdown & single-turn/cumulative prompt cache hit rate, Git/VCS status, agent activity, and CLI & 2.0 versions), mix and match Text (`text`) and Emoji (`emoji`) label styles, arrange rows visually with drag-and-drop in Antigravity 2.0 or via the 7-step CLI wizard, across 4 languages (`us`, `zh-tw`, `zh-cn`, `jp`).
 
 Comprehensive cross-platform support across Windows, macOS, and Linux for all three Google Antigravity surfaces: Antigravity Command-Line Interface (`agy`), Antigravity IDE sidebar chat, and Antigravity 2.0 Desktop Application.
 
@@ -21,17 +21,17 @@ Live animation demonstrating the complete CLI workflow from executing `/antigrav
 ## Key Features
 
 1. **Native Dual-Surface Experience (Antigravity 2.0 Visual Panel + CLI Terminal)**:
-   - **Antigravity 2.0 (MCP Apps)**: Works out of the box via `ui://statusline/app.html` with zero `npm install` required. Available in both the right auxiliary pane and full-page view, featuring in-place row-based drag-and-drop editing, a 5-category 39-metric drawer with live value previews, a collapsible context `tokenBreakdown` stacked bar, auto-follow / pinned conversation switching, 1-second live countdowns, legacy order import/export, and atomic flex-wrapped compact strips that never split an indicator mid-label.
+   - **Antigravity 2.0 (MCP Apps)**: Works out of the box via `ui://statusline/app.html` with zero `npm install` required. Available in both the right auxiliary pane and full-page view, featuring in-place row-based drag-and-drop editing, a 5-category 41-metric drawer with live value previews, a collapsible context `tokenBreakdown` stacked bar, auto-follow / pinned conversation switching, 1-second live countdowns, legacy order import/export, and atomic flex-wrapped compact strips that never split an indicator mid-label.
    - **Antigravity CLI (`agy`)**: Provides a 7-step paginated interactive wizard, terminal-width-aware wrapping, and instant hot reload on layout or locale changes.
-2. **39 Real-Time Indicators, 4 Locales & Dual Label Styles**: Covers model status (including live Orchestrator tracking that keeps the outer wrapper name on `model-name` while displaying the routed `Planner` / `Executor` underlying model on `active-model`, or red `off` in single-model sessions), API quotas (5-hour and weekly quotas with 4-tier dynamic quota pool resolution and 60s expiry grace-period countdown recalculation), context/token consumption & prompt cache hit rate, interactive queues, Git/VCS state, system resources, and independent cross-platform detection for both Agy CLI and Agy 2.0 versions—localized in `us`, `zh-tw`, `zh-cn`, and `jp`, with selectable **Text (`text`)** or **Emoji (`emoji`)** label styles per indicator.
-3. **Flexible Bar Graphs (Merged or Separate)**: Renders 10-block visual progress bars (`[████████░░]`) for 5-hour quota, weekly quota, context usage, session tokens, and prompt cache hit rate. Adjacent pairs with matching styles merge automatically under a single label; separated or style-mismatched items render independently.
+2. **41 Real-Time Indicators, 4 Locales & Dual Label Styles**: Covers model status (including live Orchestrator tracking that keeps the outer wrapper name on `model-name` while displaying the routed `Planner` / `Executor` underlying model on `active-model`, or red `off` in single-model sessions), API quotas (5-hour and weekly quotas with 4-tier dynamic quota pool resolution and 60s expiry grace-period countdown recalculation), context/token consumption & single-turn/cumulative prompt cache hit rate, interactive queues, Git/VCS state, system resources, and independent cross-platform detection for both Agy CLI and Agy 2.0 versions—localized in `us`, `zh-tw`, `zh-cn`, and `jp`, with selectable **Text (`text`)** or **Emoji (`emoji`)** label styles per indicator.
+3. **Flexible Bar Graphs (Merged or Separate)**: Renders 10-block visual progress bars (`[████████░░]`) for 5-hour quota, weekly quota, context usage, session tokens, single-turn cache hit rate, and cumulative cache hit rate. Adjacent pairs with matching styles merge automatically under a single label; separated or style-mismatched items render independently.
 4. **Custom Sorting & Dual Line-Wrapping**: Supports 1-based index or English identifier sorting, per-item style prefixes (`t` / `e`), `n` manual line breaks, `n,n` blank-line section separators, and automatic wrapping across both terminal width and 2.0 panel width.
 5. **24-Bit Four-Tier Color Coding**: Shifts colors dynamically across 4 thresholds (`#57caff` Blue `100–75%`, `#5cdb6d` Green `74–50%`, `#ffd427` Yellow `49–25%`, `#ff7daf` Pink `24–0%`) alongside dedicated brand accent colors for each AI model family.
 6. **Cross-Surface Config Sync, Smart Hook Maintenance & Hardened Security**:
    - Shares a unified core between CLI and 2.0 for 4-tier context ceilings, Language Server RPC telemetry parsing, and config/hook deployment, enforced by strict CSP and workspace path allowlisting.
    - On first run in Antigravity 2.0, automatically inherits your existing CLI `settings.json` layout and offers dual save modes (**Apply to 2.0 Panel Only** vs. **Sync to 2.0 + CLI**). Syncing to CLI automatically updates outdated or hash-mismatched CLI hook scripts without mutating your custom `statusLine` command (skipping up-to-date, newer, or uninstalled setups).
    - On CLI, synchronizes CLI-specific, global, and workspace `settings.json` plus `trusted_hooks.json`, with built-in macOS/Linux NVM path resolution and Windows UTF-8 BOM prevention.
-7. **Non-Intrusive Update Checks**: When `plugin-update` (`#38`) is enabled, checks GitHub Releases once per interactive `agy` launch (skipping `agy -p`), auto-hides while trimming leading/trailing blank lines when up to date, falls back cleanly to cached release data offline, and renders a localized 2-line notice (or compact `🆕 vX → vY` in `emoji` style) when behind—completely decoupled from `plugin-version` (`#37`). Run `diagnose-statusline.mjs` anytime to inspect plugin-vs-hook version alignment.
+7. **Non-Intrusive Update Checks**: When `plugin-update` (`#40`) is enabled, checks GitHub Releases once per interactive `agy` launch (skipping `agy -p`), auto-hides while trimming leading/trailing blank lines when up to date, falls back cleanly to cached release data offline, and renders a localized 2-line notice (or compact `🆕 vX → vY` in `emoji` style) when behind—completely decoupled from `plugin-version` (`#39`). Run `diagnose-statusline.mjs` anytime to inspect plugin-vs-hook version alignment.
 
 ## Installation
 
@@ -165,35 +165,37 @@ The numbers below correspond to the 1-based option indices across the 5 categori
 - `14.` 💎 **Subscription plan tier (`plan-tier`)** — current subscription plan level
 - `15.` 📧 **Account email (`account-email`)** — logged-in account email address
 
-**3. Context & Tokens (6 items)**
+**3. Context & Tokens (8 items)**
 - `16.` 🧠 **Context used percentage (`context-used`)** — percentage of context window consumed
 - `17.` 🧠 **Context used bar graph (`context-used-bar`)** — 10-block context consumed bar (`[█░░░░░░░░░]`)
 - `18.` 💰 **Exact token count (`token-count`)** — token usage in the current session
 - `19.` 💰 **Token count bar graph (`token-count-bar`)** — 10-block token consumed bar (`[█░░░░░░░░░]`)
-- `20.` 🎯 **Prompt cache hit rate (`cache-hit`)** — latest-turn prompt cache hit rate percentage (`cacheRead / (input + cacheRead + cacheCreation)`), four-tier color-coded (`--` in gray when unavailable)
-- `21.` 🎯 **Prompt cache hit rate bar graph (`cache-hit-bar`)** — 10-block prompt cache hit rate bar (`[█████████░]`)
+- `20.` 🎯 **Single-turn prompt cache hit rate (`cache-hit`)** — latest-turn prompt cache hit rate percentage (`cacheRead / (input + cacheRead + cacheCreation)`), four-tier color-coded (`--` in gray when unavailable)
+- `21.` 🎯 **Single-turn cache hit rate bar graph (`cache-hit-bar`)** — 10-block single-turn prompt cache hit rate bar (`[█████████░]`)
+- `22.` 📊 **Cumulative prompt cache hit rate (`cache-hit-total`)** — full-session cumulative prompt cache hit rate percentage (`sum(cacheRead) / sum(input + cacheRead + cacheCreation)`), four-tier color-coded (`--` in gray when unavailable)
+- `23.` 📊 **Cumulative cache hit rate bar graph (`cache-hit-total-bar`)** — 10-block cumulative prompt cache hit rate bar (`[█████████░]`)
 
 **4. Workspace & VCS (5 items)**
-- `22.` 📁 **Workspace short path (`project-path`)** — current workspace directory basename
-- `23.` 📍 **Workspace full path (`project-full-path`)** — absolute workspace directory path
-- `24.` 🔀 **Current Git branch (`git-branch`)** — active branch name
-- `25.` 🔍 **VCS uncommitted status (`vcs-dirty`)** — `uncommitted / no changes`
-- `26.` 🗃️ **VCS type (`vcs-type`)** — `git / jj / fig`
+- `24.` 📁 **Workspace short path (`project-path`)** — current workspace directory basename
+- `25.` 📍 **Workspace full path (`project-full-path`)** — absolute workspace directory path
+- `26.` 🔀 **Current Git branch (`git-branch`)** — active branch name
+- `27.` 🔍 **VCS uncommitted status (`vcs-dirty`)** — `uncommitted / no changes`
+- `28.` 🗃️ **VCS type (`vcs-type`)** — `git / jj / fig`
 
 **5. System Status & Background Tasks (13 items)**
-- `27.` 💾 **CLI RAM usage (`memory-usage`)** — RSS memory consumed by the `agy` process
-- `28.` 🚀 **Antigravity CLI version (`cli-version`)** — installed `agy` CLI version (`Agy CLI Version:` in text mode; auto-detected in both CLI and 2.0)
-- `29.` 💬 **Conversation ID (`conversation-id`)** — first 8 characters of conversation ID for debugging
-- `30.` 📝 **Conversation title (`conversation-title`)** — active session title (`Session:` in text mode; displays gray `None` when unset)
-- `31.` 🛡️ **Sandbox status (`sandbox-status`)** — `off / on (net) / on (no-net)`
-- `32.` 🔔 **Pending tool confirmation (`tool-confirmation`)** — whether a tool confirmation dialog is awaiting response
-- `33.` 📥 **Pending user inputs (`pending-input`)** — queued user inputs waiting to run
-- `34.` 🔄 **Running background tasks (`background-tasks`)** — active background task count
-- `35.` 👥 **Active subagents (`subagents`)** — running subagent count
-- `36.` 📄 **Total artifacts (`artifacts`)** — cumulative files/outputs produced in this session
-- `37.` 🧩 **Statusline version (`plugin-version`)** — displays installed `antigravity-cli-statusline` version only (`Statusline Version:` in text mode; does not trigger update checks or reminders)
-- `38.` 🆕 **Statusline update reminder (`plugin-update`)** — checks GitHub Releases once per interactive `agy` launch (skipping `agy -p`), auto-hides when up to date, and renders a 2-line update command at its configured position when behind
-- `39.` 💻 **Antigravity 2.0 App version (`app-version`)** — installed Antigravity 2.0 desktop app version (`Agy 2.0 Version:` in text mode; auto-detected in both CLI and 2.0)
+- `29.` 💾 **CLI RAM usage (`memory-usage`)** — RSS memory consumed by the `agy` process
+- `30.` 🚀 **Antigravity CLI version (`cli-version`)** — installed `agy` CLI version (`Agy CLI Version:` in text mode; auto-detected in both CLI and 2.0)
+- `31.` 💬 **Conversation ID (`conversation-id`)** — first 8 characters of conversation ID for debugging
+- `32.` 📝 **Conversation title (`conversation-title`)** — active session title (`Session:` in text mode; displays gray `None` when unset)
+- `33.` 🛡️ **Sandbox status (`sandbox-status`)** — `off / on (net) / on (no-net)`
+- `34.` 🔔 **Pending tool confirmation (`tool-confirmation`)** — whether a tool confirmation dialog is awaiting response
+- `35.` 📥 **Pending user inputs (`pending-input`)** — queued user inputs waiting to run
+- `36.` 🔄 **Running background tasks (`background-tasks`)** — active background task count
+- `37.` 👥 **Active subagents (`subagents`)** — running subagent count
+- `38.` 📄 **Total artifacts (`artifacts`)** — cumulative files/outputs produced in this session
+- `39.` 🧩 **Statusline version (`plugin-version`)** — displays installed `antigravity-cli-statusline` version only (`Statusline Version:` in text mode; does not trigger update checks or reminders)
+- `40.` 🆕 **Statusline update reminder (`plugin-update`)** — checks GitHub Releases once per interactive `agy` launch (skipping `agy -p`), auto-hides when up to date, and renders a 2-line update command at its configured position when behind
+- `41.` 💻 **Antigravity 2.0 App version (`app-version`)** — installed Antigravity 2.0 desktop app version (`Agy 2.0 Version:` in text mode; auto-detected in both CLI and 2.0)
 
 ### Sorting Rules & Style Configuration
 
@@ -204,7 +206,7 @@ In Step 4 of the CLI wizard (or via the order import/export box in Antigravity 2
   - **Emoji icon style (`emoji`)**: Use an `e` prefix (e.g., `e1`, `e:quota`, case-insensitive) to replace text labels with the indicator's Emoji icon and a single space (e.g., `🔋 88%`), while keeping status values localized.
   - **Mix & Match**: Items can be styled independently (e.g., `e1, 15, e14, 30`); unformatted items default to text style.
 - **Percentage Bar Graph Merging & Separation**:
-  - For the five indicator pairs (`quota` `6`+`7`, `quota-weekly` `10`+`11`, `context-used` `16`+`17`, `token-count` `18`+`19`, `cache-hit` `20`+`21`), placing a numeric indicator **adjacent** to its corresponding bar graph (e.g., `6,7`) with matching styles automatically merges them under a single label and progress bar.
+  - For the six indicator pairs (`quota` `6`+`7`, `quota-weekly` `10`+`11`, `context-used` `16`+`17`, `token-count` `18`+`19`, `cache-hit` `20`+`21`, `cache-hit-total` `22`+`23`), placing a numeric indicator **adjacent** to its corresponding bar graph (e.g., `6,7`) with matching styles automatically merges them under a single label and progress bar.
   - When **separated** (by other indicators or newlines) or when styles conflict (one `text`, one `emoji`), each renders individually with its own label.
   - Default bar length is 10 blocks (`[████████░░]`, configurable via `ui.footer.barLength`), and reset time format is configurable via `ui.footer.timeFormat`.
 - **Line Wrapping & Spacing**:
@@ -228,7 +230,7 @@ In Step 4 of the CLI wizard (or via the order import/export box in Antigravity 2
 🤖 Orchestrator (Neon) │ Planner: Gemini 4 Neon (High) │ 📧 anandydy529@gmail.com │ 💎 Google AI Pro │ 🛡️ off
 🪪 Default │ Agent: working │ Subagents: 2 │ Outputs: 0 │ Queue: 0 │ BG: 0 │ Awaiting You: none
 
-Context Used: 18.5% [█░░░░░░░░░] │ Tokens: 47.4k / 256.0k [█░░░░░░░░░] │ Cache Hit: 94.4% [█████████░]
+Context Used: 18.5% [█░░░░░░░░░] │ Tokens: 47.4k / 256.0k [█░░░░░░░░░] │ Turn Cache Hit: 94.4% [█████████░]
 5-hr Available: 88% [████████░░] │ 5-hr Reset: 4h 50m │ 5-hr Reset Time: 15:50
 7-day Available: 78% [███████░░░] │ 7-day Reset: 4d 5h │ 7-day Reset Time: 2026/10/18 16:00
 
@@ -246,7 +248,7 @@ When a newer GitHub Release is available, `e:plugin-update` appends two standalo
 agy plugin install https://github.com/AndyAWD/antigravity-cli-statusline
 ```
 
-*(In Text style `36` / `plugin-update`, the first line renders as `⚠️ Statusline update available (current v2.2.0 → latest v2.2.1). Run to update:`.)*
+*(In Text style `40` / `plugin-update`, the first line renders as `⚠️ Statusline update available (current v2.2.0 → latest v2.2.1). Run to update:`.)*
 
 ## Contributing
 

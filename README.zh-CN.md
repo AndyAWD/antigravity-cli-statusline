@@ -6,7 +6,7 @@
 [![授权条款: MIT](https://img.shields.io/badge/授权条款-MIT-yellow.svg)](LICENSE)
 [![平台](https://img.shields.io/badge/平台-Windows%20%7C%20macOS%20%7C%20Linux-lightgrey.svg)]()
 
-专为 **Antigravity 命令行界面（`agy`）** 与 **Antigravity App（2.0，`v2.34.0+`）** 打造的双端实时遥测与状态栏插件（Plugin）——提供 39 项实时指标（人工智能模型与 Orchestrator 协调器实际底层模型追踪、当前对话标题、5 小时／7 日双轨额度、上下文令牌分解与提示缓存命中率、Git 状态、代理活动，以及 CLI 与 2.0 双端版本号），支持个别混搭文字（`text`）或表情符号（`emoji`）标签风格、在 Antigravity 2.0 以鼠标分列拖拽调序与换行（或在 CLI 通过 7 步骤问卷向导自定义），并内置 4 种语言（`zh-cn`、`zh-tw`、`us`、`jp`）。
+专为 **Antigravity 命令行界面（`agy`）** 与 **Antigravity App（2.0，`v2.34.0+`）** 打造的双端实时遥测与状态栏插件（Plugin）——提供 41 项实时指标（人工智能模型与 Orchestrator 协调器实际底层模型追踪、当前对话标题、5 小时／7 日双轨额度、上下文令牌分解与单轮／累计提示缓存命中率、Git 状态、代理活动，以及 CLI 与 2.0 双端版本号），支持个别混搭文字（`text`）或表情符号（`emoji`）标签风格、在 Antigravity 2.0 以鼠标分列拖拽调序与换行（或在 CLI 通过 7 步骤问卷向导自定义），并内置 4 种语言（`zh-cn`、`zh-tw`、`us`、`jp`）。
 
 全面跨平台支持 Windows、macOS 与 Linux，覆盖 Google Antigravity 的三大使用界面：Antigravity 命令行界面（`agy`）、Antigravity 集成开发环境（Integrated Development Environment）侧边栏，以及 Antigravity 2.0 桌面应用程序。
 
@@ -21,17 +21,17 @@
 ## 特色亮点
 
 1. **双端原生体验（Antigravity 2.0 可视化面板 ＋ CLI 终端）**：
-   - **Antigravity 2.0（MCP Apps）**：通过 `ui://statusline/app.html` 零依赖开箱即用（无需 `npm install`），提供右侧辅助面板与全页仪表板双视图，支持就地分列拖拽排版、5 大分类 39 项指标抽屉与实时数值预览、可折叠令牌分类明细（`tokenBreakdown`）堆叠条、自动跟随／固定对话切换、1 秒实时倒计时、旧版排序语法导入／导出，以及紧凑行不断开指标自动换行。
+   - **Antigravity 2.0（MCP Apps）**：通过 `ui://statusline/app.html` 零依赖开箱即用（无需 `npm install`），提供右侧辅助面板与全页仪表板双视图，支持就地分列拖拽排版、5 大分类 41 项指标抽屉与实时数值预览、可折叠令牌分类明细（`tokenBreakdown`）堆叠条、自动跟随／固定对话切换、1 秒实时倒计时、旧版排序语法导入／导出，以及紧凑行不断开指标自动换行。
    - **Antigravity CLI（`agy`）**：提供 7 步骤分页问卷向导、终端宽度感知智能折行与即时热更新。
-2. **39 项实时指标、4 种语言与双标签风格**：涵盖人工智能（Artificial Intelligence）模型状态（在 Orchestrator 模式下，`model-name` 保留外层包装模型名称，`active-model` 实时追踪 `规划者` 与 `执行者` 角色对应的实际底层模型，非协调器模式则一律以红色显示关闭）、应用程序接口（Application Programming Interface）配额（五小时与每周双轨额度，具备四层动态配额池归属解析与 60 秒过期宽限期实时倒计时重算）、上下文（Context）与令牌（Token）消耗及提示缓存命中率、交互队列、Git 版本控制状态、系统资源，以及同时跨平台检测的 Agy CLI 与 Agy 2.0 双端版本号；支持简体中文（`zh-cn`）、繁体中文（`zh-tw`）、英文（`us`）与日文（`jp`），并可为各指标独立切换**文字标签（`text`）**或**表情符号标签（`emoji`）**。
-3. **灵活百分比长条图（支持合并与分开显示）**：针对五小时额度、每周额度、上下文用量、令牌数与缓存命中率提供默认 10 格视觉长条图（`[████████░░]`）；数值与长条图相邻且样式一致时自动合并为单一标签，未相邻或样式不同时则各自独立显示。
+2. **41 项实时指标、4 种语言与双标签风格**：涵盖人工智能（Artificial Intelligence）模型状态（在 Orchestrator 模式下，`model-name` 保留外层包装模型名称，`active-model` 实时追踪 `规划者` 与 `执行者` 角色对应的实际底层模型，非协调器模式则一律以红色显示关闭）、应用程序接口（Application Programming Interface）配额（五小时与每周双轨额度，具备四层动态配额池归属解析与 60 秒过期宽限期实时倒计时重算）、上下文（Context）与令牌（Token）消耗及单轮／累计提示缓存命中率、交互队列、Git 版本控制状态、系统资源，以及同时跨平台检测的 Agy CLI 与 Agy 2.0 双端版本号；支持简体中文（`zh-cn`）、繁体中文（`zh-tw`）、英文（`us`）与日文（`jp`），并可为各指标独立切换**文字标签（`text`）**或**表情符号标签（`emoji`）**。
+3. **灵活百分比长条图（支持合并与分开显示）**：针对五小时额度、每周额度、上下文用量、令牌数、单轮缓存命中率与累计缓存命中率提供默认 10 格视觉长条图（`[████████░░]`）；数值与长条图相邻且样式一致时自动合并为单一标签，未相邻或样式不同时则各自独立显示。
 4. **自定义排序与双轨换行机制**：支持以 1 起算数字序号或英文标识码（Identifier）排序、个别样式前缀（`t` / `e`）、`n` 强制换行、`n,n` 空白分隔行，并依终端或 2.0 面板宽度自动整组折行。
 5. **24-bit 四阶动态色彩与品牌识别色**：依据配额剩余比例或上下文消耗程度动态切换 4 个色阶（`#57caff` 蓝色 `100~75%`、`#5cdb6d` 绿色 `74~50%`、`#ffd427` 黄色 `49~25%`、`#ff7daf` 粉红色 `24~0%`），并为各人工智能模型家族应用专属品牌识别色。
 6. **跨端配置同步、智能挂钩维护与安全边界**：
    - CLI 与 2.0 共用 4 层上下文上限计算、Language Server RPC 遥测解析与配置／挂钩部署核心，并强化严格内容安全策略（CSP）与工作区路径白名单。
    - 在 Antigravity 2.0 首次打开会自动继承既有 CLI `settings.json` 排版，并提供“仅应用至 2.0 面板”与“同步应用至 2.0 ＋ CLI”双保存模式；同步至 CLI 时会自动更新过旧或哈希不同步的既有 CLI 挂钩脚本（不覆盖既有 `statusLine` 命令，对已同步、更新版本或未安装状态保持跳过）。
    - CLI 端同步命令行界面专属、全局与项目三层 `settings.json` 及 `trusted_hooks.json`，内置 macOS/Linux NVM 绝对路径解析与 Windows UTF-8 字节顺序标记（Byte Order Mark）自动剥除机制。
-7. **非侵入式版本更新检查**：当 `ui.footer.items` 启用 `plugin-update`（`#38`）时，每次启动交互式 `agy` 检查一次 GitHub Releases（跳过 `agy -p`），无更新自动隐藏并修剪首尾纯空白行，离线时沿用缓存版本比对，落后时在配置位置独立显示两行本地化更新命令提醒（表情符号模式精简显示 `🆕 vX → vY`），与仅显示状态栏版本号的 `plugin-version`（`#37`）完全解耦；随时可运行 `diagnose-statusline.mjs` 检查插件与挂钩版本一致性。
+7. **非侵入式版本更新检查**：当 `ui.footer.items` 启用 `plugin-update`（`#40`）时，每次启动交互式 `agy` 检查一次 GitHub Releases（跳过 `agy -p`），无更新自动隐藏并修剪首尾纯空白行，离线时沿用缓存版本比对，落后时在配置位置独立显示两行本地化更新命令提醒（表情符号模式精简显示 `🆕 vX → vY`），与仅显示状态栏版本号的 `plugin-version`（`#39`）完全解耦；随时可运行 `diagnose-statusline.mjs` 检查插件与挂钩版本一致性。
 
 ## 如何安装
 
@@ -165,35 +165,37 @@ antigravity-cli-statusline/
 - `14.` 💎 **当前订阅计划等级（`plan-tier`）**：当前账号的订阅等级
 - `15.` 📧 **账号电子邮件（`account-email`）**：当前登录的账号邮箱
 
-**3. 上下文与令牌（6 项）**
+**3. 上下文与令牌（8 项）**
 - `16.` 🧠 **当前对话已消耗的上下文用量比例（`context-used`）**：上下文窗口已消耗百分比
 - `17.` 🧠 **上下文用量长条图（`context-used-bar`）**：10 格上下文消耗长条图（`[█░░░░░░░░░]`）
 - `18.` 💰 **当前会话（Session）消耗的精确令牌数量（`token-count`）**：当前对话累计令牌数
 - `19.` 💰 **令牌数长条图（`token-count-bar`）**：10 格令牌消耗长条图（`[█░░░░░░░░░]`）
-- `20.` 🎯 **提示缓存命中率（`cache-hit`）**：最新一轮提示缓存命中率百分比（`cacheRead / (input + cacheRead + cacheCreation)`），搭配四阶配色（无数据时灰色显示 `--`）
-- `21.` 🎯 **缓存命中长条图（`cache-hit-bar`）**：10 格缓存命中率长条图（`[█████████░]`）
+- `20.` 🎯 **单轮提示缓存命中率（`cache-hit`）**：最新一轮提示缓存命中率百分比（`cacheRead / (input + cacheRead + cacheCreation)`），搭配四阶配色（无数据时灰色显示 `--`）
+- `21.` 🎯 **单轮缓存命中长条图（`cache-hit-bar`）**：10 格单轮缓存命中率长条图（`[█████████░]`）
+- `22.` 📊 **全对话累计提示缓存命中率（`cache-hit-total`）**：全对话累计提示缓存命中率百分比（`sum(cacheRead) / sum(input + cacheRead + cacheCreation)`），搭配四阶配色（无数据时灰色显示 `--`）
+- `23.` 📊 **累计缓存命中长条图（`cache-hit-total-bar`）**：10 格累计缓存命中率长条图（`[█████████░]`）
 
 **4. 工作区与版本控制（5 项）**
-- `22.` 📁 **当前工作区项目短路径（`project-path`）**：工作区文件夹名称
-- `23.` 📍 **当前工作区项目完整路径（`project-full-path`）**：工作区绝对路径
-- `24.` 🔀 **当前工作区项目的 Git 分支（`git-branch`）**：当前所在的 Git 分支名称
-- `25.` 🔍 **工作区是否有未提交变更（`vcs-dirty`）**：`未提交 / 无变更`
-- `26.` 🗃️ **版本控制类型（`vcs-type`）**：`git / jj / fig`
+- `24.` 📁 **当前工作区项目短路径（`project-path`）**：工作区文件夹名称
+- `25.` 📍 **当前工作区项目完整路径（`project-full-path`）**：工作区绝对路径
+- `26.` 🔀 **当前工作区项目的 Git 分支（`git-branch`）**：当前所在的 Git 分支名称
+- `27.` 🔍 **工作区是否有未提交变更（`vcs-dirty`）**：`未提交 / 无变更`
+- `28.` 🗃️ **版本控制类型（`vcs-type`）**：`git / jj / fig`
 
 **5. 系统状态与后台任务（13 项）**
-- `27.` 💾 **命令行界面进程所消耗的随机存取内存量（`memory-usage`）**：`agy` 进程占用的内存大小
-- `28.` 🚀 **Antigravity 命令行界面版本号（`cli-version`）**：已安装的 `agy` 命令行界面版本（文字模式标签为 `Agy CLI 版本:`；在 CLI 与 2.0 均会自动检测显示）
-- `29.` 💬 **当前对话标识码前 8 位（`conversation-id`）**：供调试定位使用
-- `30.` 📝 **当前对话标题（`conversation-title`）**：当前对话的自动生成或自定义标题（文字模式标签为 `对话标题:`；尚未命名时显示灰色 `无`）
-- `31.` 🛡️ **沙箱模式状态（`sandbox-status`）**：`off / on (net) / on (no-net)`
-- `32.` 🔔 **是否有等你响应的工具确认对话框（`tool-confirmation`）**：提示是否有工具正在等待用户确认
-- `33.` 📥 **队列中待处理的用户输入数（`pending-input`）**：排队等待执行的用户输入数量
-- `34.` 🔄 **进行中的后台任务数（`background-tasks`）**：运行中的后台进程数量
-- `35.` 👥 **活跃子代理数（`subagents`）**：运行中的子代理数量
-- `36.` 📄 **本次对话人工智能累计产出的文件数量（`artifacts`）**：本次对话产出的 Artifacts 数量
-- `37.` 🧩 **状态栏版本号（`plugin-version`）**：仅显示已安装的 `antigravity-cli-statusline` 版本号（文字模式标签为 `状态栏版本:`；不触发更新检查或提醒）
-- `38.` 🆕 **状态栏新版本更新提醒（`plugin-update`）**：在每次启动交互式 `agy` 时检查一次 GitHub Releases（跳过 `agy -p`），无更新自动隐藏，有新版时在排定位置显示两行更新提醒
-- `39.` 💻 **Antigravity 2.0 应用程序版本号（`app-version`）**：已安装的 Antigravity 2.0 桌面应用程序版本号（文字模式标签为 `Agy 2.0 版本:`；在 CLI 与 2.0 均会自动检测显示）
+- `29.` 💾 **命令行界面进程所消耗的随机存取内存量（`memory-usage`）**：`agy` 进程占用的内存大小
+- `30.` 🚀 **Antigravity 命令行界面版本号（`cli-version`）**：已安装的 `agy` 命令行界面版本（文字模式标签为 `Agy CLI 版本:`；在 CLI 与 2.0 均会自动检测显示）
+- `31.` 💬 **当前对话标识码前 8 位（`conversation-id`）**：供调试定位使用
+- `32.` 📝 **当前对话标题（`conversation-title`）**：当前对话的自动生成或自定义标题（文字模式标签为 `对话标题:`；尚未命名时显示灰色 `无`）
+- `33.` 🛡️ **沙箱模式状态（`sandbox-status`）**：`off / on (net) / on (no-net)`
+- `34.` 🔔 **是否有等你响应的工具确认对话框（`tool-confirmation`）**：提示是否有工具正在等待用户确认
+- `35.` 📥 **队列中待处理的用户输入数（`pending-input`）**：排队等待执行的用户输入数量
+- `36.` 🔄 **进行中的后台任务数（`background-tasks`）**：运行中的后台进程数量
+- `37.` 👥 **活跃子代理数（`subagents`）**：运行中的子代理数量
+- `38.` 📄 **本次对话人工智能累计产出的文件数量（`artifacts`）**：本次对话产出的 Artifacts 数量
+- `39.` 🧩 **状态栏版本号（`plugin-version`）**：仅显示已安装的 `antigravity-cli-statusline` 版本号（文字模式标签为 `状态栏版本:`；不触发更新检查或提醒）
+- `40.` 🆕 **状态栏新版本更新提醒（`plugin-update`）**：在每次启动交互式 `agy` 时检查一次 GitHub Releases（跳过 `agy -p`），无更新自动隐藏，有新版时在排定位置显示两行更新提醒
+- `41.` 💻 **Antigravity 2.0 应用程序版本号（`app-version`）**：已安装的 Antigravity 2.0 桌面应用程序版本号（文字模式标签为 `Agy 2.0 版本:`；在 CLI 与 2.0 均会自动检测显示）
 
 ### 排序规则与样式设置
 
@@ -204,7 +206,7 @@ antigravity-cli-statusline/
   - **表情符号样式（`emoji`）**：使用 `e` 前缀（如 `e1`、`e:quota`，大小写不分），将文字标签替换为表情符号加单一空格（例如 `🔋 88%`），状态值仍保持多语言显示。
   - **个别混搭**：各指标可独立指定样式（例如 `e1, 15, e14, 30`），未指定者默认文字样式。
 - **百分比长条图合并与分开机制**：
-  - 针对五组指标配对（`quota` `6`+`7`、`quota-weekly` `10`+`11`、`context-used` `16`+`17`、`token-count` `18`+`19`、`cache-hit` `20`+`21`），当数值指标与长条图**相邻排列**（如 `6,7`）且样式一致时，自动合并为单一标签与进度条。
+  - 针对六组指标配对（`quota` `6`+`7`、`quota-weekly` `10`+`11`、`context-used` `16`+`17`、`token-count` `18`+`19`、`cache-hit` `20`+`21`、`cache-hit-total` `22`+`23`），当数值指标与长条图**相邻排列**（如 `6,7`）且样式一致时，自动合并为单一标签与进度条。
   - 若两者**未相邻**（中间隔有其他指标或换行）或样式冲突（一为 `text`、一为 `emoji`）时，则各自以独立标签分开显示。
   - 长条图默认长度为 10 格（`[████████░░]`，可通过 `ui.footer.barLength` 自定义），绝对重置时间格式可通过 `ui.footer.timeFormat` 设置。
 - **换行与分区间隔**：
@@ -228,7 +230,7 @@ antigravity-cli-statusline/
 🤖 Orchestrator (Neon) │ 规划者: Gemini 4 Neon (High) │ 📧 anandydy529@gmail.com │ 💎 Google AI Pro │ 🛡️ 关闭
 🪪 Default │ 代理状态: 执行中 │ 子代理: 2 │ 产出文件: 0 │ 待处理输入: 0 │ 后台任务: 0 │ 工具待确认: 无
 
-上下文用量: 18.5% [█░░░░░░░░░] │ 令牌数: 47.4k / 256.0k [█░░░░░░░░░] │ 缓存命中: 94.4% [█████████░]
+上下文用量: 18.5% [█░░░░░░░░░] │ 令牌数: 47.4k / 256.0k [█░░░░░░░░░] │ 单轮缓存命中: 94.4% [█████████░]
 五小时可用: 88% [████████░░] │ 五小时倒数: 4h 50m │ 五小时重置: 15:50
 七日内可用: 78% [███████░░░] │ 七日内倒数: 4d 5h │ 七日内重置: 2026/10/18 16:00
 
@@ -239,14 +241,14 @@ antigravity-cli-statusline/
 💾 279MB │ Agy CLI 版本: v1.5.10 │ Agy 2.0 版本: v2.34.0 │ 状态栏版本: v2.2.1
 ```
 
-当启用 `plugin-update`（`#36`）且检测到较新的 GitHub Release 时，会在配置的位置独立显示两行更新提醒（在终端执行 `agy plugin install` 后版本即追平并自动消除提醒；如需同步过旧的 CLI 挂钩脚本，可在 Antigravity 2.0 点击“同步应用至 2.0 ＋ CLI”或在 CLI 重跑 `/antigravity-cli-statusline:agy-cli-statusline`，也可运行 `node skills/agy-cli-statusline/scripts/diagnose-statusline.mjs` 检查版本号差异）：
+当启用 `plugin-update`（`#40`）且检测到较新的 GitHub Release 时，会在配置的位置独立显示两行更新提醒（在终端执行 `agy plugin install` 后版本即追平并自动消除提醒；如需同步过旧的 CLI 挂钩脚本，可在 Antigravity 2.0 点击“同步应用至 2.0 ＋ CLI”或在 CLI 重跑 `/antigravity-cli-statusline:agy-cli-statusline`，也可运行 `node skills/agy-cli-statusline/scripts/diagnose-statusline.mjs` 检查版本号差异）：
 
 ```text
 ⚠️ 状态栏有新版本可用（当前 v2.2.0 → 最新 v2.2.1），请执行以下命令更新：
 agy plugin install https://github.com/AndyAWD/antigravity-cli-statusline
 ```
 
-采用表情符号样式（`e36` / `e:plugin-update`）时，第一行会精简显示为 `🆕 v2.2.0 → v2.2.1` 并搭配第二行独立更新命令；若版本已是最新则自动隐藏并修剪首尾纯空白行。
+采用表情符号样式（`e40` / `e:plugin-update`）时，第一行会精简显示为 `🆕 v2.2.0 → v2.2.1` 并搭配第二行独立更新命令；若版本已是最新则自动隐藏并修剪首尾纯空白行。
 
 ## 贡献指南
 
