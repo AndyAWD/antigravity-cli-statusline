@@ -20,6 +20,7 @@ import {
   isSameUsageSnapshot,
   mergeQuotaCacheSnapshots,
   mergeRuntimeTelemetry,
+  normalizeCumulativeUsage,
   parseAnnotationPbtxtTitle,
   parseHostPort,
   parseModelPools,
@@ -28,7 +29,8 @@ import {
   requestConversation
 } from '../../skills/agy-cli-statusline/scripts/lib/collectors/ls-rpc.mjs';
 import {
-  normalizeUsageSnapshot
+  normalizeUsageSnapshot,
+  resolveBestCumulativeUsage
 } from '../../skills/agy-cli-statusline/scripts/lib/collectors/context.mjs';
 import {
   sanitizeConversationId
@@ -77,9 +79,20 @@ async function fetchPaginatedRuntimeTelemetryAsync({
   requestFn = requestTrajectoryGeneratorMetadata
 }) {
   if (!conversationId) return { telemetry: null, notFound: false, rpcOk: false };
-  const cached = runtimeCursorCache.get(conversationId) || { nextOffset: 0, telemetry: null };
+  const cached = runtimeCursorCache.get(conversationId) || {
+    nextOffset: 0,
+    settledCount: 0,
+    settledCumulativeUsage: null,
+    telemetry: null
+  };
+  const canResumeSettled =
+    Number.isInteger(cached.settledCount) &&
+    cached.settledCount >= 0 &&
+    cached.settledCount === Math.max(0, Number(cached.nextOffset || 0) - 1);
   // 重讀最後一筆（nextOffset - 1），避免串流生成中只取得 maxContextTokens 後游標推進導致漏讀後續補齊的 usage 與 breakdown
-  const startOffset = cached.nextOffset > 0 ? cached.nextOffset - 1 : 0;
+  const startOffset = canResumeSettled
+    ? cached.settledCount
+    : (cached.nextOffset > 0 ? cached.nextOffset - 1 : 0);
   const paged = await fetchPaginatedTrajectoryMetadataAsync({
     port,
     csrfToken,
@@ -88,12 +101,19 @@ async function fetchPaginatedRuntimeTelemetryAsync({
     conversationId,
     startOffset,
     initialTelemetry: cached.telemetry || null,
+    initialSettledCount: canResumeSettled ? cached.settledCount : 0,
+    initialSettledCumulative: canResumeSettled ? cached.settledCumulativeUsage : null,
     requestFn
   });
 
   const nextOffset = Math.max(Number(cached.nextOffset || 0), Number(paged.nextOffset || 0));
   if (paged.telemetry || nextOffset > (cached.nextOffset || 0)) {
-    setRuntimeCursorCacheEntry(conversationId, { nextOffset, telemetry: paged.telemetry });
+    setRuntimeCursorCacheEntry(conversationId, {
+      nextOffset,
+      settledCount: Number.isInteger(paged.settledCount) ? paged.settledCount : (cached.settledCount || 0),
+      settledCumulativeUsage: paged.settledCumulativeUsage || cached.settledCumulativeUsage || null,
+      telemetry: paged.telemetry
+    });
   }
   return { telemetry: paged.telemetry, notFound: paged.notFound, rpcOk: paged.rpcOk };
 }
@@ -149,23 +169,46 @@ async function persistContextCacheEntryAsync(
       : (typeof prevTitleRaw === 'string' ? prevTitleRaw : '');
     const resolvedTitle = clearConversationTitle ? '' : (cleanTitle || prevTitle);
     const prevUsageUpdatedAt = Number(prevEntry?.usageUpdatedAt || 0) || 0;
+    const prevEventAt = Number(prevEntry?.usageEventAt || 0) || 0;
+    const incomingEventAt = Number(telemetry?.usageEventTimestampMs || telemetry?.usageEventAt || 0) || 0;
     let usageUpdatedAt = 0;
+    let usageEventAt = 0;
     if (hasUsefulTelemetry && hasPromptInputUsage(telemetry?.usage)) {
-      usageUpdatedAt = (!isSameUsageSnapshot(prevEntry?.usage, telemetry.usage) || !prevUsageUpdatedAt)
+      const sameUsage = isSameUsageSnapshot(prevEntry?.usage, telemetry.usage);
+      usageUpdatedAt = (!sameUsage || !prevUsageUpdatedAt)
         ? Date.now()
         : prevUsageUpdatedAt;
+      if (incomingEventAt > 0) {
+        usageEventAt = incomingEventAt;
+      } else if (sameUsage) {
+        usageEventAt = prevEventAt;
+      }
     } else if (hasPromptInputUsage(baseEntry.usage)) {
       usageUpdatedAt = prevUsageUpdatedAt || Number(prevEntry?.updatedAt || 0) || Date.now();
+      usageEventAt = prevEventAt;
     }
 
+    const cumulativeUsage = resolveBestCumulativeUsage({
+      lsCumulative: telemetry?.cumulativeUsage || null,
+      transcriptCumulative: prevEntry?.cumulativeUsage || null
+    });
+
     let persistedEntry = null;
-    if (!hasUsefulRuntimeTelemetry(baseEntry) && !resolvedTitle) {
+    if (!hasUsefulRuntimeTelemetry(baseEntry) && !resolvedTitle && !cumulativeUsage) {
       delete contexts[conversationId];
     } else {
-      const { usageUpdatedAt: _ignoredPrevUsageTs, ...cleanBaseEntry } = baseEntry;
+      const {
+        usageUpdatedAt: _ignoredPrevUsageTs,
+        usageEventAt: _ignoredPrevEventTs,
+        usageEventTimestampMs: _ignoredRuntimeEventTs,
+        cumulativeUsage: _ignoredPrevCumulative,
+        ...cleanBaseEntry
+      } = baseEntry;
       persistedEntry = {
         ...cleanBaseEntry,
         ...(usageUpdatedAt > 0 ? { usageUpdatedAt } : {}),
+        ...(usageEventAt > 0 ? { usageEventAt } : {}),
+        ...(cumulativeUsage ? { cumulativeUsage } : {}),
         ...(resolvedTitle ? { conversationTitle: resolvedTitle } : {}),
         updatedAt: Date.now()
       };
@@ -333,7 +376,12 @@ async function readCliCtxTelemetryFallbackAsync(homeDir, conversationId) {
   const detailedInputTotal = detailedUsage
     ? (detailedUsage.inputTokens + detailedUsage.cacheReadTokens + detailedUsage.cacheCreationTokens)
     : 0;
-  if (totalIn <= 0 && maxCtx <= 0 && detailedInputTotal <= 0) return null;
+  const cliCumulativeUsage = resolveBestCumulativeUsage({
+    lsCumulative: normalizeCumulativeUsage(cliCtx.runtime_cumulative_usage),
+    transcriptCumulative: normalizeCumulativeUsage(cliCtx.transcript_cumulative?.cumulativeUsage),
+    metaCumulative: normalizeCumulativeUsage(cliCtx.current_usage_cumulative)
+  });
+  if (totalIn <= 0 && maxCtx <= 0 && detailedInputTotal <= 0 && !cliCumulativeUsage) return null;
 
   return {
     maxContextTokens: maxCtx,
@@ -352,6 +400,8 @@ async function readCliCtxTelemetryFallbackAsync(homeDir, conversationId) {
       : null),
     hasCacheBreakdown: Boolean(detailedUsage),
     usageUpdatedAt: detailedUsage ? detailedUsageTs : 0,
+    usageEventAt: useRuntimeUsage ? (Number(cliCtx.runtime_usage_event_at || 0) || 0) : 0,
+    ...(cliCumulativeUsage ? { cumulativeUsage: cliCumulativeUsage } : {}),
     tokenBreakdown: [],
     contextWindowSize: Number(cliCtx.context_window_size || 0) || 0
   };
@@ -668,10 +718,20 @@ export async function collectLsTelemetryAsync({
     runtimeTelemetry = {
       ...filled,
       ...(cachedContextEntry.usageUpdatedAt && !runtimeTelemetry.usageUpdatedAt ? { usageUpdatedAt: cachedContextEntry.usageUpdatedAt } : {}),
+      ...(cachedContextEntry.usageEventAt && !runtimeTelemetry.usageEventAt && !runtimeTelemetry.usageEventTimestampMs ? { usageEventAt: cachedContextEntry.usageEventAt } : {}),
       ...(runtimeTelemetry.contextWindowSize ? { contextWindowSize: runtimeTelemetry.contextWindowSize } : {})
     };
-    const curCursor = runtimeCursorCache.get(conversationId) || { nextOffset: 0, telemetry: null };
-    setRuntimeCursorCacheEntry(conversationId, { nextOffset: curCursor.nextOffset, telemetry: runtimeTelemetry });
+    const curCursor = runtimeCursorCache.get(conversationId) || {
+      nextOffset: 0,
+      settledCount: 0,
+      settledCumulativeUsage: null,
+      telemetry: null
+    };
+    setRuntimeCursorCacheEntry(conversationId, {
+      ...curCursor,
+      nextOffset: curCursor.nextOffset,
+      telemetry: runtimeTelemetry
+    });
   }
 
   let runtimeTelemetrySource = runtimeTelemetry ? (runtimeRpcSucceeded ? 'live' : 'memory_cache') : 'none';
@@ -694,11 +754,17 @@ export async function collectLsTelemetryAsync({
     } else if (!hasPromptInputUsage(runtimeTelemetry.usage)) {
       const cliFallback = await readCliCtxTelemetryFallbackAsync(homeDir, conversationId);
       if (cliFallback?.hasCacheBreakdown && hasPromptInputUsage(cliFallback.usage)) {
+        const mergedCum = resolveBestCumulativeUsage({
+          lsCumulative: runtimeTelemetry.cumulativeUsage,
+          transcriptCumulative: cliFallback.cumulativeUsage
+        });
         runtimeTelemetry = {
           ...runtimeTelemetry,
           usage: cliFallback.usage,
           hasCacheBreakdown: true,
-          usageUpdatedAt: cliFallback.usageUpdatedAt || 0
+          usageUpdatedAt: cliFallback.usageUpdatedAt || 0,
+          ...(cliFallback.usageEventAt ? { usageEventAt: cliFallback.usageEventAt } : {}),
+          ...(mergedCum ? { cumulativeUsage: mergedCum } : {})
         };
       }
     }

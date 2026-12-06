@@ -5,8 +5,14 @@ import { DEFAULT_COMPACTION_THRESHOLD, STEP_UP_INTERMEDIATE_THRESHOLD } from '..
 import { readJsonSafeAsync, writeFileAndVerifyNoBOM } from '../core/fs-utils.mjs';
 import { normalizeModelName, sanitizeConversationId } from '../core/normalize.mjs';
 import { withTimeout } from '../core/process-utils.mjs';
-import { isSameUsageSnapshot, normalizeRawUsageFields } from './ls-rpc.mjs';
-import { readLatestTranscriptUsageAsync } from './runtime-model.mjs';
+import {
+  addUsageToCumulative,
+  isSameTurnUsage,
+  isSameUsageSnapshot,
+  normalizeCumulativeUsage,
+  normalizeRawUsageFields
+} from './ls-rpc.mjs';
+import { readLatestTranscriptUsageAsync, readTranscriptCumulativeUsageAsync } from './runtime-model.mjs';
 
 let stateWriteQueue = Promise.resolve();
 let ctxWriteQueue = Promise.resolve();
@@ -324,6 +330,105 @@ export function computeCacheHitRatePure(usage) {
   };
 }
 
+/**
+ * 純函式：綜合逐字稿因果歷史、同基準事件時間與落盤時間（含整秒截斷上界校正），仲裁應優先採用逐字稿或磁碟快取用量。
+ * @param {object} [params={}]
+ * @returns {boolean}
+ */
+export function shouldPreferTranscriptUsage({
+  transcriptUsage,
+  transcriptEventTs = 0,
+  transcriptCompletedAtMs = 0,
+  transcriptEarlierUsages = [],
+  cacheUsage,
+  cacheEventTs = 0,
+  cacheUpdatedAtMs = 0,
+  preferTranscriptOnTie = false
+} = {}) {
+  const normTr = normalizeUsageSnapshot(transcriptUsage);
+  const normCache = normalizeUsageSnapshot(cacheUsage);
+  if (!normTr) return false;
+  if (!normCache) return true;
+
+  if (isSameTurnUsage(normTr, normCache)) {
+    return false;
+  }
+
+  if (
+    Array.isArray(transcriptEarlierUsages) &&
+    transcriptEarlierUsages.some(prev => isSameTurnUsage(prev, normCache))
+  ) {
+    return true;
+  }
+
+  const safeTrEventTs = Number(transcriptEventTs || 0) || 0;
+  const safeCacheEventTs = Number(cacheEventTs || 0) || 0;
+  if (safeCacheEventTs > 0 && safeTrEventTs > 0) {
+    const effectiveTrEventTs = (safeTrEventTs % 1000 === 0 && safeCacheEventTs % 1000 !== 0)
+      ? safeTrEventTs + 999
+      : safeTrEventTs;
+    return preferTranscriptOnTie
+      ? (effectiveTrEventTs >= safeCacheEventTs)
+      : (effectiveTrEventTs > safeCacheEventTs);
+  }
+
+  const safeTrCompletedTs = Number(transcriptCompletedAtMs || 0) || 0;
+  const safeCacheUpdatedTs = Number(cacheUpdatedAtMs || 0) || 0;
+  const baseTrTs = Math.max(safeTrEventTs, safeTrCompletedTs);
+  if (baseTrTs <= 0) return false;
+  if (safeCacheUpdatedTs <= 0) return true;
+
+  const effectiveTrTs = (baseTrTs % 1000 === 0 && safeCacheUpdatedTs % 1000 !== 0)
+    ? baseTrTs + 999
+    : baseTrTs;
+  return preferTranscriptOnTie
+    ? (effectiveTrTs >= safeCacheUpdatedTs)
+    : (effectiveTrTs > safeCacheUpdatedTs);
+}
+
+/**
+ * 純函式：以單調性多源仲裁選出最完整的全對話累計權杖統計。
+ * 順序：即時 LS 輪數不落後時優先；否則依 turnCount 最大 → 總提示輸入權杖最大 → 來源優先序 ls > transcript > meta。
+ * @param {{ lsCumulative?: unknown, transcriptCumulative?: unknown, metaCumulative?: unknown, isLiveLs?: boolean }} [params={}]
+ * @returns {object|null}
+ */
+export function resolveBestCumulativeUsage({
+  lsCumulative = null,
+  transcriptCumulative = null,
+  metaCumulative = null,
+  isLiveLs = false
+} = {}) {
+  const lsNorm = normalizeCumulativeUsage(lsCumulative);
+  const trNorm = normalizeCumulativeUsage(transcriptCumulative);
+  const metaNorm = normalizeCumulativeUsage(metaCumulative);
+
+  if (isLiveLs && lsNorm && lsNorm.turnCount >= (trNorm?.turnCount || 0)) {
+    return lsNorm;
+  }
+
+  const candidates = [
+    lsNorm ? { usage: lsNorm, rank: 3 } : null,
+    trNorm ? { usage: trNorm, rank: 2 } : null,
+    metaNorm ? { usage: metaNorm, rank: 1 } : null
+  ].filter(Boolean);
+
+  if (candidates.length === 0) return null;
+
+  candidates.sort((a, b) => {
+    if (b.usage.turnCount !== a.usage.turnCount) {
+      return b.usage.turnCount - a.usage.turnCount;
+    }
+    const aPrompt = a.usage.inputTokens + a.usage.cacheReadTokens + a.usage.cacheCreationTokens;
+    const bPrompt = b.usage.inputTokens + b.usage.cacheReadTokens + b.usage.cacheCreationTokens;
+    if (bPrompt !== aPrompt) {
+      return bPrompt - aPrompt;
+    }
+    return b.rank - a.rank;
+  });
+
+  return candidates[0].usage;
+}
+
 function updateCtxCacheAsync(ctxCachePath, patch) {
   ctxWriteQueue = ctxWriteQueue.then(async () => {
     try {
@@ -393,9 +498,13 @@ export async function calculateContextUsageAsync(meta, conversationId, settings 
   }
 
   let resolvedUsage = metaCurrentUsage;
-  if (metaCurrentUsage && (!isSameUsageSnapshot(cachedCtx?.current_usage, metaCurrentUsage) || !cachedCtx?.current_usage_updated_at)) {
+  const hasNewMetaTurn = Boolean(metaCurrentUsage && !isSameUsageSnapshot(cachedCtx?.current_usage, metaCurrentUsage));
+  if (metaCurrentUsage && (hasNewMetaTurn || !cachedCtx?.current_usage_updated_at)) {
     ctxPatch.current_usage = metaCurrentUsage;
     ctxPatch.current_usage_updated_at = Date.now();
+  }
+  if (metaCurrentUsage && (hasNewMetaTurn || !cachedCtx?.current_usage_cumulative)) {
+    ctxPatch.current_usage_cumulative = addUsageToCumulative(cachedCtx?.current_usage_cumulative, metaCurrentUsage);
   }
 
   if (Object.keys(ctxPatch).length > 0) {
@@ -407,6 +516,7 @@ export async function calculateContextUsageAsync(meta, conversationId, settings 
     const cachedMetaTs = cachedMetaUsage ? (Number(cachedCtx?.current_usage_updated_at || 0) || 0) : 0;
     const cachedRuntimeUsage = normalizeUsageSnapshot(cachedCtx?.runtime_usage);
     const cachedRuntimeTs = cachedRuntimeUsage ? (Number(cachedCtx?.runtime_usage_updated_at || 0) || 0) : 0;
+    const cachedRuntimeEventTs = cachedRuntimeUsage ? (Number(cachedCtx?.runtime_usage_event_at || 0) || 0) : 0;
 
     const hasExplicitTranscriptPath = typeof meta?.transcript_path === 'string' && meta.transcript_path.trim().length > 0;
     let transcriptUsage = null;
@@ -422,17 +532,87 @@ export async function calculateContextUsageAsync(meta, conversationId, settings 
       );
     }
 
-    const latestCacheTs = Math.max(cachedMetaTs, cachedRuntimeTs);
-    if (transcriptUsage && (!cachedMetaUsage && !cachedRuntimeUsage || Number(transcriptUsage.timestampMs || 0) >= latestCacheTs)) {
-      resolvedUsage = transcriptUsage;
-    } else if (cachedMetaUsage && cachedRuntimeUsage) {
-      resolvedUsage = cachedRuntimeTs > cachedMetaTs ? cachedRuntimeUsage : cachedMetaUsage;
+    const earlierUsages = Array.isArray(transcriptUsage?.earlierUsages) ? transcriptUsage.earlierUsages : [];
+    const isSupersededByTranscript = (u) => Boolean(
+      u &&
+      transcriptUsage &&
+      !isSameTurnUsage(transcriptUsage, u) &&
+      earlierUsages.some(prev => isSameTurnUsage(prev, u))
+    );
+
+    const metaCand = cachedMetaUsage
+      ? { usage: cachedMetaUsage, updatedAtMs: cachedMetaTs, eventTs: 0 }
+      : null;
+    const runtimeCand = cachedRuntimeUsage
+      ? { usage: cachedRuntimeUsage, updatedAtMs: cachedRuntimeTs, eventTs: cachedRuntimeEventTs }
+      : null;
+
+    let bestCache = null;
+    if (metaCand && runtimeCand) {
+      const metaSup = isSupersededByTranscript(metaCand.usage);
+      const runtimeSup = isSupersededByTranscript(runtimeCand.usage);
+      if (metaSup !== runtimeSup) {
+        bestCache = metaSup ? runtimeCand : metaCand;
+      } else {
+        bestCache = cachedRuntimeTs > cachedMetaTs ? runtimeCand : metaCand;
+      }
     } else {
-      resolvedUsage = cachedMetaUsage || cachedRuntimeUsage || transcriptUsage || null;
+      bestCache = metaCand || runtimeCand;
     }
+
+    const preferTranscript = shouldPreferTranscriptUsage({
+      transcriptUsage,
+      transcriptEventTs: Number(transcriptUsage?.timestampMs || 0) || 0,
+      transcriptCompletedAtMs: Number(transcriptUsage?.completedAtMs || 0) || 0,
+      transcriptEarlierUsages: earlierUsages,
+      cacheUsage: bestCache?.usage || null,
+      cacheEventTs: bestCache?.eventTs || 0,
+      cacheUpdatedAtMs: bestCache?.updatedAtMs || 0,
+      preferTranscriptOnTie: true
+    });
+
+    resolvedUsage = preferTranscript
+      ? transcriptUsage
+      : (bestCache?.usage || transcriptUsage || null);
   }
 
   const cacheHit = computeCacheHitRatePure(resolvedUsage);
+
+  let resolvedCumulativeUsage = null;
+  let cacheHitTotal = computeCacheHitRatePure(null);
+  if (options?.includeCumulativeCacheHit === true) {
+    const hasExplicitTranscriptPath = typeof meta?.transcript_path === 'string' && meta.transcript_path.trim().length > 0;
+    let trCumRes = null;
+    if (hasExplicitTranscriptPath || (safeConvId && safeConvId !== 'default')) {
+      trCumRes = await withTimeout(
+        readTranscriptCumulativeUsageAsync({
+          meta,
+          conversationId: safeConvId === 'default' ? '' : safeConvId,
+          homeDir,
+          prevState: cachedCtx?.transcript_cumulative || null
+        }),
+        220,
+        null
+      );
+      if (trCumRes?.changed && trCumRes.byteOffset > 0) {
+        await updateCtxCacheAsync(ctxCachePath, {
+          transcript_cumulative: {
+            path: trCumRes.path,
+            byteOffset: trCumRes.byteOffset,
+            settledCumulativeUsage: trCumRes.settledCumulativeUsage,
+            cumulativeUsage: trCumRes.cumulativeUsage
+          }
+        });
+      }
+    }
+
+    resolvedCumulativeUsage = resolveBestCumulativeUsage({
+      lsCumulative: cachedCtx?.runtime_cumulative_usage || null,
+      transcriptCumulative: trCumRes?.cumulativeUsage || cachedCtx?.transcript_cumulative?.cumulativeUsage || null,
+      metaCumulative: ctxPatch.current_usage_cumulative || cachedCtx?.current_usage_cumulative || null
+    });
+    cacheHitTotal = computeCacheHitRatePure(resolvedCumulativeUsage);
+  }
 
   const currentModelKeys = extractModelCandidateKeys(meta);
   const catalogEntry = resolveCatalogEntry(currentModelKeys, cache?.modelLimits);
@@ -507,6 +687,8 @@ export async function calculateContextUsageAsync(meta, conversationId, settings 
     cacheReadTokens: cacheHit.cacheReadTokens,
     uncachedInputTokens: cacheHit.uncachedInputTokens,
     cacheCreationTokens: cacheHit.cacheCreationTokens,
-    cacheTotalPromptTokens: cacheHit.totalPromptInput
+    cacheTotalPromptTokens: cacheHit.totalPromptInput,
+    cacheHitTotalRatePct: cacheHitTotal.cacheHitRatePct,
+    cumulativeUsage: resolvedCumulativeUsage
   };
 }

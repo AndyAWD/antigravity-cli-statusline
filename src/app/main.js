@@ -245,7 +245,8 @@ function applyIncomingSnapshot(snap) {
     usage: incomingUsage || prev?.usage || null,
     totalInput: Number(ctx.totalInput || 0) || prev?.totalInput || 0,
     effectiveCeiling: Number(ctx.effectiveCeiling || 0) || prev?.effectiveCeiling || 0,
-    cacheHitRate: typeof ctx.cacheHitRate === 'number' ? ctx.cacheHitRate : (prev?.cacheHitRate ?? null)
+    cacheHitRate: typeof ctx.cacheHitRate === 'number' ? ctx.cacheHitRate : (prev?.cacheHitRate ?? null),
+    cacheHitTotalRate: typeof ctx.cacheHitTotalRate === 'number' ? ctx.cacheHitTotalRate : (prev?.cacheHitTotalRate ?? null)
   });
   if (state.lastContextByConv.size > MAX_REMEMBERED_CONTEXTS) {
     const oldestKey = state.lastContextByConv.keys().next().value;
@@ -873,6 +874,9 @@ function renderMonitorView(root, snap, t) {
         else if (g.key === 'quota' || g.key === 'quota-bar' || g.key === 'quota+bar') barPct = snap.quotas.shortTerm.remainingPct;
         else if (g.key.startsWith('context-used')) barPct = snap.context.usedPct;
         else if (g.key.startsWith('token-count')) barPct = snap.context.tokenPct ?? snap.context.usedPct;
+        else if (g.key.startsWith('cache-hit-total') && typeof snap.context?.cacheHitTotalRate === 'number') {
+          barPct = snap.context.cacheHitTotalRate;
+        }
         else if (g.key.startsWith('cache-hit') && typeof snap.context?.cacheHitRate === 'number') {
           barPct = snap.context.cacheHitRate;
         }

@@ -416,12 +416,15 @@ async function main() {
     const needsCacheHitRate = footerItems.some(
       item => typeof item === 'string' && item.startsWith('cache-hit')
     );
+    const needsCacheHitTotal = footerItems.some(
+      item => typeof item === 'string' && item.startsWith('cache-hit-total')
+    );
     const needsContextCeiling = footerItems.some(
       item => typeof item === 'string' && (item.startsWith('context-used') || item.startsWith('token-count'))
     );
     const needsContext = needsContextCeiling || needsCacheHitRate;
     const hasMetaCurrentUsage = Boolean(extractMetaCurrentUsage(meta));
-    const needsLsCacheForContext = needsContextCeiling || (needsCacheHitRate && !hasMetaCurrentUsage);
+    const needsLsCacheForContext = needsContextCeiling || needsCacheHitTotal || (needsCacheHitRate && !hasMetaCurrentUsage);
     const wantsActiveModel = footerItemsSet.has('active-model');
     const needsConversationTitle = footerItemsSet.has('conversation-title');
     const nativeConversationTitle = sanitizeConversationTitle(meta?.conversation_title || meta?.conversationTitle);
@@ -609,6 +612,7 @@ async function main() {
     const shouldUpdateForQuota = needsQuotaOrAccount && (!isMetaQuotaComplete || stateOrTokensChanged || isCacheStale || hasExpiredActiveQuota || accountChangedInMeta || quotaWindowShiftedInMeta || Boolean(cache?.needsInitialSync));
     const shouldUpdateForContext =
       (needsContextCeiling && (missingModelLimits || stateOrTokensChanged || isCacheStale)) ||
+      (needsCacheHitTotal && (stateOrTokensChanged || isCacheStale)) ||
       (needsCacheHitRate && !hasMetaCurrentUsage && (stateOrTokensChanged || isCacheStale));
     const shouldUpdateForActiveModel = needsActiveModel && (stateOrTokensChanged || isCacheStale || (currentState !== '' && currentState !== 'idle'));
     const titleCacheAgeMs = now - (cachedTitleInfo.updatedAt || 0);
@@ -779,10 +783,13 @@ async function main() {
     // 解析核心資料
     const quotaInfo = resolveModelQuota(fallbackModel, effectiveCache, quotaMeta);
     const weeklyInfo = resolveWeeklyQuota(fallbackModel, effectiveCache, quotaMeta);
-    const defaultContextFallback = { totalInput: 0, contextSize: 1048576, effectiveTokenCeiling: DEFAULT_COMPACTION_THRESHOLD, usedPctNum: 0, cacheHitRatePct: null };
+    const defaultContextFallback = { totalInput: 0, contextSize: 1048576, effectiveTokenCeiling: DEFAULT_COMPACTION_THRESHOLD, usedPctNum: 0, cacheHitRatePct: null, cacheHitTotalRatePct: null };
     const contextInfo = needsContext
       ? await withTimeout(
-          calculateContextUsageAsync(effectiveMeta, conversationId, settings, cache, { allowTranscriptFallback: needsCacheHitRate }),
+          calculateContextUsageAsync(effectiveMeta, conversationId, settings, cache, {
+            allowTranscriptFallback: needsCacheHitRate,
+            includeCumulativeCacheHit: needsCacheHitTotal
+          }),
           hasExplicitWaitOverride ? 800 : Math.min(350, getRemainingBudgetMs(80)),
           defaultContextFallback
         )

@@ -24,8 +24,10 @@ import { getSettingsAsync } from '../../skills/agy-cli-statusline/scripts/lib/co
 import {
   computeCacheHitRatePure,
   extractModelCandidateKeys,
+  resolveBestCumulativeUsage,
   resolveCatalogEntry,
-  resolveContextMetricsPure
+  resolveContextMetricsPure,
+  shouldPreferTranscriptUsage
 } from '../../skills/agy-cli-statusline/scripts/lib/collectors/context.mjs';
 import { normalizeRawUsageFields } from '../../skills/agy-cli-statusline/scripts/lib/collectors/ls-rpc.mjs';
 import {
@@ -69,6 +71,7 @@ import { collectLsTelemetryAsync } from './ls-telemetry.mjs';
 import {
   countArtifactsInDirAsync,
   discoverRecentBrainSessionsAsync,
+  readTranscriptCumulativeSummaryAsync,
   readTranscriptSummaryAsync
 } from './transcript-reader.mjs';
 
@@ -127,6 +130,7 @@ async function pathExistsAsync(targetPath) {
 async function computePureContextInfoAsync({
   runtimeTelemetry,
   transcriptSummary = null,
+  transcriptCumulative = null,
   isLiveTelemetry = false,
   cache,
   fallbackModel,
@@ -161,11 +165,16 @@ async function computePureContextInfoAsync({
   if (isLiveTelemetry && lsCacheHit.hasData) {
     useTranscript = false;
   } else if (lsCacheHit.hasData && transcriptHit.hasData) {
-    const transcriptTs = Number(transcriptSummary?.lastUsageTimestampMs || transcriptSummary?.mtimeMs || 0) || 0;
-    const cacheTs = Number(runtimeTelemetry?.usageUpdatedAt || runtimeTelemetry?.updatedAt || 0) || 0;
-    if (transcriptTs > cacheTs) {
-      useTranscript = true;
-    }
+    useTranscript = shouldPreferTranscriptUsage({
+      transcriptUsage,
+      transcriptEventTs: Number(transcriptSummary?.lastUsageTimestampMs || transcriptSummary?.mtimeMs || 0) || 0,
+      transcriptCompletedAtMs: Number(transcriptSummary?.lastUsageCompletedAtMs || 0) || 0,
+      transcriptEarlierUsages: Array.isArray(transcriptSummary?.earlierUsages) ? transcriptSummary.earlierUsages : [],
+      cacheUsage: usageObj,
+      cacheEventTs: Number(runtimeTelemetry?.usageEventAt || runtimeTelemetry?.usageEventTimestampMs || 0) || 0,
+      cacheUpdatedAtMs: Number(runtimeTelemetry?.usageUpdatedAt || runtimeTelemetry?.updatedAt || 0) || 0,
+      preferTranscriptOnTie: false
+    });
   } else if (!lsCacheHit.hasData && transcriptHit.hasData) {
     useTranscript = true;
   }
@@ -177,6 +186,13 @@ async function computePureContextInfoAsync({
     ? transcriptUsage
     : (lsCacheHit.hasData ? usageObj : (usageObj || null));
   const effectiveUsage = selectedUsage ? normalizeRawUsageFields(selectedUsage) : null;
+
+  const cumulativeUsage = resolveBestCumulativeUsage({
+    lsCumulative: runtimeTelemetry?.cumulativeUsage || null,
+    transcriptCumulative: transcriptCumulative?.cumulativeUsage || null,
+    isLiveLs: isLiveTelemetry
+  });
+  const resolvedCumulativeHit = computeCacheHitRatePure(cumulativeUsage);
 
   const primaryModelKey = modelKeys[0] || '';
   const convStepKey = primaryModelKey || '_default';
@@ -233,9 +249,13 @@ async function computePureContextInfoAsync({
     cacheReadTokens: resolvedCacheHit.cacheReadTokens,
     uncachedInputTokens: resolvedCacheHit.uncachedInputTokens,
     cacheCreationTokens: resolvedCacheHit.cacheCreationTokens,
-    effectiveUsage
+    effectiveUsage,
+    cacheHitTotalRatePct: resolvedCumulativeHit.cacheHitRatePct,
+    cumulativeUsage
   };
 }
+
+const MAX_TRANSCRIPT_CUMULATIVE_CACHE = 20;
 
 export class StatuslineService {
   constructor(options = {}) {
@@ -252,6 +272,28 @@ export class StatuslineService {
     this.execFn = options.execFn;
     this._memoryCache = { at: 0, value: 0 };
     this._versionCache = { at: 0, cliVersion: '', appVersion: '' };
+    this._transcriptCumulativeCache = new Map();
+  }
+
+  async _readTranscriptCumulativeCachedAsync(conversationId, transcriptPath) {
+    if (!transcriptPath || typeof transcriptPath !== 'string') return null;
+    const key = conversationId || transcriptPath;
+    const prevState = this._transcriptCumulativeCache.get(key) || null;
+    const res = await readTranscriptCumulativeSummaryAsync(transcriptPath, prevState);
+    if (res && key) {
+      this._transcriptCumulativeCache.delete(key);
+      this._transcriptCumulativeCache.set(key, {
+        path: res.path,
+        byteOffset: res.byteOffset,
+        settledCumulativeUsage: res.settledCumulativeUsage,
+        cumulativeUsage: res.cumulativeUsage
+      });
+      if (this._transcriptCumulativeCache.size > MAX_TRANSCRIPT_CUMULATIVE_CACHE) {
+        const oldestKey = this._transcriptCumulativeCache.keys().next().value;
+        if (oldestKey) this._transcriptCumulativeCache.delete(oldestKey);
+      }
+    }
+    return res;
   }
 
   async _resolveInstalledVersionsAsync(forceRefresh = false) {
@@ -525,7 +567,8 @@ export class StatuslineService {
         sessionProduct: sess.product || 'antigravity'
       }),
       readTranscriptSummaryAsync(sess.transcriptPath),
-      countArtifactsInDirAsync(sess.artifactDirectoryPath)
+      countArtifactsInDirAsync(sess.artifactDirectoryPath),
+      this._readTranscriptCumulativeCachedAsync(sess.conversationId || '', sess.transcriptPath)
     ]);
 
     const updatePromise = this._resolveUpdateInfoAsync({
@@ -533,7 +576,7 @@ export class StatuslineService {
       forceCheck: checkUpdate
     });
 
-    let [[lsResult, transcriptSummary, artifactsCount], updateInfo] = await Promise.all([
+    let [[lsResult, transcriptSummary, artifactsCount, transcriptCumulative], updateInfo] = await Promise.all([
       probeSessionAsync(activeSession),
       updatePromise
     ]);
@@ -551,7 +594,7 @@ export class StatuslineService {
       const maxFallbackTries = Math.min(autoCandidates.length, 4);
       for (let idx = 1; idx < maxFallbackTries; idx++) {
         const cand = autoCandidates[idx];
-        const [candLs, candTr, candArt] = await probeSessionAsync(cand);
+        const [candLs, candTr, candArt, candTrCum] = await probeSessionAsync(cand);
         const isGhost = Boolean(candLs.conversationNotFound && !candLs.runtimeTelemetry && !candTr.exists);
         if (isGhost) {
           ghostIds.add(cand.conversationId);
@@ -561,6 +604,7 @@ export class StatuslineService {
         lsResult = candLs;
         transcriptSummary = candTr;
         artifactsCount = candArt;
+        transcriptCumulative = candTrCum;
         break;
       }
     }
@@ -756,6 +800,7 @@ export class StatuslineService {
     const contextInfo = await computePureContextInfoAsync({
       runtimeTelemetry,
       transcriptSummary,
+      transcriptCumulative,
       isLiveTelemetry: runtimeTelemetrySource !== undefined
         ? runtimeTelemetrySource === 'live'
         : telemetryStatus?.source === 'live',
@@ -909,10 +954,14 @@ export class StatuslineService {
         cacheHitRate: (typeof contextInfo.cacheHitRatePct === 'number' && Number.isFinite(contextInfo.cacheHitRatePct))
           ? Number(contextInfo.cacheHitRatePct.toFixed(1))
           : null,
+        cacheHitTotalRate: (typeof contextInfo.cacheHitTotalRatePct === 'number' && Number.isFinite(contextInfo.cacheHitTotalRatePct))
+          ? Number(contextInfo.cacheHitTotalRatePct.toFixed(1))
+          : null,
         cacheReadTokens: contextInfo.cacheReadTokens,
         uncachedInputTokens: contextInfo.uncachedInputTokens,
         cacheCreationTokens: contextInfo.cacheCreationTokens,
         usage: contextInfo.effectiveUsage || null,
+        cumulativeUsage: contextInfo.cumulativeUsage || null,
         tokenBreakdown: runtimeTelemetry?.tokenBreakdown || []
       },
       renderedItems,
@@ -945,7 +994,15 @@ export class StatuslineService {
     const c = snapshot.context;
     const model = snapshot.renderedItems?.text?.['model-name']?.valueText || 'Unknown';
     const branch = snapshot.renderedItems?.text?.['git-branch']?.valueText || 'N/A';
-    const cacheHitLine = typeof c.cacheHitRate === 'number' ? ` | Cache Hit: ${c.cacheHitRate.toFixed(1)}%` : '';
+    let cacheHitLine = '';
+    if (typeof c.cacheHitRate === 'number') {
+      cacheHitLine = ` | Cache Hit: ${c.cacheHitRate.toFixed(1)}%`;
+      if (typeof c.cacheHitTotalRate === 'number') {
+        cacheHitLine += ` (Total: ${c.cacheHitTotalRate.toFixed(1)}%)`;
+      }
+    } else if (typeof c.cacheHitTotalRate === 'number') {
+      cacheHitLine = ` | Total Cache Hit: ${c.cacheHitTotalRate.toFixed(1)}%`;
+    }
     return [
       `Model: ${model}`,
       `Quota (5h / 7d): ${q.shortTerm.remainingPct}% / ${q.weekly.remainingPct}%`,

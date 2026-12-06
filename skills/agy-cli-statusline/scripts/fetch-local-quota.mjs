@@ -13,6 +13,7 @@ import {
   hasPromptInputUsage,
   isSameUsageSnapshot,
   mergeQuotaCacheSnapshots,
+  normalizeCumulativeUsage,
   normalizeRawUsageFields,
   parseHostPort,
   parseUserStatusModels,
@@ -369,15 +370,90 @@ export function persistRuntimeContextToCtxFile(ctxCachePath, runtimeContext) {
   }
   if (hasRuntimeUsage) {
     const nextUsage = normalizeRawUsageFields(runtimeContext.usage);
-    if (nextUsage && (!isSameUsageSnapshot(existing.runtime_usage, nextUsage) || !existing.runtime_usage_updated_at)) {
+    const nextEventTs = Number(runtimeContext.usageEventTimestampMs || 0) || 0;
+    const usageChanged = Boolean(nextUsage && !isSameUsageSnapshot(existing.runtime_usage, nextUsage));
+    if (nextUsage && (usageChanged || !existing.runtime_usage_updated_at)) {
       merged.runtime_usage = nextUsage;
       merged.runtime_usage_updated_at = Date.now();
       changed = true;
+    }
+    if (nextUsage) {
+      if (nextEventTs > 0 && existing.runtime_usage_event_at !== nextEventTs) {
+        merged.runtime_usage_event_at = nextEventTs;
+        changed = true;
+      } else if (usageChanged && nextEventTs === 0 && existing.runtime_usage_event_at !== undefined) {
+        delete merged.runtime_usage_event_at;
+        changed = true;
+      }
     }
   }
   if (hasOffset && runtimeContext.nextOffset > Number(existing.generator_metadata_offset || 0)) {
     merged.generator_metadata_offset = runtimeContext.nextOffset;
     changed = true;
+  }
+  const prevCumulative = normalizeCumulativeUsage(existing.runtime_cumulative_usage);
+  const normCumulative = normalizeCumulativeUsage(runtimeContext.cumulativeUsage);
+  const prevCumPrompt = prevCumulative
+    ? (prevCumulative.inputTokens + prevCumulative.cacheReadTokens + prevCumulative.cacheCreationTokens)
+    : 0;
+  const normCumPrompt = normCumulative
+    ? (normCumulative.inputTokens + normCumulative.cacheReadTokens + normCumulative.cacheCreationTokens)
+    : 0;
+  const isCumulativeRegression = Boolean(
+    normCumulative &&
+    prevCumulative &&
+    (
+      normCumulative.turnCount < prevCumulative.turnCount ||
+      (normCumulative.turnCount === prevCumulative.turnCount && normCumPrompt < prevCumPrompt)
+    )
+  );
+  const prevSettledCount = Number(existing.runtime_cumulative_settled_count || 0) || 0;
+  if (
+    !isCumulativeRegression &&
+    typeof runtimeContext.settledCount === 'number' &&
+    runtimeContext.settledCount >= prevSettledCount &&
+    runtimeContext.nextOffset > 0
+  ) {
+    if (existing.runtime_cumulative_settled_count !== runtimeContext.settledCount) {
+      merged.runtime_cumulative_settled_count = runtimeContext.settledCount;
+      changed = true;
+    }
+    const normSettled = normalizeCumulativeUsage(runtimeContext.settledCumulativeUsage);
+    if (normSettled) {
+      const prevSettled = normalizeCumulativeUsage(existing.runtime_cumulative_settled_usage);
+      const prevSettledPrompt = prevSettled
+        ? (prevSettled.inputTokens + prevSettled.cacheReadTokens + prevSettled.cacheCreationTokens)
+        : 0;
+      const normSettledPrompt = normSettled.inputTokens + normSettled.cacheReadTokens + normSettled.cacheCreationTokens;
+      const isSettledRegression = Boolean(
+        prevSettled &&
+        (
+          normSettled.turnCount < prevSettled.turnCount ||
+          (normSettled.turnCount === prevSettled.turnCount && normSettledPrompt < prevSettledPrompt)
+        )
+      );
+      if (
+        !isSettledRegression &&
+        (
+          !prevSettled ||
+          !isSameUsageSnapshot(prevSettled, normSettled) ||
+          prevSettled.turnCount !== normSettled.turnCount
+        )
+      ) {
+        merged.runtime_cumulative_settled_usage = normSettled;
+        changed = true;
+      }
+    }
+  }
+  if (normCumulative && !isCumulativeRegression) {
+    if (
+      !prevCumulative ||
+      !isSameUsageSnapshot(prevCumulative, normCumulative) ||
+      prevCumulative.turnCount !== normCumulative.turnCount
+    ) {
+      merged.runtime_cumulative_usage = normCumulative;
+      changed = true;
+    }
   }
   if (hasTitleUpdate) {
     const cleanTitle = sanitizeConversationTitle(runtimeContext.conversationTitle);
@@ -402,7 +478,14 @@ export function persistRuntimeContextToCtxFile(ctxCachePath, runtimeContext) {
 async function fetchTrajectoryGeneratorContextAsync(port, csrfToken, host, preferHttps, conversationId, ctxCachePath) {
   const existingCtx = readJsonSafeSync(ctxCachePath);
   const prevOffset = Math.max(0, Number(existingCtx?.generator_metadata_offset || 0) || 0);
-  const startOffset = prevOffset > 0 ? prevOffset - 1 : 0;
+  const rawSettledCount = existingCtx?.runtime_cumulative_settled_count;
+  const canResumeCumulative =
+    Number.isInteger(rawSettledCount) &&
+    rawSettledCount >= 0 &&
+    rawSettledCount === Math.max(0, prevOffset - 1);
+  const startOffset = canResumeCumulative ? rawSettledCount : 0;
+  const initialSettledCount = canResumeCumulative ? rawSettledCount : 0;
+  const initialSettledCumulative = canResumeCumulative ? (existingCtx?.runtime_cumulative_settled_usage || null) : null;
   const paged = await fetchPaginatedTrajectoryMetadataAsync({
     port,
     csrfToken,
@@ -410,11 +493,20 @@ async function fetchTrajectoryGeneratorContextAsync(port, csrfToken, host, prefe
     preferHttps,
     conversationId,
     startOffset,
+    initialSettledCount,
+    initialSettledCumulative,
     requestFn: requestTrajectoryGeneratorMetadata
   });
 
-  const best = paged.telemetry || { maxContextTokens: 0, modelDisplayName: '', model: '', usage: null };
-  if (best.maxContextTokens <= 0 && !best.modelDisplayName && !best.model && !hasPromptInputUsage(best.usage) && paged.nextOffset <= prevOffset) {
+  const best = paged.telemetry || { maxContextTokens: 0, modelDisplayName: '', model: '', usage: null, usageEventTimestampMs: 0 };
+  if (
+    best.maxContextTokens <= 0 &&
+    !best.modelDisplayName &&
+    !best.model &&
+    !hasPromptInputUsage(best.usage) &&
+    !paged.cumulativeUsage &&
+    paged.nextOffset <= prevOffset
+  ) {
     return null;
   }
   return {
@@ -422,7 +514,11 @@ async function fetchTrajectoryGeneratorContextAsync(port, csrfToken, host, prefe
     modelDisplayName: best.modelDisplayName || '',
     model: best.model || '',
     usage: best.usage || null,
-    nextOffset: paged.nextOffset
+    usageEventTimestampMs: Number(best.usageEventTimestampMs || 0) || 0,
+    nextOffset: paged.nextOffset,
+    settledCount: paged.settledCount,
+    settledCumulativeUsage: paged.settledCumulativeUsage || null,
+    cumulativeUsage: paged.cumulativeUsage || null
   };
 }
 

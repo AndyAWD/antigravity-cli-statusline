@@ -274,9 +274,9 @@ export const METRICS = [
     category: 'context-and-tokens',
     emoji: '🎯',
     descriptions: {
-      'zh-tw': '目前對話最近一輪的提示快取命中率',
-      'zh-cn': '当前对话最近一轮的提示缓存命中率',
-      'us': 'Prompt cache hit rate for latest turn',
+      'zh-tw': '目前對話最近一輪的單輪快取命中率',
+      'zh-cn': '当前对话最近一轮的单轮缓存命中率',
+      'us': 'Latest turn prompt cache hit rate',
       'jp': '直近ターンのプロンプトキャッシュ命中率'
     }
   },
@@ -285,10 +285,32 @@ export const METRICS = [
     category: 'context-and-tokens',
     emoji: '🎯',
     descriptions: {
-      'zh-tw': '快取命中率長條圖',
-      'zh-cn': '缓存命中率长条图',
-      'us': 'Cache hit rate bar graph',
-      'jp': 'キャッシュ命中率バーグラフ'
+      'zh-tw': '單輪快取命中率長條圖',
+      'zh-cn': '单轮缓存命中率长条图',
+      'us': 'Latest turn cache hit rate bar graph',
+      'jp': '直近キャッシュ命中率バーグラフ'
+    }
+  },
+  {
+    id: 'cache-hit-total',
+    category: 'context-and-tokens',
+    emoji: '📊',
+    descriptions: {
+      'zh-tw': '目前對話全工作階段累計快取命中率',
+      'zh-cn': '当前对话全会话累计缓存命中率',
+      'us': 'Cumulative session prompt cache hit rate',
+      'jp': '現在セッションの累計プロンプトキャッシュ命中率'
+    }
+  },
+  {
+    id: 'cache-hit-total-bar',
+    category: 'context-and-tokens',
+    emoji: '📊',
+    descriptions: {
+      'zh-tw': '累計快取命中率長條圖',
+      'zh-cn': '累计缓存命中率长条图',
+      'us': 'Cumulative cache hit rate bar graph',
+      'jp': '累計キャッシュ命中率バーグラフ'
     }
   },
 
@@ -502,7 +524,8 @@ export const ADJACENT_PAIRS = [
   { val: 'context-used', bar: 'context-used-bar', merged: 'context-used+bar' },
   { val: 'quota-weekly', bar: 'quota-weekly-bar', merged: 'quota-weekly+bar' },
   { val: 'token-count', bar: 'token-count-bar', merged: 'token-count+bar' },
-  { val: 'cache-hit', bar: 'cache-hit-bar', merged: 'cache-hit+bar' }
+  { val: 'cache-hit', bar: 'cache-hit-bar', merged: 'cache-hit+bar' },
+  { val: 'cache-hit-total', bar: 'cache-hit-total-bar', merged: 'cache-hit-total+bar' }
 ];
 
 export const EMOJI_MAP = (() => {
