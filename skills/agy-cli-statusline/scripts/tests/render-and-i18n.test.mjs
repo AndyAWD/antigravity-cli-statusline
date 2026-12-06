@@ -315,6 +315,10 @@ async function main() {
       cacheHitRateColor: BLUE_BOLD,
       cacheHitRateVal: `${BLUE_BOLD}90.0%${RESET}`,
       cacheHitRateBarVal: `${BLUE_BOLD}[█████████░]${RESET}`,
+      cacheHitTotalRatePct: 80,
+      cacheHitTotalRateColor: BLUE_BOLD,
+      cacheHitTotalRateVal: `${BLUE_BOLD}80.0%${RESET}`,
+      cacheHitTotalRateBarVal: `${BLUE_BOLD}[████████░░]${RESET}`,
       planTier: 'Pro',
       accountEmail: 'dev@example.com',
       agentState: 'working',
@@ -352,7 +356,7 @@ async function main() {
     for (const lang of ['zh-tw', 'zh-cn', 'us', 'jp']) {
       const emojiDict = buildI18nDict(lang, mockMetricsR21, 'emoji');
       const allKeys = Object.keys(EMOJI_MAP);
-      assert.strictEqual(allKeys.length, 44, 'EMOJI_MAP must contain 39 metrics + 5 merged bar keys (44 total)');
+      assert.strictEqual(allKeys.length, 47, 'EMOJI_MAP must contain 41 metrics + 6 merged bar keys (47 total)');
 
       for (const key of allKeys) {
         const rendered = stripAnsi(emojiDict[key]);
@@ -416,7 +420,7 @@ async function main() {
     assert.strictEqual(fallbackEmojiLines.length, 1);
     assert.ok(stripAnsi(fallbackEmojiLines[0]).includes('Gemini 3.1 Pro'));
     assert.ok(!stripAnsi(fallbackEmojiLines[0]).includes('🤖'), 'Fallback shortcuts line should strip 🤖 prefix from model-name');
-    console.log("✅ R21 passed! (All 44 emoji mappings across 39 metrics + 5 merged bars and localized status values verified)");
+    console.log("✅ R21 passed! (All 47 emoji mappings across 41 metrics + 6 merged bars and localized status values verified)");
 
     // ----------------------------------------------------
     // Test Case R22: E2E test with ui.footer.labelStyle = "emoji"
@@ -1094,11 +1098,14 @@ async function main() {
     }
 
     // ----------------------------------------------------
-    // Test Case R29: cache-hit, cache-hit-bar, cache-hit+bar i18n, auto-merge, color tiers & no-data fallback
+    // Test Case R29: cache-hit & cache-hit-total i18n, auto-merge, color tiers & no-data fallback
     // ----------------------------------------------------
-    console.log("\n[Test R29] Verifying cache-hit metrics, auto-merge, 4 locales, color tiers, and gray fallback...");
+    console.log("\n[Test R29] Verifying cache-hit and cache-hit-total metrics, auto-merge, 4 locales, color tiers, and gray fallback...");
     const mergedDefault = preprocessAdjacentItems(['model-name', 'cache-hit', 'cache-hit-bar'], {}, 'text');
     assert.deepStrictEqual(mergedDefault, ['model-name', 'cache-hit+bar'], 'Adjacent cache-hit + cache-hit-bar with same style must auto-merge');
+
+    const mergedTotalDefault = preprocessAdjacentItems(['model-name', 'cache-hit-total', 'cache-hit-total-bar'], {}, 'text');
+    assert.deepStrictEqual(mergedTotalDefault, ['model-name', 'cache-hit-total+bar'], 'Adjacent cache-hit-total + cache-hit-total-bar with same style must auto-merge');
 
     const splitConflict = preprocessAdjacentItems(
       ['model-name', 'cache-hit', 'cache-hit-bar'],
@@ -1111,24 +1118,47 @@ async function main() {
       'Conflicting itemStyles on cache-hit and cache-hit-bar must NOT auto-merge'
     );
 
+    const splitTotalConflict = preprocessAdjacentItems(
+      ['model-name', 'cache-hit-total', 'cache-hit-total-bar'],
+      { 'cache-hit-total': 'text', 'cache-hit-total-bar': 'emoji' },
+      'text'
+    );
+    assert.deepStrictEqual(
+      splitTotalConflict,
+      ['model-name', 'cache-hit-total', 'cache-hit-total-bar'],
+      'Conflicting itemStyles on cache-hit-total and cache-hit-total-bar must NOT auto-merge'
+    );
+
     const mockCacheHitR29 = {
       ...mockMetricsR21,
       cacheHitRatePct: 94.4,
       cacheHitRateColor: BLUE_BOLD,
       cacheHitRateVal: `${BLUE_BOLD}94.4%${RESET}`,
-      cacheHitRateBarVal: `${BLUE_BOLD}[█████████░]${RESET}`
+      cacheHitRateBarVal: `${BLUE_BOLD}[█████████░]${RESET}`,
+      cacheHitTotalRatePct: 80.0,
+      cacheHitTotalRateColor: BLUE_BOLD,
+      cacheHitTotalRateVal: `${BLUE_BOLD}80.0%${RESET}`,
+      cacheHitTotalRateBarVal: `${BLUE_BOLD}[████████░░]${RESET}`
     };
     const expectedTextLabelsR29 = {
-      'zh-tw': '快取命中: 94.4% [█████████░]',
-      'zh-cn': '缓存命中: 94.4% [█████████░]',
-      'us': 'Cache Hit: 94.4% [█████████░]',
-      'jp': 'キャッシュ命中: 94.4% [█████████░]'
+      'zh-tw': '單輪快取命中: 94.4% [█████████░]',
+      'zh-cn': '单轮缓存命中: 94.4% [█████████░]',
+      'us': 'Turn Cache Hit: 94.4% [█████████░]',
+      'jp': '直近キャッシュ命中: 94.4% [█████████░]'
+    };
+    const expectedTotalTextLabelsR29 = {
+      'zh-tw': '累計快取命中: 80.0% [████████░░]',
+      'zh-cn': '累计缓存命中: 80.0% [████████░░]',
+      'us': 'Total Cache Hit: 80.0% [████████░░]',
+      'jp': '累計キャッシュ命中: 80.0% [████████░░]'
     };
     for (const [lang, expectedMerged] of Object.entries(expectedTextLabelsR29)) {
       const textDict = buildI18nDict(lang, mockCacheHitR29, 'text');
       assert.strictEqual(stripAnsi(textDict['cache-hit+bar']), expectedMerged, `[${lang}] text mode cache-hit+bar mismatch`);
+      assert.strictEqual(stripAnsi(textDict['cache-hit-total+bar']), expectedTotalTextLabelsR29[lang], `[${lang}] text mode cache-hit-total+bar mismatch`);
       const emojiDict = buildI18nDict(lang, mockCacheHitR29, 'emoji');
       assert.strictEqual(stripAnsi(emojiDict['cache-hit+bar']), '🎯 94.4% [█████████░]', `[${lang}] emoji mode cache-hit+bar mismatch`);
+      assert.strictEqual(stripAnsi(emojiDict['cache-hit-total+bar']), '📊 80.0% [████████░░]', `[${lang}] emoji mode cache-hit-total+bar mismatch`);
     }
 
     const noDataMetricsR29 = {
@@ -1136,7 +1166,11 @@ async function main() {
       cacheHitRatePct: null,
       cacheHitRateColor: '',
       cacheHitRateVal: '',
-      cacheHitRateBarVal: ''
+      cacheHitRateBarVal: '',
+      cacheHitTotalRatePct: null,
+      cacheHitTotalRateColor: '',
+      cacheHitTotalRateVal: '',
+      cacheHitTotalRateBarVal: ''
     };
     for (const lang of ['zh-tw', 'zh-cn', 'us', 'jp']) {
       const noDataDict = buildI18nDict(lang, noDataMetricsR29, 'text');
@@ -1144,6 +1178,10 @@ async function main() {
       assert.ok(stripAnsi(noDataDict['cache-hit']).endsWith('--'), `[${lang}] missing cache data must render --`);
       assert.ok(noDataDict['cache-hit+bar'].includes('\x1b[90m'), `[${lang}] missing cache data bar must use GRAY color`);
       assert.ok(stripAnsi(noDataDict['cache-hit+bar']).endsWith('-- [░░░░░░░░░░]'), `[${lang}] missing cache data merged item must render -- [░░░░░░░░░░]`);
+      assert.ok(noDataDict['cache-hit-total'].includes('\x1b[90m'), `[${lang}] missing total cache data must use GRAY color for --`);
+      assert.ok(stripAnsi(noDataDict['cache-hit-total']).endsWith('--'), `[${lang}] missing total cache data must render --`);
+      assert.ok(noDataDict['cache-hit-total+bar'].includes('\x1b[90m'), `[${lang}] missing total cache data bar must use GRAY color`);
+      assert.ok(stripAnsi(noDataDict['cache-hit-total+bar']).endsWith('-- [░░░░░░░░░░]'), `[${lang}] missing total cache data merged item must render -- [░░░░░░░░░░]`);
     }
 
     const homeR29 = makeTempHome({}, {
@@ -1152,6 +1190,15 @@ async function main() {
         footer: {
           labelStyle: 'text',
           items: ['cache-hit', 'cache-hit-bar']
+        }
+      }
+    });
+    const homeR29Both = makeTempHome({}, {
+      ui: {
+        language: 'us',
+        footer: {
+          labelStyle: 'text',
+          items: ['cache-hit', 'cache-hit-bar', 'cache-hit-total', 'cache-hit-total-bar']
         }
       }
     });
@@ -1171,8 +1218,29 @@ async function main() {
         }, homeR29);
         assert.strictEqual(res.code, 0, `${tc.label}: statusline exited non-zero`);
         assert.ok(res.stdout.includes(tc.ansi), `${tc.label}: expected ANSI color ${JSON.stringify(tc.ansi)} in ${JSON.stringify(res.stdout)}`);
-        assert.ok(stripAnsi(res.stdout).includes(`Cache Hit: ${tc.pctStr}`), `${tc.label}: expected Cache Hit: ${tc.pctStr}`);
+        assert.ok(stripAnsi(res.stdout).includes(`Turn Cache Hit: ${tc.pctStr}`), `${tc.label}: expected Turn Cache Hit: ${tc.pctStr}`);
       }
+
+      // E2E simultaneous single-turn + cumulative accumulation across two distinct turns
+      const resBoth1 = await runStatusline({
+        conversation_id: 'r29-both',
+        model: { display_name: 'Gemini 3.1 Pro' },
+        context_window: { context_window_size: 1000000, current_usage: { input_tokens: 100, cache_read_input_tokens: 900, cache_creation_input_tokens: 0 } },
+        terminal_width: 160
+      }, homeR29Both);
+      assert.strictEqual(resBoth1.code, 0);
+      assert.ok(stripAnsi(resBoth1.stdout).includes('Turn Cache Hit: 90.0%'), `Turn 1 Turn Cache Hit mismatch: ${stripAnsi(resBoth1.stdout)}`);
+      assert.ok(stripAnsi(resBoth1.stdout).includes('Total Cache Hit: 90.0%'), `Turn 1 Total Cache Hit mismatch: ${stripAnsi(resBoth1.stdout)}`);
+
+      const resBoth2 = await runStatusline({
+        conversation_id: 'r29-both',
+        model: { display_name: 'Gemini 3.1 Pro' },
+        context_window: { context_window_size: 1000000, current_usage: { input_tokens: 500, cache_read_input_tokens: 500, cache_creation_input_tokens: 0 } },
+        terminal_width: 160
+      }, homeR29Both);
+      assert.strictEqual(resBoth2.code, 0);
+      assert.ok(stripAnsi(resBoth2.stdout).includes('Turn Cache Hit: 50.0%'), `Turn 2 Turn Cache Hit mismatch: ${stripAnsi(resBoth2.stdout)}`);
+      assert.ok(stripAnsi(resBoth2.stdout).includes('Total Cache Hit: 70.0%'), `Turn 2 Total Cache Hit mismatch: ${stripAnsi(resBoth2.stdout)}`);
 
       const resNoData = await runStatusline({
         conversation_id: 'r29-no-data',
@@ -1181,10 +1249,11 @@ async function main() {
       }, homeR29);
       assert.strictEqual(resNoData.code, 0);
       assert.ok(resNoData.stdout.includes('\x1b[90m'), 'No-data E2E output must use GRAY color');
-      assert.ok(stripAnsi(resNoData.stdout).includes('Cache Hit: -- [░░░░░░░░░░]'), `Expected Cache Hit: -- [░░░░░░░░░░], got: ${stripAnsi(resNoData.stdout)}`);
-      console.log("✅ R29 cache-hit tests passed!");
+      assert.ok(stripAnsi(resNoData.stdout).includes('Turn Cache Hit: -- [░░░░░░░░░░]'), `Expected Turn Cache Hit: -- [░░░░░░░░░░], got: ${stripAnsi(resNoData.stdout)}`);
+      console.log("✅ R29 cache-hit & cache-hit-total tests passed!");
     } finally {
       try { rmSync(homeR29, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); } catch(e) {}
+      try { rmSync(homeR29Both, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); } catch(e) {}
     }
   } catch (err) {
     console.error("Test execution failed:", err);

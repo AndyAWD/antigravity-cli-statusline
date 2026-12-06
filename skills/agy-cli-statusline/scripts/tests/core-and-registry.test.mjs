@@ -125,9 +125,9 @@ async function main() {
     console.log(`✅ Audit #6 passed! Version is consistently ${HOOK_VERSION}.`);
 
     // ----------------------------------------------------
-    // 2. Registry Zero-Drift：questions.json / prompts.json / 39 指標 / 無多餘括號 / 44 鍵 EMOJI_MAP
+    // 2. Registry Zero-Drift：questions.json / prompts.json / 41 指標 / 無多餘括號 / 47 鍵 EMOJI_MAP
     // ----------------------------------------------------
-    console.log('\n[Test 2] Verifying registry zero-drift (questions.json, prompts.json, 39 metrics, parentheses, 44 EMOJI_MAP keys)...');
+    console.log('\n[Test 2] Verifying registry zero-drift (questions.json, prompts.json, 41 metrics, parentheses, 47 EMOJI_MAP keys)...');
     const questionsPath = path.join(SKILL_DIR, 'resources', 'questions.json');
     const promptsPath = path.join(SKILL_DIR, 'resources', 'prompts.json');
 
@@ -174,7 +174,7 @@ async function main() {
     for (const locale of SUPPORTED_LOCALES) {
       const localeData = builtQuestions[locale];
       assert.ok(localeData, `questions.json must contain locale ${locale}`);
-      assert.strictEqual(localeData.options.length, 39, `${locale} options must have 39 items`);
+      assert.strictEqual(localeData.options.length, 41, `${locale} options must have 41 items`);
 
       const extractedIds = [];
       for (const opt of localeData.options) {
@@ -193,10 +193,10 @@ async function main() {
       );
     }
 
-    // 驗證 EMOJI_MAP 44 個鍵（39 項標準指標 + 5 組 ADJACENT_PAIRS 合併鍵）
+    // 驗證 EMOJI_MAP 47 個鍵（41 項標準指標 + 6 組 ADJACENT_PAIRS 合併鍵）
     const emojiKeys = Object.keys(EMOJI_MAP);
-    assert.strictEqual(ADJACENT_PAIRS.length, 5, 'ADJACENT_PAIRS must contain 5 pairs');
-    assert.strictEqual(emojiKeys.length, 44, `EMOJI_MAP must contain 44 keys, got ${emojiKeys.length}`);
+    assert.strictEqual(ADJACENT_PAIRS.length, 6, 'ADJACENT_PAIRS must contain 6 pairs');
+    assert.strictEqual(emojiKeys.length, 47, `EMOJI_MAP must contain 47 keys, got ${emojiKeys.length}`);
     for (const id of ALL_STANDARD_METRIC_IDS) {
       assert.ok(typeof EMOJI_MAP[id] === 'string' && EMOJI_MAP[id].length > 0, `EMOJI_MAP must include non-empty emoji for ${id}`);
     }

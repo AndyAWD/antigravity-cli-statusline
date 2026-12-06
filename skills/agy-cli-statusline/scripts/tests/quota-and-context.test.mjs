@@ -2241,6 +2241,28 @@ writeFileSync(p, JSON.stringify(next, null, 2), 'utf8');
       assert.strictEqual(sessionStatusRes.code, 0, `runStatusline session_id fallback failed: ${sessionStatusRes.stderr}`);
       assert.ok(stripAnsi(sessionStatusRes.stdout).includes('90.0%'), `Expected 90.0% from session_id transcript fallback, got: ${stripAnsi(sessionStatusRes.stdout)}`);
 
+      // 36G: camelCase InputTokens aliases + causal inversion regression
+      const camelInputRes = computeCacheHitRatePure({ inputTokens: 100, cacheReadInputTokens: 700, cacheCreationInputTokens: 200 });
+      assert.strictEqual(camelInputRes.cacheHitRatePct, 70);
+
+      const convInversionR36 = 'conv-r36-inversion';
+      const invLogsDirR36 = join(homeR36, '.gemini', 'antigravity-cli', 'brain', convInversionR36, '.system_generated', 'logs');
+      mkdirSync(invLogsDirR36, { recursive: true });
+      const invT0 = Date.parse('2026-12-06T10:00:00Z');
+      const invT1 = Date.parse('2026-12-06T10:01:00Z');
+      writeFileSync(join(invLogsDirR36, 'transcript.jsonl'), [
+        JSON.stringify({ type: 'PLANNER_RESPONSE', source: 'MODEL', input_tokens: 50, cache_read_tokens: 950, output_tokens: 10, created_at: new Date(invT0).toISOString() }),
+        JSON.stringify({ type: 'PLANNER_RESPONSE', source: 'MODEL', input_tokens: 350, cache_read_tokens: 650, output_tokens: 10, created_at: new Date(invT1).toISOString() })
+      ].join('\n') + '\n', 'utf8');
+      writeFileSync(join(ctxDirR36, `ctx_${convInversionR36}.json`), JSON.stringify({
+        context_window_size: 256000,
+        runtime_usage: { inputTokens: 50, cacheReadTokens: 950, cacheCreationTokens: 0, outputTokens: 10, thinkingOutputTokens: 5, responseOutputTokens: 5 },
+        runtime_usage_updated_at: invT1 + 30_000
+      }), 'utf8');
+      const resInvR36 = await calculateContextUsageAsync({}, convInversionR36, {}, {}, { allowTranscriptFallback: true, includeCumulativeCacheHit: true });
+      assert.strictEqual(resInvR36.cacheHitRatePct, 65, 'Causal history in transcript must beat inverted runtime_usage_updated_at');
+      assert.strictEqual(resInvR36.cacheHitTotalRatePct, 80, 'Cumulative cache hit rate across turn 1 (950/1000) and turn 2 (650/1000) must equal 80%');
+
       console.log("✅ Test R36 passed! (Cache Hit Rate unit, ctx_<id>.json preservation, legacy null handling, and transcript fallback verified)");
     } finally {
       if (origHomeR36 === undefined) delete process.env.HOME; else process.env.HOME = origHomeR36;
