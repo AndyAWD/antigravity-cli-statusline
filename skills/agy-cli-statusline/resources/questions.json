@@ -45,8 +45,10 @@
           "🧠 脈絡用量長條圖（context-used-bar）",
           "💰 目前工作階段消耗的精確權杖數量（token-count）",
           "💰 權杖數長條圖（token-count-bar）",
-          "🎯 目前對話最近一輪的提示快取命中率（cache-hit）",
-          "🎯 快取命中率長條圖（cache-hit-bar）"
+          "🎯 目前對話最近一輪的單輪快取命中率（cache-hit）",
+          "🎯 單輪快取命中率長條圖（cache-hit-bar）",
+          "📊 目前對話全工作階段累計快取命中率（cache-hit-total）",
+          "📊 累計快取命中率長條圖（cache-hit-total-bar）"
         ]
       },
       {
@@ -102,8 +104,10 @@
       "🧠 脈絡用量長條圖（context-used-bar）",
       "💰 目前工作階段消耗的精確權杖數量（token-count）",
       "💰 權杖數長條圖（token-count-bar）",
-      "🎯 目前對話最近一輪的提示快取命中率（cache-hit）",
-      "🎯 快取命中率長條圖（cache-hit-bar）",
+      "🎯 目前對話最近一輪的單輪快取命中率（cache-hit）",
+      "🎯 單輪快取命中率長條圖（cache-hit-bar）",
+      "📊 目前對話全工作階段累計快取命中率（cache-hit-total）",
+      "📊 累計快取命中率長條圖（cache-hit-total-bar）",
       "📁 目前工作區專案短路徑（project-path）",
       "📍 目前工作區專案完整路徑（project-full-path）",
       "🔀 目前工作區專案的 Git 分支（git-branch）",
@@ -170,8 +174,10 @@
           "🧠 上下文用量长条图（context-used-bar）",
           "💰 当前会话消耗的精确令牌数量（token-count）",
           "💰 令牌数长条图（token-count-bar）",
-          "🎯 当前对话最近一轮的提示缓存命中率（cache-hit）",
-          "🎯 缓存命中率长条图（cache-hit-bar）"
+          "🎯 当前对话最近一轮的单轮缓存命中率（cache-hit）",
+          "🎯 单轮缓存命中率长条图（cache-hit-bar）",
+          "📊 当前对话全会话累计缓存命中率（cache-hit-total）",
+          "📊 累计缓存命中率长条图（cache-hit-total-bar）"
         ]
       },
       {
@@ -227,8 +233,10 @@
       "🧠 上下文用量长条图（context-used-bar）",
       "💰 当前会话消耗的精确令牌数量（token-count）",
       "💰 令牌数长条图（token-count-bar）",
-      "🎯 当前对话最近一轮的提示缓存命中率（cache-hit）",
-      "🎯 缓存命中率长条图（cache-hit-bar）",
+      "🎯 当前对话最近一轮的单轮缓存命中率（cache-hit）",
+      "🎯 单轮缓存命中率长条图（cache-hit-bar）",
+      "📊 当前对话全会话累计缓存命中率（cache-hit-total）",
+      "📊 累计缓存命中率长条图（cache-hit-total-bar）",
       "📁 当前工作区项目短路径（project-path）",
       "📍 当前工作区项目完整路径（project-full-path）",
       "🔀 当前工作区项目的 Git 分支（git-branch）",
@@ -295,8 +303,10 @@
           "🧠 Context used bar graph (context-used-bar)",
           "💰 Exact token count for current session (token-count)",
           "💰 Token count bar graph (token-count-bar)",
-          "🎯 Prompt cache hit rate for latest turn (cache-hit)",
-          "🎯 Cache hit rate bar graph (cache-hit-bar)"
+          "🎯 Latest turn prompt cache hit rate (cache-hit)",
+          "🎯 Latest turn cache hit rate bar graph (cache-hit-bar)",
+          "📊 Cumulative session prompt cache hit rate (cache-hit-total)",
+          "📊 Cumulative cache hit rate bar graph (cache-hit-total-bar)"
         ]
       },
       {
@@ -352,8 +362,10 @@
       "🧠 Context used bar graph (context-used-bar)",
       "💰 Exact token count for current session (token-count)",
       "💰 Token count bar graph (token-count-bar)",
-      "🎯 Prompt cache hit rate for latest turn (cache-hit)",
-      "🎯 Cache hit rate bar graph (cache-hit-bar)",
+      "🎯 Latest turn prompt cache hit rate (cache-hit)",
+      "🎯 Latest turn cache hit rate bar graph (cache-hit-bar)",
+      "📊 Cumulative session prompt cache hit rate (cache-hit-total)",
+      "📊 Cumulative cache hit rate bar graph (cache-hit-total-bar)",
       "📁 Current workspace short path (project-path)",
       "📍 Current workspace full path (project-full-path)",
       "🔀 Current Git branch (git-branch)",
@@ -421,7 +433,9 @@
           "💰 現在のセッションの正確なトークン数（token-count）",
           "💰 トークン数バーグラフ（token-count-bar）",
           "🎯 直近ターンのプロンプトキャッシュ命中率（cache-hit）",
-          "🎯 キャッシュ命中率バーグラフ（cache-hit-bar）"
+          "🎯 直近キャッシュ命中率バーグラフ（cache-hit-bar）",
+          "📊 現在セッションの累計プロンプトキャッシュ命中率（cache-hit-total）",
+          "📊 累計キャッシュ命中率バーグラフ（cache-hit-total-bar）"
         ]
       },
       {
@@ -478,7 +492,9 @@
       "💰 現在のセッションの正確なトークン数（token-count）",
       "💰 トークン数バーグラフ（token-count-bar）",
       "🎯 直近ターンのプロンプトキャッシュ命中率（cache-hit）",
-      "🎯 キャッシュ命中率バーグラフ（cache-hit-bar）",
+      "🎯 直近キャッシュ命中率バーグラフ（cache-hit-bar）",
+      "📊 現在セッションの累計プロンプトキャッシュ命中率（cache-hit-total）",
+      "📊 累計キャッシュ命中率バーグラフ（cache-hit-total-bar）",
       "📁 現在のワークスペースの短いパス（project-path）",
       "📍 現在のワークスペースの完全なパス（project-full-path）",
       "🔀 現在のGitブランチ（git-branch）",
