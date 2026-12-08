@@ -3,7 +3,8 @@
     "style_question": "選擇狀態列標籤顯示樣式",
     "style_options": [
       "文字標籤（例如：模型: Gemini 3.1 Pro）（text）",
-      "Emoji 圖示（例如：🤖 Gemini 3.1 Pro）（emoji）"
+      "Emoji 圖示（例如：🤖 Gemini 3.1 Pro）（emoji）",
+      "Nerd Font 圖示（需終端支援 Nerd Font）（nf）"
     ],
     "question": "選擇要顯示的狀態列指標（下一步將進行排序）",
     "categories": [
@@ -132,7 +133,8 @@
     "style_question": "选择状态栏标签显示样式",
     "style_options": [
       "文字标签（例如：模型: Gemini 3.1 Pro）（text）",
-      "Emoji 图标（例如：🤖 Gemini 3.1 Pro）（emoji）"
+      "Emoji 图标（例如：🤖 Gemini 3.1 Pro）（emoji）",
+      "Nerd Font 图标（需终端支持 Nerd Font）（nf）"
     ],
     "question": "选择要显示的状态栏指标（下一步将进行排序）",
     "categories": [
@@ -261,7 +263,8 @@
     "style_question": "Select statusline label display style",
     "style_options": [
       "Text labels (e.g., Model: Gemini 3.1 Pro) (text)",
-      "Emoji icons (e.g., 🤖 Gemini 3.1 Pro) (emoji)"
+      "Emoji icons (e.g., 🤖 Gemini 3.1 Pro) (emoji)",
+      "Nerd Font icons (requires Nerd Font in terminal) (nf)"
     ],
     "question": "Select statusline metrics to display (sorting will be done in the next step)",
     "categories": [
@@ -390,7 +393,8 @@
     "style_question": "ステータスラインのラベル表示スタイルを選択してください",
     "style_options": [
       "テキストラベル（例：モデル: Gemini 3.1 Pro）（text）",
-      "絵文字アイコン（例：🤖 Gemini 3.1 Pro）（emoji）"
+      "絵文字アイコン（例：🤖 Gemini 3.1 Pro）（emoji）",
+      "Nerd Font アイコン（Nerd Font 対応端末が必要）（nf）"
     ],
     "question": "表示するステータスラインの指標を選択してください（並べ替えは次のステップで行います）",
     "categories": [
