@@ -76,7 +76,7 @@ import {
   formatSecondsToCountdown
 } from './lib/collectors/time-format.mjs';
 import { buildI18nDict, formatPluginUpdateNoticeLines } from './lib/metrics/i18n.mjs';
-import { ADJACENT_PAIRS, EMOJI_MAP } from './lib/metrics/registry.mjs';
+import { ADJACENT_PAIRS, EMOJI_MAP, NERD_FONT_MAP } from './lib/metrics/registry.mjs';
 import { getDisplayWidth, renderBarGraph, sanitizeConversationTitle, stripAnsi } from './lib/renderers/ansi.mjs';
 import { getRenderer } from './lib/renderers/index.mjs';
 import { preprocessAdjacentItems, renderStatusLine } from './lib/renderers/standard.mjs';
@@ -90,6 +90,7 @@ export {
   normalizeLanguage,
   normalizeLabelStyle,
   EMOJI_MAP,
+  NERD_FONT_MAP,
   getGitBranch,
   getGitDirty,
   normalizeSemver,

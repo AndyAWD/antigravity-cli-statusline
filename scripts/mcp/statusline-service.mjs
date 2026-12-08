@@ -59,6 +59,7 @@ import {
   EMOJI_MAP,
   METRIC_CATEGORIES,
   METRICS,
+  NERD_FONT_MAP,
   SUPPORTED_LOCALES
 } from '../../skills/agy-cli-statusline/scripts/lib/metrics/registry.mjs';
 import { parseMetricRenderPayload } from './ansi-segments.mjs';
@@ -882,11 +883,13 @@ export class StatuslineService {
 
     const textDict = buildI18nDict(activeLayout.lang, metrics, 'text');
     const emojiDict = buildI18nDict(activeLayout.lang, metrics, 'emoji');
+    const nfDict = buildI18nDict(activeLayout.lang, metrics, 'nf');
 
-    const renderedItems = { text: {}, emoji: {} };
+    const renderedItems = { text: {}, emoji: {}, nf: {} };
     for (const key of Object.keys(textDict)) {
       renderedItems.text[key] = parseMetricRenderPayload(textDict[key]);
       renderedItems.emoji[key] = parseMetricRenderPayload(emojiDict[key]);
+      renderedItems.nf[key] = parseMetricRenderPayload(nfDict[key]);
     }
 
     const hookSync = checkPluginHookSync({
@@ -977,7 +980,8 @@ export class StatuslineService {
         categories: METRIC_CATEGORIES,
         metrics: METRICS,
         adjacentPairs: ADJACENT_PAIRS,
-        emojiMap: EMOJI_MAP
+        emojiMap: EMOJI_MAP,
+        nerdFontMap: NERD_FONT_MAP
       },
       orderExpressions: formatOrderExpressions(activeLayout.items, activeLayout.itemStyles, activeLayout.labelStyle)
     };
@@ -1185,7 +1189,7 @@ export class StatuslineService {
       ok: true,
       action,
       layout: validatedLayout,
-      orderExpressions: formatOrderExpressions(validatedLayout.items, validatedLayout.itemStyles),
+      orderExpressions: formatOrderExpressions(validatedLayout.items, validatedLayout.itemStyles, validatedLayout.labelStyle),
       cliSyncResult
     };
   }

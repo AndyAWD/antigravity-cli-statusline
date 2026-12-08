@@ -11,6 +11,7 @@ import {
   writeFileSyncAndVerifyNoBOM
 } from './fs-utils.mjs';
 import { discoverInstalledPluginSync, readPluginManifestFromDirSync } from './plugin-manifest.mjs';
+import { normalizeLabelStyle } from './normalize.mjs';
 import { safeRemoveSync } from './safe-cleanup.mjs';
 import { compareSemver } from './semver.mjs';
 
@@ -424,28 +425,36 @@ export function maybeAutoSyncCliHooksSync(options = {}) {
  * @param {string[]} items
  * @param {Record<string, string>} [itemStyles={}]
  * @param {string} [labelStyle='text']
- * @returns {{ labelStyle: 'text'|'emoji', itemStyles?: Record<string, 'emoji'> }}
+ * @returns {{ labelStyle: 'text'|'emoji'|'nf', itemStyles?: Record<string, 'emoji'|'nf'> }}
  */
 export function normalizeR27FooterStyles(items = [], itemStyles = {}, labelStyle = 'text') {
   const activeMetrics = (Array.isArray(items) ? items : []).filter(x => x !== 'n');
   const rawOverrides = itemStyles || {};
-  if (labelStyle === 'emoji') {
-    const allEmoji = activeMetrics.every(id => (rawOverrides[id] || 'emoji') === 'emoji');
-    if (allEmoji) {
-      return { labelStyle: 'emoji' };
+  const normDefault = normalizeLabelStyle(labelStyle);
+  if (normDefault === 'emoji' || normDefault === 'nf') {
+    const allSame = activeMetrics.every(id => {
+      const effective = rawOverrides[id] ? normalizeLabelStyle(rawOverrides[id]) : normDefault;
+      return effective === normDefault;
+    });
+    if (allSame) {
+      return { labelStyle: normDefault };
     }
     const materialized = {};
     for (const id of activeMetrics) {
-      if ((rawOverrides[id] || 'emoji') === 'emoji') {
-        materialized[id] = 'emoji';
+      const effective = rawOverrides[id] ? normalizeLabelStyle(rawOverrides[id]) : normDefault;
+      if (effective === 'emoji' || effective === 'nf') {
+        materialized[id] = effective;
       }
     }
     return { labelStyle: 'text', itemStyles: materialized };
   }
   const sparse = {};
   for (const id of activeMetrics) {
-    if (rawOverrides[id] === 'emoji') {
-      sparse[id] = 'emoji';
+    if (rawOverrides[id]) {
+      const effective = normalizeLabelStyle(rawOverrides[id]);
+      if (effective === 'emoji' || effective === 'nf') {
+        sparse[id] = effective;
+      }
     }
   }
   return { labelStyle: 'text', itemStyles: sparse };

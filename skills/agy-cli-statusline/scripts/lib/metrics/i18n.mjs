@@ -18,7 +18,7 @@ import {
   getToolConfirmColor,
   getVcsDirtyColor
 } from '../renderers/ansi.mjs';
-import { ADJACENT_PAIRS, EMOJI_MAP } from './registry.mjs';
+import { ADJACENT_PAIRS, EMOJI_MAP, NERD_FONT_MAP } from './registry.mjs';
 
 /**
  * 將代理執行狀態代碼本地化為對應語系文字。
@@ -41,10 +41,10 @@ export function formatAgentState(state, normLang) {
 }
 
 /**
- * 格式化 Orchestrator 實際執行模型與規劃者／執行者角色（文字直接顯示角色標籤，Emoji 採箭頭分隔；未開啟顯示紅色關閉、尚未路由顯示灰色待命）。
+ * 格式化 Orchestrator 實際執行模型與規劃者／執行者角色（文字直接顯示角色標籤，Emoji 與 Nerd Font 採箭頭分隔；未開啟顯示紅色關閉、尚未路由顯示灰色待命）。
  * @param {object} m
  * @param {string} normLang
- * @param {'text'|'emoji'} [style='text']
+ * @param {'text'|'emoji'|'nf'} [style='text']
  * @returns {string}
  */
 export function formatActiveModelDisplay(m, normLang, style = 'text') {
@@ -58,18 +58,21 @@ export function formatActiveModelDisplay(m, normLang, style = 'text') {
     'jp': { prefix: 'Orchestrator:', planner: 'プランナー', executor: 'エグゼキューター', pending: '待機中', off: 'オフ' }
   };
   const t = labels[normLang] || labels['zh-tw'];
-  const isEmoji = style === 'emoji';
-  const emojiPrefix = `${WHITE}${EMOJI_MAP['active-model'] || '🪄'}${RESET}`;
+  const isIconStyle = style === 'emoji' || style === 'nf';
+  const iconGlyph = style === 'nf'
+    ? (NERD_FONT_MAP['active-model'] || '\uF0D0')
+    : (EMOJI_MAP['active-model'] || '🪄');
+  const iconPrefix = `${WHITE}${iconGlyph}${RESET}`;
 
   if (!isOrchestrator) {
-    return isEmoji
-      ? `${emojiPrefix} ${RED}${BOLD}${t.off}${RESET}`
+    return isIconStyle
+      ? `${iconPrefix} ${RED}${BOLD}${t.off}${RESET}`
       : `${WHITE}${t.prefix}${RESET} ${RED}${BOLD}${t.off}${RESET}`;
   }
 
   if (!modelName) {
-    return isEmoji
-      ? `${emojiPrefix} ${GRAY}${BOLD}${t.pending}${RESET}`
+    return isIconStyle
+      ? `${iconPrefix} ${GRAY}${BOLD}${t.pending}${RESET}`
       : `${WHITE}${t.prefix}${RESET} ${GRAY}${BOLD}${t.pending}${RESET}`;
   }
 
@@ -78,13 +81,13 @@ export function formatActiveModelDisplay(m, normLang, style = 'text') {
   if (role === 'planner' || role === 'executor') {
     const roleWord = t[role];
     const roleColor = getActiveModelRoleColor(role);
-    return isEmoji
-      ? `${emojiPrefix} ${roleColor}${BOLD}${roleWord}${RESET} ${GRAY}→${RESET} ${modelPart}`
+    return isIconStyle
+      ? `${iconPrefix} ${roleColor}${BOLD}${roleWord}${RESET} ${GRAY}→${RESET} ${modelPart}`
       : `${roleColor}${BOLD}${roleWord}${RESET}${WHITE}:${RESET} ${modelPart}`;
   }
 
-  return isEmoji
-    ? `${emojiPrefix} ${modelPart}`
+  return isIconStyle
+    ? `${iconPrefix} ${modelPart}`
     : `${WHITE}${t.prefix}${RESET} ${modelPart}`;
 }
 
@@ -323,41 +326,50 @@ export function buildI18nDict(lang, m, labelStyle = 'text', itemStyles = undefin
   };
   const baseDict = dicts[normLang] || dicts['zh-tw'];
 
-  const emojiDict = {};
-  for (const [key, val] of Object.entries(baseDict)) {
-    if (key === 'active-model') {
-      emojiDict[key] = formatActiveModelDisplay(m, normLang, 'emoji');
-      continue;
-    }
-    if (key === 'plugin-update') {
-      if (pluginUpdateLines.length >= 2) {
-        const cur = formatVersionTag(pluginUpdateCurrentTag) || String(pluginUpdateCurrentTag || '');
-        const lat = formatVersionTag(pluginUpdateLatestTag) || String(pluginUpdateLatestTag || '');
-        emojiDict[key] = [
-          `${YELLOW}${BOLD}${EMOJI_MAP['plugin-update']} ${cur} → ${lat}${RESET}`,
-          pluginUpdateLines[1]
-        ].join('\n');
-      } else {
-        emojiDict[key] = '';
-      }
-      continue;
-    }
-    const emoji = EMOJI_MAP[key];
-    if (emoji && val.startsWith(WHITE)) {
-      const afterWhite = val.slice(WHITE.length);
-      const colonIdx = afterWhite.indexOf(':');
-      if (colonIdx !== -1) {
-        emojiDict[key] = `${WHITE}${emoji}${afterWhite.slice(colonIdx + 1)}`;
+  const buildIconDict = (iconMap, styleName) => {
+    const out = {};
+    for (const [key, val] of Object.entries(baseDict)) {
+      if (key === 'active-model') {
+        out[key] = formatActiveModelDisplay(m, normLang, styleName);
         continue;
       }
+      if (key === 'plugin-update') {
+        if (pluginUpdateLines.length >= 2) {
+          const cur = formatVersionTag(pluginUpdateCurrentTag) || String(pluginUpdateCurrentTag || '');
+          const lat = formatVersionTag(pluginUpdateLatestTag) || String(pluginUpdateLatestTag || '');
+          out[key] = [
+            `${YELLOW}${BOLD}${iconMap['plugin-update']} ${cur} → ${lat}${RESET}`,
+            pluginUpdateLines[1]
+          ].join('\n');
+        } else {
+          out[key] = '';
+        }
+        continue;
+      }
+      const icon = iconMap[key];
+      if (icon && val.startsWith(WHITE)) {
+        const afterWhite = val.slice(WHITE.length);
+        const colonIdx = afterWhite.indexOf(':');
+        if (colonIdx !== -1) {
+          out[key] = `${WHITE}${icon}${afterWhite.slice(colonIdx + 1)}`;
+          continue;
+        }
+      }
+      out[key] = val;
     }
-    emojiDict[key] = val;
-  }
+    return out;
+  };
+
+  const emojiDict = buildIconDict(EMOJI_MAP, 'emoji');
+  const nfDict = buildIconDict(NERD_FONT_MAP, 'nf');
 
   const hasItemStyles = itemStyles !== undefined && itemStyles !== null && typeof itemStyles === 'object' && !Array.isArray(itemStyles);
 
   if (!hasItemStyles && normGlobalStyle === 'emoji') {
     return emojiDict;
+  }
+  if (!hasItemStyles && normGlobalStyle === 'nf') {
+    return nfDict;
   }
   if (!hasItemStyles && normGlobalStyle === 'text') {
     return baseDict;
@@ -385,7 +397,13 @@ export function buildI18nDict(lang, m, labelStyle = 'text', itemStyles = undefin
       effectiveStyle = normGlobalStyle;
     }
 
-    resultDict[key] = (effectiveStyle === 'emoji') ? emojiDict[key] : baseDict[key];
+    if (effectiveStyle === 'emoji') {
+      resultDict[key] = emojiDict[key];
+    } else if (effectiveStyle === 'nf') {
+      resultDict[key] = nfDict[key];
+    } else {
+      resultDict[key] = baseDict[key];
+    }
   }
 
   return resultDict;

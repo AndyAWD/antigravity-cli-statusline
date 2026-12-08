@@ -51,9 +51,9 @@ export function normalizeLanguage(lang) {
 }
 
 /**
- * 將標籤樣式別名或問卷選項字串標準化為 'text' 或 'emoji'。
+ * 將標籤樣式別名或問卷選項字串標準化為 'text'、'emoji' 或 'nf'。
  * @param {string} style
- * @returns {'text'|'emoji'}
+ * @returns {'text'|'emoji'|'nf'}
  */
 export function normalizeLabelStyle(style) {
   if (!style || typeof style !== 'string') return 'text';
@@ -61,6 +61,17 @@ export function normalizeLabelStyle(style) {
   const parenMatch = s.match(/[\(（]([a-z0-9\-_]+)[\)）]\s*$/);
   if (parenMatch) {
     s = parenMatch[1].trim();
+  }
+  if (
+    s === 'nf' ||
+    s === 'nerd' ||
+    s === 'nerdfont' ||
+    s === 'nerd-font' ||
+    s === 'nerd_font' ||
+    s === 'nerd font' ||
+    s.includes('nerd')
+  ) {
+    return 'nf';
   }
   if (
     s === 'emoji' ||

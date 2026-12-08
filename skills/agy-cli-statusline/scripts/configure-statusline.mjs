@@ -38,7 +38,7 @@ export {
 // ==========================================
 
 /**
- * 解析使用者輸入之排序字串與個別樣式前綴（e/t/純數字/識別碼/換行）。
+ * 解析使用者輸入之排序字串與個別樣式前綴（nf/e/t/純數字/識別碼/換行）。
  * @param {string} orderStr
  * @param {string[]} selectedIds
  * @returns {{ items: string[], itemStyles: Record<string, string> }}
@@ -81,19 +81,21 @@ export function parseOrderAndStyles(orderStr, selectedIds) {
       if (found && !seen.has(found)) {
         seen.add(found);
         items.push(found);
-        // 判定 chunk 開頭是否指定 emoji
-        if (/^([eE][:_\-\s]|([eE]\d+[\.\s:]?))/i.test(chunk)) {
+        // 判定 chunk 開頭是否指定 nf 或 emoji
+        if (/^(?:nf[:_\-\s]|nf\d+[\.\s:]?)/i.test(chunk)) {
+          itemStyles[found] = 'nf';
+        } else if (/^(?:e[:_\-\s]|e\d+[\.\s:]?)/i.test(chunk)) {
           itemStyles[found] = 'emoji';
         }
         continue;
       }
     }
 
-    // 若非括號選項，正規化該 chunk 中的前綴空格
+    // 若非括號選項，正規化該 chunk 中的前綴空格（nf 須置於 t|e 前，且絕不納入單獨 n 以免與換行衝突）
     const sub = chunk
-      .replace(/\b([teTE])\s*[:_\-]\s*/g, '$1:')
-      .replace(/\b([teTE])\s+(\d+)\b/g, '$1$2')
-      .replace(/\b([teTE])\s+([a-zA-Z0-9\-_]+)\b/g, '$1:$2');
+      .replace(/\b(nf|t|e)\s*[:_\-]\s*/gi, '$1:')
+      .replace(/\b(nf|t|e)\s+(\d+)\b/gi, '$1$2')
+      .replace(/\b(nf|t|e)\s+([a-zA-Z0-9\-_]+)\b/gi, '$1:$2');
 
     // 切割為單一 token（支援純空格分隔，如 "2 1 3" 或 "e1 t2 e3"）
     const tokens = sub.split(/\s+/).map(x => x.trim()).filter(Boolean);
@@ -111,19 +113,20 @@ export function parseOrderAndStyles(orderStr, selectedIds) {
       let matchedId = null;
       let style = 'text';
 
-      // A. 檢查具前綴之數字編號，例如 e1, t1, e:1, t:1, e-1, t_1 (大小寫不分)
-      const prefixNumMatch = part.match(/^([teTE])[:_\-]?(\d+)$/);
+      // A. 檢查具前綴之數字編號，例如 nf1, e1, t1, nf:1, e:1, t:1, nf-1, e-1, t_1 (大小寫不分)
+      const prefixNumMatch = part.match(/^(nf|t|e)[:_\-]?(\d+)$/i);
       if (prefixNumMatch) {
         const prefix = prefixNumMatch[1].toLowerCase();
         const num = parseInt(prefixNumMatch[2], 10);
+        const resolvedStyle = prefix === 'nf' ? 'nf' : (prefix === 'e' ? 'emoji' : 'text');
         if (num >= 1 && num <= selectedIds.length) {
           matchedId = selectedIds[num - 1];
-          style = (prefix === 'e') ? 'emoji' : 'text';
+          style = resolvedStyle;
         } else if (num >= 1 && num <= ALL_STANDARD_METRIC_IDS.length) {
           const standardCandidate = ALL_STANDARD_METRIC_IDS[num - 1];
           if (selectedIds.includes(standardCandidate)) {
             matchedId = standardCandidate;
-            style = (prefix === 'e') ? 'emoji' : 'text';
+            style = resolvedStyle;
           }
         }
       }
@@ -146,16 +149,16 @@ export function parseOrderAndStyles(orderStr, selectedIds) {
         }
       }
 
-      // C. 檢查具前綴之英文識別碼，例如 e:quota, t:quota, e-quota, t_quota (大小寫不分)
+      // C. 檢查具前綴之英文識別碼，例如 nf:quota, e:quota, t:quota, nf-quota, e-quota, t_quota (大小寫不分)
       if (!matchedId) {
-        const prefixIdMatch = part.match(/^([teTE])[:_\-](.+)$/);
+        const prefixIdMatch = part.match(/^(nf|t|e)[:_\-](.+)$/i);
         if (prefixIdMatch) {
           const prefix = prefixIdMatch[1].toLowerCase();
           const candidateId = prefixIdMatch[2].toLowerCase().trim();
           const found = selectedIds.find(id => id.toLowerCase() === candidateId);
           if (found) {
             matchedId = found;
-            style = (prefix === 'e') ? 'emoji' : 'text';
+            style = prefix === 'nf' ? 'nf' : (prefix === 'e' ? 'emoji' : 'text');
           }
         }
       }
@@ -172,8 +175,8 @@ export function parseOrderAndStyles(orderStr, selectedIds) {
       if (matchedId && !seen.has(matchedId)) {
         seen.add(matchedId);
         items.push(matchedId);
-        if (style === 'emoji') {
-          itemStyles[matchedId] = 'emoji';
+        if (style === 'emoji' || style === 'nf') {
+          itemStyles[matchedId] = style;
         }
       }
     }
@@ -339,7 +342,17 @@ function parseCliConfiguration(argv) {
     try {
       const customStyles = JSON.parse(itemStylesStr.replace(/^\uFEFF/, ''));
       if (typeof customStyles === 'object' && customStyles !== null && !Array.isArray(customStyles)) {
-        itemStyles = { ...itemStyles, ...customStyles };
+        for (const [k, v] of Object.entries(customStyles)) {
+          if (typeof v !== 'string') continue;
+          const normStyle = normalizeLabelStyle(v);
+          if (normStyle === 'emoji' || normStyle === 'nf') {
+            itemStyles[k] = normStyle;
+          } else if (labelStyle === 'emoji' || labelStyle === 'nf') {
+            itemStyles[k] = 'text';
+          } else {
+            delete itemStyles[k];
+          }
+        }
       }
     } catch (e) {
       console.error('解析 --item-styles JSON 字串失敗：', e);
@@ -419,7 +432,7 @@ function updateSettingsFile(settingsPath, config, statusLineCommand) {
       statusLineCommand,
       updateStatusLine: true,
       preserveExistingStatuslineCommand: false,
-      useR27StyleNormalization: false
+      useR27StyleNormalization: true
     });
   } catch (err) {
     console.warn(`更新設定檔 ${settingsPath} 時略過（${err.message}）。可於 CLI 輸入 /statusline ${statusLineCommand} 手動套用。`);
