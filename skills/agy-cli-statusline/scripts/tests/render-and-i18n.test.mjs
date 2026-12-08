@@ -9,6 +9,7 @@ import {
   getDisplayWidth,
   normalizeLabelStyle,
   EMOJI_MAP,
+  NERD_FONT_MAP,
   getGitBranch,
   getGitDirty,
   resolveTerminalWidth,
@@ -285,12 +286,15 @@ async function main() {
     console.log("\n[Test R21] Verifying normalizeLabelStyle, getDisplayWidth with emojis, and buildI18nDict('emoji')...");
     assert.strictEqual(normalizeLabelStyle('text'), 'text');
     assert.strictEqual(normalizeLabelStyle('emoji'), 'emoji');
+    assert.strictEqual(normalizeLabelStyle('nf'), 'nf');
+    assert.strictEqual(normalizeLabelStyle('Nerd Font 圖示（需終端支援 Nerd Font）（nf）'), 'nf');
     assert.strictEqual(normalizeLabelStyle('Emoji 圖示（例如：🤖 Gemini 3.1 Pro）（emoji）'), 'emoji');
     assert.strictEqual(normalizeLabelStyle('文字標籤（例如：模型: Gemini 3.1 Pro）（text）'), 'text');
     assert.strictEqual(normalizeLabelStyle(undefined), 'text');
 
-    // Display width checks for surrogate-pair emojis and variation selectors
+    // Display width checks for surrogate-pair emojis, Nerd Font PUA glyphs, and variation selectors
     assert.strictEqual(getDisplayWidth('🤖'), 2, '🤖 should have display width 2');
+    assert.strictEqual(getDisplayWidth(NERD_FONT_MAP['model-name']), 1, 'Nerd Font BMP PUA glyph should have display width 1');
     assert.strictEqual(getDisplayWidth('🔋 100%'), 7, '🔋 (2) + space (1) + 100% (4) = 7');
     assert.strictEqual(getDisplayWidth('⏳ 4h 30m'), 9, '⏳ (2) + space (1) + 4h 30m (6) = 9');
 
@@ -633,6 +637,19 @@ async function main() {
       ['token-count', 'token-count-bar'],
       'Token count bar conflict must NOT merge'
     );
+    assert.deepStrictEqual(
+      preprocessAdjacentItems(['quota', 'quota-bar'], { quota: 'nf', 'quota-bar': 'nf' }),
+      ['quota+bar'],
+      'Matching nf styles must merge into quota+bar'
+    );
+    assert.deepStrictEqual(
+      preprocessAdjacentItems(['quota', 'quota-bar'], { quota: 'nf', 'quota-bar': 'emoji' }),
+      ['quota', 'quota-bar'],
+      'Style conflict (nf vs emoji) must NOT merge into quota+bar'
+    );
+
+    const nfDictR26 = buildI18nDict('zh-tw', dummyMetrics, 'nf');
+    assert.strictEqual(stripAnsi(nfDictR26['quota+bar']), `${NERD_FONT_MAP.quota} 88% [████████░░]`);
 
     // 2. buildI18nDict with itemStyles
     const dictR26 = buildI18nDict('zh-tw', dummyMetrics, 'text', { quota: 'emoji' });

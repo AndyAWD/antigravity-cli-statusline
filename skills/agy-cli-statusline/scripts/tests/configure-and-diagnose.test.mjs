@@ -706,17 +706,17 @@ async function testCase8QuestionsJsonMetricIds() {
 }
 
 // ==========================================
-// 測試情境 9：驗證標籤顯示樣式（--style text / emoji）與 questions.json style_options
+// 測試情境 9：驗證標籤顯示樣式（--style text / emoji / nf）與 questions.json style_options
 // ==========================================
 async function testCase9LabelStyleConfig() {
-  console.log('\n--- 執行測試情境 9：驗證標籤顯示樣式（--style text / emoji）與 questions.json style_options ---');
+  console.log('\n--- 執行測試情境 9：驗證標籤顯示樣式（--style text / emoji / nf）與 questions.json style_options ---');
   const questionsPath = path.join(originalScriptsDir, '..', 'resources', 'questions.json');
   const questionsData = JSON.parse(fs.readFileSync(questionsPath, 'utf8'));
 
   for (const lang of ['zh-tw', 'zh-cn', 'us', 'jp']) {
     const langData = questionsData[lang];
     assert.ok(typeof langData.style_question === 'string' && langData.style_question.length > 0, `${lang}.style_question 必須為非空字串`);
-    assert.ok(Array.isArray(langData.style_options) && langData.style_options.length === 2, `${lang}.style_options 必須包含 2 個選項`);
+    assert.ok(Array.isArray(langData.style_options) && langData.style_options.length === 3, `${lang}.style_options 必須包含 3 個選項`);
   }
 
   const sandbox = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-test-case9-'));
@@ -760,6 +760,19 @@ async function testCase9LabelStyleConfig() {
 
     const cliSettings2 = JSON.parse(fs.readFileSync(cliSettingsPath, 'utf8'));
     assert.strictEqual(cliSettings2.ui.footer.labelStyle, 'text', 'CLI 設定檔必須更新為 labelStyle: "text"');
+
+    // 2b. 傳入 Nerd Font 圖示選項切換為 nf
+    const argsNf = [
+      '--lang', 'zh-tw',
+      '--style', 'Nerd Font 圖示（需終端支援 Nerd Font）（nf）',
+      '--selected', selected,
+      '--order', '1,2',
+      '--workspace', sandbox
+    ];
+    const resNf = await runScript(configureScriptSrc, argsNf, env);
+    assert.strictEqual(resNf.code, 0, '傳入 --style nf 選項時配置腳本必須成功執行');
+    const cliSettingsNf = JSON.parse(fs.readFileSync(cliSettingsPath, 'utf8'));
+    assert.strictEqual(cliSettingsNf.ui.footer.labelStyle, 'nf', 'CLI 設定檔必須更新為 labelStyle: "nf"');
 
     // 3. 若未提供 --style，且原先無 labelStyle 時，預設回退為 text
     const sandbox2 = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-test-case9-default-'));
@@ -974,6 +987,18 @@ async function testCase10FiveCategoryTabsAndParenthesisDefense() {
   const resBracket = parseOrderAndStyles(bracketInput, testIds);
   assert.deepStrictEqual(resBracket.items, ['model-name', 'quota', 'n', 'git-branch']);
   assert.deepStrictEqual(resBracket.itemStyles, { 'model-name': 'emoji', 'quota': 'emoji' });
+
+  // 13. Nerd Font (nf) 前綴與換行 n 混搭
+  const resNfMix = parseOrderAndStyles('nf1, e2, n, nf:git-branch, 5', testIds);
+  assert.deepStrictEqual(resNfMix.items, ['model-name', 'quota', 'n', 'git-branch', 'memory-usage']);
+  assert.deepStrictEqual(resNfMix.itemStyles, {
+    'model-name': 'nf',
+    'quota': 'emoji',
+    'git-branch': 'nf'
+  });
+  const resNfSpaceNewline = parseOrderAndStyles('nf model-name n quota', testIds);
+  assert.deepStrictEqual(resNfSpaceNewline.items, ['model-name', 'n', 'quota']);
+  assert.deepStrictEqual(resNfSpaceNewline.itemStyles, { 'model-name': 'nf' });
 
   console.log('✅ 測試情境 10 通過！');
 }
