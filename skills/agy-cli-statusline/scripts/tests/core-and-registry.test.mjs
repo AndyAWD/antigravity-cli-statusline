@@ -11,6 +11,7 @@ import {
   ALL_STANDARD_METRIC_IDS,
   ADJACENT_PAIRS,
   EMOJI_MAP,
+  NERD_FONT_MAP,
   buildQuestionsJsonObject,
   buildPromptsJsonObject
 } from '../lib/metrics/registry.mjs';
@@ -33,6 +34,7 @@ const EXPECTED_STATUSLINE_QUOTA_EXPORTS = [
   'EMOJI_MAP',
   'GITHUB_LATEST_RELEASE_URL',
   'HOOK_VERSION',
+  'NERD_FONT_MAP',
   'PLUGIN_REPO_URL',
   'STEP_UP_INTERMEDIATE_THRESHOLD',
   'buildI18nDict',
@@ -125,9 +127,9 @@ async function main() {
     console.log(`✅ Audit #6 passed! Version is consistently ${HOOK_VERSION}.`);
 
     // ----------------------------------------------------
-    // 2. Registry Zero-Drift：questions.json / prompts.json / 39 指標 / 無多餘括號 / 44 鍵 EMOJI_MAP
+    // 2. Registry Zero-Drift：questions.json / prompts.json / 41 指標 / 無多餘括號 / 47 鍵 EMOJI_MAP
     // ----------------------------------------------------
-    console.log('\n[Test 2] Verifying registry zero-drift (questions.json, prompts.json, 39 metrics, parentheses, 44 EMOJI_MAP keys)...');
+    console.log('\n[Test 2] Verifying registry zero-drift (questions.json, prompts.json, 41 metrics, parentheses, 47 EMOJI_MAP keys)...');
     const questionsPath = path.join(SKILL_DIR, 'resources', 'questions.json');
     const promptsPath = path.join(SKILL_DIR, 'resources', 'prompts.json');
 
@@ -174,7 +176,7 @@ async function main() {
     for (const locale of SUPPORTED_LOCALES) {
       const localeData = builtQuestions[locale];
       assert.ok(localeData, `questions.json must contain locale ${locale}`);
-      assert.strictEqual(localeData.options.length, 39, `${locale} options must have 39 items`);
+      assert.strictEqual(localeData.options.length, 41, `${locale} options must have 41 items`);
 
       const extractedIds = [];
       for (const opt of localeData.options) {
@@ -193,15 +195,19 @@ async function main() {
       );
     }
 
-    // 驗證 EMOJI_MAP 44 個鍵（39 項標準指標 + 5 組 ADJACENT_PAIRS 合併鍵）
+    // 驗證 EMOJI_MAP 與 NERD_FONT_MAP 47 個鍵（41 項標準指標 + 6 組 ADJACENT_PAIRS 合併鍵）
     const emojiKeys = Object.keys(EMOJI_MAP);
-    assert.strictEqual(ADJACENT_PAIRS.length, 5, 'ADJACENT_PAIRS must contain 5 pairs');
-    assert.strictEqual(emojiKeys.length, 44, `EMOJI_MAP must contain 44 keys, got ${emojiKeys.length}`);
+    const nfKeys = Object.keys(NERD_FONT_MAP);
+    assert.strictEqual(ADJACENT_PAIRS.length, 6, 'ADJACENT_PAIRS must contain 6 pairs');
+    assert.strictEqual(emojiKeys.length, 47, `EMOJI_MAP must contain 47 keys, got ${emojiKeys.length}`);
+    assert.strictEqual(nfKeys.length, 47, `NERD_FONT_MAP must contain 47 keys, got ${nfKeys.length}`);
     for (const id of ALL_STANDARD_METRIC_IDS) {
       assert.ok(typeof EMOJI_MAP[id] === 'string' && EMOJI_MAP[id].length > 0, `EMOJI_MAP must include non-empty emoji for ${id}`);
+      assert.ok(typeof NERD_FONT_MAP[id] === 'string' && NERD_FONT_MAP[id].length > 0, `NERD_FONT_MAP must include non-empty glyph for ${id}`);
     }
     for (const pair of ADJACENT_PAIRS) {
       assert.strictEqual(EMOJI_MAP[pair.merged], EMOJI_MAP[pair.val], `EMOJI_MAP[${pair.merged}] must equal EMOJI_MAP[${pair.val}]`);
+      assert.strictEqual(NERD_FONT_MAP[pair.merged], NERD_FONT_MAP[pair.val], `NERD_FONT_MAP[${pair.merged}] must equal NERD_FONT_MAP[${pair.val}]`);
     }
 
     // 驗證 syncResources(tmpDir) 寫入無 BOM 且完全相等的資源檔
@@ -240,19 +246,19 @@ async function main() {
     console.log('✅ Renderer registry passed!');
 
     // ----------------------------------------------------
-    // 4. 向後相容匯出契約驗證（49 + 13 + 7 + checkPluginHookSync）
+    // 4. 向後相容匯出契約驗證（50 + 13 + 7 + checkPluginHookSync）
     // ----------------------------------------------------
     console.log('\n[Test 4] Verifying backwards-compatible export contracts...');
     const actualStatuslineExports = Object.keys(statuslineQuotaExports).sort();
     assert.strictEqual(
       actualStatuslineExports.length,
-      49,
-      `statusline-quota.mjs must export 49 symbols, got ${actualStatuslineExports.length}: ${JSON.stringify(actualStatuslineExports)}`
+      50,
+      `statusline-quota.mjs must export 50 symbols, got ${actualStatuslineExports.length}: ${JSON.stringify(actualStatuslineExports)}`
     );
     assert.deepStrictEqual(
       actualStatuslineExports,
       [...EXPECTED_STATUSLINE_QUOTA_EXPORTS].sort(),
-      'statusline-quota.mjs exported symbol names must match all 49 expected symbols'
+      'statusline-quota.mjs exported symbol names must match all 50 expected symbols'
     );
 
     const actualFetchExports = Object.keys(fetchLocalQuotaExports).sort();
@@ -284,7 +290,7 @@ async function main() {
       'function',
       'diagnose-statusline.mjs must export checkPluginHookSync function'
     );
-    console.log('✅ Backwards-compatible export contracts passed! (49 + 13 + 7 + checkPluginHookSync)');
+    console.log('✅ Backwards-compatible export contracts passed! (50 + 13 + 7 + checkPluginHookSync)');
 
     console.log('\n🎉 All core-and-registry.test.mjs tests passed successfully!');
     process.exit(0);

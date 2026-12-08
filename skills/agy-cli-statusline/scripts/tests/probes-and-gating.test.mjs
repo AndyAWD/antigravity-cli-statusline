@@ -373,28 +373,28 @@ async function main() {
       assert.strictEqual(sessionOnlyMetrics.artifactsCount, 1, 'extractMetricsAsync must fall back to meta.session_id when scanning artifacts');
       assert.strictEqual(sessionOnlyMetrics.conversationIdShort, convIdR34.replace(/-/g, '').slice(0, 8), 'extractMetricsAsync must fall back to meta.session_id for conversation-id');
 
-      // 5. Enabling all 39 metrics (50 items) without env wait overrides completes cleanly within budget and exits 0
-      const all39Items = [
+      // 5. Enabling all 41 metrics (52 items) without env wait overrides completes cleanly within budget and exits 0
+      const all41Items = [
         'model-name', 'active-model', 'account-email', 'plan-tier', 'sandbox-status', 'n',
         'agent-profile', 'agent-state', 'subagents', 'artifacts', 'pending-input', 'background-tasks', 'tool-confirmation', 'n', 'n',
-        'context-used', 'context-used-bar', 'token-count', 'token-count-bar', 'cache-hit', 'cache-hit-bar', 'n',
+        'context-used', 'context-used-bar', 'token-count', 'token-count-bar', 'cache-hit', 'cache-hit-bar', 'cache-hit-total', 'cache-hit-total-bar', 'n',
         'quota', 'quota-bar', 'quota-reset-countdown', 'quota-reset-time', 'n',
         'quota-weekly', 'quota-weekly-bar', 'quota-weekly-countdown', 'quota-weekly-reset-time', 'n', 'n',
         'vcs-dirty', 'vcs-type', 'git-branch', 'n', 'project-path', 'project-full-path', 'n', 'n',
         'mode', 'conversation-id', 'conversation-title', 'memory-usage', 'cli-version', 'app-version', 'plugin-version', 'n', 'plugin-update'
       ];
       writeFileSync(join(homeR34, '.gemini', 'settings.json'), JSON.stringify({
-        ui: { language: 'zh-tw', footer: { items: all39Items } }
+        ui: { language: 'zh-tw', footer: { items: all41Items } }
       }), 'utf8');
       const allStart = Date.now();
-      const resAll39 = await runStatusline({
+      const resAll41 = await runStatusline({
         ...metaR34,
-        conversation_id: 'conv-r34-all39',
+        conversation_id: 'conv-r34-all41',
         terminal_width: 140
       }, homeR34);
       const allElapsed = Date.now() - allStart;
-      assert.strictEqual(resAll39.code, 0, `All 39 metrics statusline failed: ${resAll39.stderr}`);
-      assert.ok(allElapsed < 2500, `All 39 metrics statusline took too long (${allElapsed}ms)`);
+      assert.strictEqual(resAll41.code, 0, `All 41 metrics statusline failed: ${resAll41.stderr}`);
+      assert.ok(allElapsed < 2500, `All 41 metrics statusline took too long (${allElapsed}ms)`);
 
       // 6. getGitBranch fast-path via .git/HEAD without subprocess & detached HEAD fallback
       const fastHeadRepo = join(sandboxR34, 'fast-head-repo');

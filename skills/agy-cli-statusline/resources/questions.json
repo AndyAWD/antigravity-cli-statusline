@@ -3,7 +3,8 @@
     "style_question": "選擇狀態列標籤顯示樣式",
     "style_options": [
       "文字標籤（例如：模型: Gemini 3.1 Pro）（text）",
-      "Emoji 圖示（例如：🤖 Gemini 3.1 Pro）（emoji）"
+      "Emoji 圖示（例如：🤖 Gemini 3.1 Pro）（emoji）",
+      "Nerd Font 圖示（需終端支援 Nerd Font）（nf）"
     ],
     "question": "選擇要顯示的狀態列指標（下一步將進行排序）",
     "categories": [
@@ -45,8 +46,10 @@
           "🧠 脈絡用量長條圖（context-used-bar）",
           "💰 目前工作階段消耗的精確權杖數量（token-count）",
           "💰 權杖數長條圖（token-count-bar）",
-          "🎯 目前對話最近一輪的提示快取命中率（cache-hit）",
-          "🎯 快取命中率長條圖（cache-hit-bar）"
+          "🎯 目前對話最近一輪的單輪快取命中率（cache-hit）",
+          "🎯 單輪快取命中率長條圖（cache-hit-bar）",
+          "📊 目前對話全工作階段累計快取命中率（cache-hit-total）",
+          "📊 累計快取命中率長條圖（cache-hit-total-bar）"
         ]
       },
       {
@@ -102,8 +105,10 @@
       "🧠 脈絡用量長條圖（context-used-bar）",
       "💰 目前工作階段消耗的精確權杖數量（token-count）",
       "💰 權杖數長條圖（token-count-bar）",
-      "🎯 目前對話最近一輪的提示快取命中率（cache-hit）",
-      "🎯 快取命中率長條圖（cache-hit-bar）",
+      "🎯 目前對話最近一輪的單輪快取命中率（cache-hit）",
+      "🎯 單輪快取命中率長條圖（cache-hit-bar）",
+      "📊 目前對話全工作階段累計快取命中率（cache-hit-total）",
+      "📊 累計快取命中率長條圖（cache-hit-total-bar）",
       "📁 目前工作區專案短路徑（project-path）",
       "📍 目前工作區專案完整路徑（project-full-path）",
       "🔀 目前工作區專案的 Git 分支（git-branch）",
@@ -128,7 +133,8 @@
     "style_question": "选择状态栏标签显示样式",
     "style_options": [
       "文字标签（例如：模型: Gemini 3.1 Pro）（text）",
-      "Emoji 图标（例如：🤖 Gemini 3.1 Pro）（emoji）"
+      "Emoji 图标（例如：🤖 Gemini 3.1 Pro）（emoji）",
+      "Nerd Font 图标（需终端支持 Nerd Font）（nf）"
     ],
     "question": "选择要显示的状态栏指标（下一步将进行排序）",
     "categories": [
@@ -170,8 +176,10 @@
           "🧠 上下文用量长条图（context-used-bar）",
           "💰 当前会话消耗的精确令牌数量（token-count）",
           "💰 令牌数长条图（token-count-bar）",
-          "🎯 当前对话最近一轮的提示缓存命中率（cache-hit）",
-          "🎯 缓存命中率长条图（cache-hit-bar）"
+          "🎯 当前对话最近一轮的单轮缓存命中率（cache-hit）",
+          "🎯 单轮缓存命中率长条图（cache-hit-bar）",
+          "📊 当前对话全会话累计缓存命中率（cache-hit-total）",
+          "📊 累计缓存命中率长条图（cache-hit-total-bar）"
         ]
       },
       {
@@ -227,8 +235,10 @@
       "🧠 上下文用量长条图（context-used-bar）",
       "💰 当前会话消耗的精确令牌数量（token-count）",
       "💰 令牌数长条图（token-count-bar）",
-      "🎯 当前对话最近一轮的提示缓存命中率（cache-hit）",
-      "🎯 缓存命中率长条图（cache-hit-bar）",
+      "🎯 当前对话最近一轮的单轮缓存命中率（cache-hit）",
+      "🎯 单轮缓存命中率长条图（cache-hit-bar）",
+      "📊 当前对话全会话累计缓存命中率（cache-hit-total）",
+      "📊 累计缓存命中率长条图（cache-hit-total-bar）",
       "📁 当前工作区项目短路径（project-path）",
       "📍 当前工作区项目完整路径（project-full-path）",
       "🔀 当前工作区项目的 Git 分支（git-branch）",
@@ -253,7 +263,8 @@
     "style_question": "Select statusline label display style",
     "style_options": [
       "Text labels (e.g., Model: Gemini 3.1 Pro) (text)",
-      "Emoji icons (e.g., 🤖 Gemini 3.1 Pro) (emoji)"
+      "Emoji icons (e.g., 🤖 Gemini 3.1 Pro) (emoji)",
+      "Nerd Font icons (requires Nerd Font in terminal) (nf)"
     ],
     "question": "Select statusline metrics to display (sorting will be done in the next step)",
     "categories": [
@@ -295,8 +306,10 @@
           "🧠 Context used bar graph (context-used-bar)",
           "💰 Exact token count for current session (token-count)",
           "💰 Token count bar graph (token-count-bar)",
-          "🎯 Prompt cache hit rate for latest turn (cache-hit)",
-          "🎯 Cache hit rate bar graph (cache-hit-bar)"
+          "🎯 Latest turn prompt cache hit rate (cache-hit)",
+          "🎯 Latest turn cache hit rate bar graph (cache-hit-bar)",
+          "📊 Cumulative session prompt cache hit rate (cache-hit-total)",
+          "📊 Cumulative cache hit rate bar graph (cache-hit-total-bar)"
         ]
       },
       {
@@ -352,8 +365,10 @@
       "🧠 Context used bar graph (context-used-bar)",
       "💰 Exact token count for current session (token-count)",
       "💰 Token count bar graph (token-count-bar)",
-      "🎯 Prompt cache hit rate for latest turn (cache-hit)",
-      "🎯 Cache hit rate bar graph (cache-hit-bar)",
+      "🎯 Latest turn prompt cache hit rate (cache-hit)",
+      "🎯 Latest turn cache hit rate bar graph (cache-hit-bar)",
+      "📊 Cumulative session prompt cache hit rate (cache-hit-total)",
+      "📊 Cumulative cache hit rate bar graph (cache-hit-total-bar)",
       "📁 Current workspace short path (project-path)",
       "📍 Current workspace full path (project-full-path)",
       "🔀 Current Git branch (git-branch)",
@@ -378,7 +393,8 @@
     "style_question": "ステータスラインのラベル表示スタイルを選択してください",
     "style_options": [
       "テキストラベル（例：モデル: Gemini 3.1 Pro）（text）",
-      "絵文字アイコン（例：🤖 Gemini 3.1 Pro）（emoji）"
+      "絵文字アイコン（例：🤖 Gemini 3.1 Pro）（emoji）",
+      "Nerd Font アイコン（Nerd Font 対応端末が必要）（nf）"
     ],
     "question": "表示するステータスラインの指標を選択してください（並べ替えは次のステップで行います）",
     "categories": [
@@ -421,7 +437,9 @@
           "💰 現在のセッションの正確なトークン数（token-count）",
           "💰 トークン数バーグラフ（token-count-bar）",
           "🎯 直近ターンのプロンプトキャッシュ命中率（cache-hit）",
-          "🎯 キャッシュ命中率バーグラフ（cache-hit-bar）"
+          "🎯 直近キャッシュ命中率バーグラフ（cache-hit-bar）",
+          "📊 現在セッションの累計プロンプトキャッシュ命中率（cache-hit-total）",
+          "📊 累計キャッシュ命中率バーグラフ（cache-hit-total-bar）"
         ]
       },
       {
@@ -478,7 +496,9 @@
       "💰 現在のセッションの正確なトークン数（token-count）",
       "💰 トークン数バーグラフ（token-count-bar）",
       "🎯 直近ターンのプロンプトキャッシュ命中率（cache-hit）",
-      "🎯 キャッシュ命中率バーグラフ（cache-hit-bar）",
+      "🎯 直近キャッシュ命中率バーグラフ（cache-hit-bar）",
+      "📊 現在セッションの累計プロンプトキャッシュ命中率（cache-hit-total）",
+      "📊 累計キャッシュ命中率バーグラフ（cache-hit-total-bar）",
       "📁 現在のワークスペースの短いパス（project-path）",
       "📍 現在のワークスペースの完全なパス（project-full-path）",
       "🔀 現在のGitブランチ（git-branch）",

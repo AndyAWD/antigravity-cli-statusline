@@ -165,6 +165,8 @@ export function getDisplayWidth(str) {
     } else if (
       (cp >= 0x0080 && cp <= 0x024f) ||
       (cp >= 0x2500 && cp <= 0x259f) ||
+      (cp >= 0xe000 && cp <= 0xf8ff) ||
+      (cp >= 0xf0000 && cp <= 0xffffd) ||
       cp === 0x2713 ||
       cp === 0x2714 ||
       cp === 0x2717 ||

@@ -55,7 +55,7 @@ export function validateCliLayoutInput(raw = {}) {
     for (const [k, v] of Object.entries(raw.itemStyles)) {
       if (!STANDARD_ID_SET.has(k)) continue;
       const st = normalizeLabelStyle(v);
-      if (st === 'emoji' || st === 'text') {
+      if (st === 'emoji' || st === 'nf' || st === 'text') {
         itemStyles[k] = st;
       }
     }

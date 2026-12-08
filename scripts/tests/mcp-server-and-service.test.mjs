@@ -1899,9 +1899,9 @@ test('StatuslineService computes cacheHitRate via 3-tier fallback, timestamp arb
       cacheReadTokens: 900,
       cacheCreationTokens: 60
     });
-    assert.ok(resLs.snapshot.renderedItems.text['cache-hit']?.plainText.includes('90.0%'));
+    assert.ok(resLs.snapshot.renderedItems.text['cache-hit']?.plainText.startsWith('單輪快取命中: 90.0%'));
     assert.ok(resLs.snapshot.renderedItems.text['cache-hit-bar']?.plainText.includes('█'));
-    assert.ok(resLs.snapshot.renderedItems.text['cache-hit+bar']?.plainText.includes('90.0%'));
+    assert.ok(resLs.snapshot.renderedItems.text['cache-hit+bar']?.plainText.startsWith('單輪快取命中: 90.0%'));
     assert.ok(resLs.plainText.includes(' | Cache Hit: 90.0%'), `Expected Cache Hit in plainText, got:\n${resLs.plainText}`);
 
     // Tier 2: cli-ctx legacy (hasCacheBreakdown: false) falls back to transcript.jsonl lastUsage (850 / 1000 = 85.0%)
@@ -1924,6 +1924,104 @@ test('StatuslineService computes cacheHitRate via 3-tier fallback, timestamp arb
     telemetryMode = 'stale-disk-cache';
     const resNewerTranscript = await svc.getDashboardSnapshot({ conversationId: convId, forceRefresh: true });
     assert.equal(resNewerTranscript.snapshot.context.cacheHitRate, 85, 'Newer transcript must supersede stale disk cache usageUpdatedAt');
+
+    // Tier 2c: Causal precedence — when transcript contains cache's usage as an earlier step, transcript wins even if disk usageUpdatedAt is later (polling inversion) and cache has thinkingOutputTokens
+    fs.writeFileSync(path.join(logsDir, 'transcript.jsonl'), [
+      JSON.stringify({
+        type: 'PLANNER_RESPONSE',
+        model: 'MODEL_PLACEHOLDER_M401',
+        input_tokens: 500,
+        output_tokens: 10,
+        cache_read_tokens: 500,
+        cache_creation_tokens: 0,
+        created_at: new Date(trOlderTs).toISOString()
+      }),
+      JSON.stringify({
+        type: 'PLANNER_RESPONSE',
+        model: 'MODEL_PLACEHOLDER_M401',
+        input_tokens: 100,
+        output_tokens: 30,
+        cache_read_tokens: 850,
+        cache_creation_tokens: 50,
+        created_at: new Date(trNewerTs).toISOString()
+      })
+    ].join('\n') + '\n', 'utf8');
+    const svcInversion = new StatuslineService({
+      homeDir: tmpHome,
+      pluginRootDir: ROOT,
+      fetchReleaseFn: async () => ({ tag: '' }),
+      resolveCliVersionFn: async () => ({ tag: 'v2.1.4' }),
+      resolveAppVersionFn: async () => ({ tag: 'v2.34.0' }),
+      execFn: async () => ({ stdout: '', ok: false, notFound: true }),
+      collectLsTelemetryFn: async () => ({
+        cache: { models: {}, weekly: {}, shortTerm: {}, updatedAt: Date.now() },
+        telemetryStatus: { lsConnected: false, lsEnvSource: 'none', source: 'plugin_cache', warning: 'LS offline' },
+        runtimeTelemetry: {
+          conversationId: convId,
+          modelDisplayName: 'Gemini 3.8 Flash (High)',
+          usage: { inputTokens: 500, outputTokens: 10, thinkingOutputTokens: 4, responseOutputTokens: 6, cacheReadTokens: 500, cacheCreationTokens: 0 },
+          hasCacheBreakdown: true,
+          usageUpdatedAt: trNewerTs + 30_000,
+          estimatedTokensUsed: 20000,
+          maxContextTokens: 256000,
+          tokenBreakdown: []
+        }
+      })
+    });
+    const resCausalInversion = await svcInversion.getDashboardSnapshot({ conversationId: convId, forceRefresh: true });
+    assert.equal(resCausalInversion.snapshot.context.cacheHitRate, 85, 'Causal history in transcript must beat inverted polling usageUpdatedAt');
+
+    // Tier 2d: Same-turn preservation keeps cache thinkingOutputTokens/responseOutputTokens; usageEventAt arbitrates on same-clock basis
+    const svcSameTurnAndEvent = new StatuslineService({
+      homeDir: tmpHome,
+      pluginRootDir: ROOT,
+      fetchReleaseFn: async () => ({ tag: '' }),
+      resolveCliVersionFn: async () => ({ tag: 'v2.1.4' }),
+      resolveAppVersionFn: async () => ({ tag: 'v2.34.0' }),
+      execFn: async () => ({ stdout: '', ok: false, notFound: true }),
+      collectLsTelemetryFn: async () => ({
+        cache: { models: {}, weekly: {}, shortTerm: {}, updatedAt: Date.now() },
+        telemetryStatus: { lsConnected: false, lsEnvSource: 'none', source: 'plugin_cache', warning: 'LS offline' },
+        runtimeTelemetry: {
+          conversationId: convId,
+          modelDisplayName: 'Gemini 3.8 Flash (High)',
+          usage: { inputTokens: 100, outputTokens: 30, thinkingOutputTokens: 12, responseOutputTokens: 18, cacheReadTokens: 850, cacheCreationTokens: 50 },
+          hasCacheBreakdown: true,
+          usageUpdatedAt: trOlderTs,
+          estimatedTokensUsed: 20000,
+          maxContextTokens: 256000,
+          tokenBreakdown: []
+        }
+      })
+    });
+    const resSameTurn = await svcSameTurnAndEvent.getDashboardSnapshot({ conversationId: convId, forceRefresh: true });
+    assert.equal(resSameTurn.snapshot.context.usage?.thinkingOutputTokens, 12, 'Same-turn match must preserve cache thinkingOutputTokens');
+
+    const svcEventAt = new StatuslineService({
+      homeDir: tmpHome,
+      pluginRootDir: ROOT,
+      fetchReleaseFn: async () => ({ tag: '' }),
+      resolveCliVersionFn: async () => ({ tag: 'v2.1.4' }),
+      resolveAppVersionFn: async () => ({ tag: 'v2.34.0' }),
+      execFn: async () => ({ stdout: '', ok: false, notFound: true }),
+      collectLsTelemetryFn: async () => ({
+        cache: { models: {}, weekly: {}, shortTerm: {}, updatedAt: Date.now() },
+        telemetryStatus: { lsConnected: false, lsEnvSource: 'none', source: 'plugin_cache', warning: 'LS offline' },
+        runtimeTelemetry: {
+          conversationId: convId,
+          modelDisplayName: 'Gemini 3.8 Flash (High)',
+          usage: { inputTokens: 200, outputTokens: 10, cacheReadTokens: 600, cacheCreationTokens: 200 },
+          hasCacheBreakdown: true,
+          usageEventAt: trNewerTs - 5000,
+          usageUpdatedAt: trNewerTs + 30_000,
+          estimatedTokensUsed: 25000,
+          maxContextTokens: 256000,
+          tokenBreakdown: []
+        }
+      })
+    });
+    const resEventAt = await svcEventAt.getDashboardSnapshot({ conversationId: convId, forceRefresh: true });
+    assert.equal(resEventAt.snapshot.context.cacheHitRate, 85, 'Newer transcript event time must beat older cache usageEventAt even if cache usageUpdatedAt is later');
 
     // Tier 3: Newer cli-ctx breakdown (usageUpdatedAt > trNewerTs) beats older transcript (600 / (200 + 600 + 200) = 60.0%)
     telemetryMode = 'cli-ctx-with-breakdown';
@@ -2893,6 +2991,131 @@ test('parseAnnotationPbtxtTitle, app_daemon hub discovery, cross-product isolati
   } finally {
     if (deadDaemonServer) await new Promise(r => deadDaemonServer.close(r));
     if (liveDaemonServer) await new Promise(r => liveDaemonServer.close(r));
+    fs.rmSync(tmpHome, { recursive: true, force: true });
+  }
+});
+
+test('StatuslineService computes cacheHitTotalRate, cumulativeUsage, renamed labels, and avoids LS streaming double-count', async () => {
+  resetLsTelemetryMemoryCache();
+  const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-cache-total-svc-'));
+  const pluginData = path.join(tmpHome, 'plugin_data');
+  try {
+    const convId = '33445566-7788-99aa-bbcc-ddeeff001122';
+    const logsDir = path.join(tmpHome, '.gemini', 'antigravity', 'brain', convId, '.system_generated', 'logs');
+    fs.mkdirSync(logsDir, { recursive: true });
+    fs.mkdirSync(pluginData, { recursive: true });
+
+    // Multi-turn transcript: Turn 1 = 900/1000 (90%), Turn 2 = 500/1000 (50%) -> Total = 1400/2000 (70%)
+    fs.writeFileSync(path.join(logsDir, 'transcript.jsonl'), [
+      JSON.stringify({
+        type: 'PLANNER_RESPONSE',
+        model: 'MODEL_PLACEHOLDER_M401',
+        input_tokens: 100,
+        output_tokens: 20,
+        cache_read_tokens: 900,
+        cache_creation_tokens: 0,
+        created_at: '2026-12-06T12:00:00Z'
+      }),
+      JSON.stringify({
+        type: 'PLANNER_RESPONSE',
+        model: 'MODEL_PLACEHOLDER_M401',
+        input_tokens: 500,
+        output_tokens: 25,
+        cache_read_tokens: 500,
+        cache_creation_tokens: 0,
+        created_at: '2026-12-06T12:01:00Z'
+      })
+    ].join('\n') + '\n', 'utf8');
+
+    const svc = new StatuslineService({
+      homeDir: tmpHome,
+      pluginRootDir: ROOT,
+      pluginDataDir: pluginData,
+      fetchReleaseFn: async () => ({ tag: '' }),
+      resolveCliVersionFn: async () => ({ tag: 'v2.1.4' }),
+      resolveAppVersionFn: async () => ({ tag: 'v2.34.0' }),
+      execFn: async () => ({ stdout: '', ok: false, notFound: true }),
+      collectLsTelemetryFn: async () => ({
+        cache: { models: {}, weekly: {}, shortTerm: {}, updatedAt: Date.now() },
+        telemetryStatus: { lsConnected: false, lsEnvSource: 'none', source: 'plugin_cache', warning: 'LS offline' },
+        runtimeTelemetry: {
+          conversationId: convId,
+          modelDisplayName: 'Gemini 3.8 Flash (High)',
+          estimatedTokensUsed: 30000,
+          maxContextTokens: 256000,
+          tokenBreakdown: []
+        }
+      })
+    });
+
+    const snapUs = await svc.getDashboardSnapshot({ conversationId: convId, hostLocale: 'us', forceRefresh: true });
+    assert.equal(snapUs.snapshot.context.cacheHitRate, 50);
+    assert.equal(snapUs.snapshot.context.cacheHitTotalRate, 70);
+    assert.equal(snapUs.snapshot.context.cumulativeUsage?.turnCount, 2);
+    assert.equal(snapUs.snapshot.context.cumulativeUsage?.cacheReadTokens, 1400);
+    assert.equal(snapUs.snapshot.context.cumulativeUsage?.inputTokens, 600);
+    assert.ok(snapUs.snapshot.renderedItems.text['cache-hit'].plainText.startsWith('Turn Cache Hit: 50.0%'));
+    assert.ok(snapUs.snapshot.renderedItems.text['cache-hit-total+bar'].plainText.includes('Total Cache Hit: 70.0%'));
+    assert.ok(snapUs.snapshot.renderedItems.emoji['cache-hit-total+bar'].plainText.startsWith('📊 70.0%'));
+    assert.ok(snapUs.plainText.includes(' | Cache Hit: 50.0% (Total: 70.0%)'), `Expected Total in plainText, got:\n${snapUs.plainText}`);
+
+    const snapZhTw = await svc.getDashboardSnapshot({ conversationId: convId, hostLocale: 'zh-tw', forceRefresh: true });
+    assert.ok(snapZhTw.snapshot.renderedItems.text['cache-hit'].plainText.startsWith('單輪快取命中: 50.0%'));
+    assert.ok(snapZhTw.snapshot.renderedItems.text['cache-hit-total'].plainText.startsWith('累計快取命中: 70.0%'));
+
+    // collectLsTelemetryAsync streaming re-read of last generator step must NOT double-count cumulativeUsage
+    resetLsTelemetryMemoryCache();
+    fs.writeFileSync(path.join(pluginData, 'ls_env.json'), JSON.stringify({
+      ls_address: '127.0.0.1:54399',
+      csrf_token: 'tok-cum-stream'
+    }), 'utf8');
+
+    const streamSteps = [
+      { chatModel: { modelDisplayName: 'Gemini 4 Neon', usage: { inputTokens: 100, cacheReadTokens: 900, outputTokens: 10 } } },
+      { chatModel: { modelDisplayName: 'Gemini 4 Neon', usage: { inputTokens: 200, cacheReadTokens: 800, outputTokens: 5 } } }
+    ];
+    let stepPollPhase = 1;
+    const offsetsSeen = [];
+    const reqStream = async (_port, _tok, _cid, offset) => {
+      offsetsSeen.push(offset);
+      if (stepPollPhase === 1) {
+        return { generatorMetadata: streamSteps.slice(offset) };
+      }
+      // Phase 2: step 1 updated in-place (outputTokens=35) + step 2 added (500 / 500)
+      const expanded = [
+        streamSteps[0],
+        { chatModel: { modelDisplayName: 'Gemini 4 Neon', usage: { inputTokens: 200, cacheReadTokens: 800, outputTokens: 35 } } },
+        { chatModel: { modelDisplayName: 'Gemini 4 Neon', usage: { inputTokens: 500, cacheReadTokens: 500, outputTokens: 20 } } }
+      ];
+      return { generatorMetadata: expanded.slice(offset) };
+    };
+
+    const ls1 = await collectLsTelemetryAsync({
+      homeDir: tmpHome,
+      pluginDataDir: pluginData,
+      conversationId: 'conv-ls-cum-stream',
+      env: {},
+      requestTrajectoryGeneratorMetadataFn: reqStream
+    });
+    assert.equal(ls1.runtimeTelemetry?.cumulativeUsage?.turnCount, 2);
+    assert.equal(ls1.runtimeTelemetry?.cumulativeUsage?.cacheReadTokens, 1700);
+    assert.equal(ls1.runtimeTelemetry?.cumulativeUsage?.inputTokens, 300);
+
+    stepPollPhase = 2;
+    const ls2 = await collectLsTelemetryAsync({
+      homeDir: tmpHome,
+      pluginDataDir: pluginData,
+      conversationId: 'conv-ls-cum-stream',
+      env: {},
+      requestTrajectoryGeneratorMetadataFn: reqStream
+    });
+    assert.deepEqual(offsetsSeen, [0, 1], 'Second poll must re-read index 1 (nextOffset - 1)');
+    assert.equal(ls2.runtimeTelemetry?.cumulativeUsage?.turnCount, 3);
+    assert.equal(ls2.runtimeTelemetry?.cumulativeUsage?.cacheReadTokens, 2200);
+    assert.equal(ls2.runtimeTelemetry?.cumulativeUsage?.inputTokens, 800);
+    assert.equal(ls2.runtimeTelemetry?.cumulativeUsage?.outputTokens, 65);
+  } finally {
+    resetLsTelemetryMemoryCache();
     fs.rmSync(tmpHome, { recursive: true, force: true });
   }
 });

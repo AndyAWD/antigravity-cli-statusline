@@ -18,7 +18,7 @@ import {
   getToolConfirmColor,
   getVcsDirtyColor
 } from '../renderers/ansi.mjs';
-import { ADJACENT_PAIRS, EMOJI_MAP } from './registry.mjs';
+import { ADJACENT_PAIRS, EMOJI_MAP, NERD_FONT_MAP } from './registry.mjs';
 
 /**
  * 將代理執行狀態代碼本地化為對應語系文字。
@@ -41,10 +41,10 @@ export function formatAgentState(state, normLang) {
 }
 
 /**
- * 格式化 Orchestrator 實際執行模型與規劃者／執行者角色（文字直接顯示角色標籤，Emoji 採箭頭分隔；未開啟顯示紅色關閉、尚未路由顯示灰色待命）。
+ * 格式化 Orchestrator 實際執行模型與規劃者／執行者角色（文字直接顯示角色標籤，Emoji 與 Nerd Font 採箭頭分隔；未開啟顯示紅色關閉、尚未路由顯示灰色待命）。
  * @param {object} m
  * @param {string} normLang
- * @param {'text'|'emoji'} [style='text']
+ * @param {'text'|'emoji'|'nf'} [style='text']
  * @returns {string}
  */
 export function formatActiveModelDisplay(m, normLang, style = 'text') {
@@ -58,18 +58,21 @@ export function formatActiveModelDisplay(m, normLang, style = 'text') {
     'jp': { prefix: 'Orchestrator:', planner: 'プランナー', executor: 'エグゼキューター', pending: '待機中', off: 'オフ' }
   };
   const t = labels[normLang] || labels['zh-tw'];
-  const isEmoji = style === 'emoji';
-  const emojiPrefix = `${WHITE}${EMOJI_MAP['active-model'] || '🪄'}${RESET}`;
+  const isIconStyle = style === 'emoji' || style === 'nf';
+  const iconGlyph = style === 'nf'
+    ? (NERD_FONT_MAP['active-model'] || '\uF0D0')
+    : (EMOJI_MAP['active-model'] || '🪄');
+  const iconPrefix = `${WHITE}${iconGlyph}${RESET}`;
 
   if (!isOrchestrator) {
-    return isEmoji
-      ? `${emojiPrefix} ${RED}${BOLD}${t.off}${RESET}`
+    return isIconStyle
+      ? `${iconPrefix} ${RED}${BOLD}${t.off}${RESET}`
       : `${WHITE}${t.prefix}${RESET} ${RED}${BOLD}${t.off}${RESET}`;
   }
 
   if (!modelName) {
-    return isEmoji
-      ? `${emojiPrefix} ${GRAY}${BOLD}${t.pending}${RESET}`
+    return isIconStyle
+      ? `${iconPrefix} ${GRAY}${BOLD}${t.pending}${RESET}`
       : `${WHITE}${t.prefix}${RESET} ${GRAY}${BOLD}${t.pending}${RESET}`;
   }
 
@@ -78,13 +81,13 @@ export function formatActiveModelDisplay(m, normLang, style = 'text') {
   if (role === 'planner' || role === 'executor') {
     const roleWord = t[role];
     const roleColor = getActiveModelRoleColor(role);
-    return isEmoji
-      ? `${emojiPrefix} ${roleColor}${BOLD}${roleWord}${RESET} ${GRAY}→${RESET} ${modelPart}`
+    return isIconStyle
+      ? `${iconPrefix} ${roleColor}${BOLD}${roleWord}${RESET} ${GRAY}→${RESET} ${modelPart}`
       : `${roleColor}${BOLD}${roleWord}${RESET}${WHITE}:${RESET} ${modelPart}`;
   }
 
-  return isEmoji
-    ? `${emojiPrefix} ${modelPart}`
+  return isIconStyle
+    ? `${iconPrefix} ${modelPart}`
     : `${WHITE}${t.prefix}${RESET} ${modelPart}`;
 }
 
@@ -120,6 +123,9 @@ export function buildI18nDict(lang, m, labelStyle = 'text', itemStyles = undefin
   const cacheHitRateColor = m.cacheHitRateColor || GRAY;
   const cacheHitRateVal = (typeof m.cacheHitRateVal === 'string' && m.cacheHitRateVal) ? m.cacheHitRateVal : '--';
   const cacheHitRateBarVal = (typeof m.cacheHitRateBarVal === 'string' && m.cacheHitRateBarVal) ? m.cacheHitRateBarVal : `${GRAY}[░░░░░░░░░░]${RESET}`;
+  const cacheHitTotalRateColor = m.cacheHitTotalRateColor || GRAY;
+  const cacheHitTotalRateVal = (typeof m.cacheHitTotalRateVal === 'string' && m.cacheHitTotalRateVal) ? m.cacheHitTotalRateVal : '--';
+  const cacheHitTotalRateBarVal = (typeof m.cacheHitTotalRateBarVal === 'string' && m.cacheHitTotalRateBarVal) ? m.cacheHitTotalRateBarVal : `${GRAY}[░░░░░░░░░░]${RESET}`;
   const dicts = {
     'zh-tw': {
       'model-name': `${WHITE}模型:${RESET} ${getModelColor(m.fallbackModel)}${BOLD}${m.fallbackModel}${RESET}`,
@@ -128,7 +134,8 @@ export function buildI18nDict(lang, m, labelStyle = 'text', itemStyles = undefin
       'context-used': `${WHITE}脈絡用量:${RESET} ${m.contextColor}${BOLD}${m.usedPct}${RESET}`,
       'memory-usage': `${WHITE}記憶體:${RESET} ${BLUE}${BOLD}${m.memUsage}${RESET}`,
       'token-count': `${WHITE}權杖數:${RESET} ${m.tokenCount}`,
-      'cache-hit': `${WHITE}快取命中:${RESET} ${cacheHitRateColor}${BOLD}${cacheHitRateVal}${RESET}`,
+      'cache-hit': `${WHITE}單輪快取命中:${RESET} ${cacheHitRateColor}${BOLD}${cacheHitRateVal}${RESET}`,
+      'cache-hit-total': `${WHITE}累計快取命中:${RESET} ${cacheHitTotalRateColor}${BOLD}${cacheHitTotalRateVal}${RESET}`,
       'quota-reset-countdown': `${WHITE}五小時倒數:${RESET} ${BLUE}${BOLD}${m.countdownVal}${RESET}`,
       'quota-reset-time': `${WHITE}五小時重置:${RESET} ${BLUE}${BOLD}${m.quotaResetTimeVal}${RESET}`,
       'quota-bar': `${WHITE}五小時可用:${RESET} ${m.quotaBarVal}`,
@@ -138,12 +145,14 @@ export function buildI18nDict(lang, m, labelStyle = 'text', itemStyles = undefin
       'quota-weekly-bar': `${WHITE}七日內可用:${RESET} ${m.weeklyQuotaBarVal}`,
       'context-used-bar': `${WHITE}脈絡用量:${RESET} ${m.contextBarVal}`,
       'token-count-bar': `${WHITE}權杖數:${RESET} ${m.tokenBarVal}`,
-      'cache-hit-bar': `${WHITE}快取命中:${RESET} ${cacheHitRateBarVal}`,
+      'cache-hit-bar': `${WHITE}單輪快取命中:${RESET} ${cacheHitRateBarVal}`,
+      'cache-hit-total-bar': `${WHITE}累計快取命中:${RESET} ${cacheHitTotalRateBarVal}`,
       'quota+bar': `${WHITE}五小時可用:${RESET} ${m.quotaColor}${BOLD}${m.quotaVal}${RESET} ${m.quotaBarVal}`,
       'context-used+bar': `${WHITE}脈絡用量:${RESET} ${m.contextColor}${BOLD}${m.usedPct}${RESET} ${m.contextBarVal}`,
       'quota-weekly+bar': `${WHITE}七日內可用:${RESET} ${m.weeklyQuotaColor}${BOLD}${m.weeklyQuotaVal}${RESET} ${m.weeklyQuotaBarVal}`,
       'token-count+bar': `${WHITE}權杖數:${RESET} ${m.tokenCount} ${m.tokenBarVal}`,
-      'cache-hit+bar': `${WHITE}快取命中:${RESET} ${cacheHitRateColor}${BOLD}${cacheHitRateVal}${RESET} ${cacheHitRateBarVal}`,
+      'cache-hit+bar': `${WHITE}單輪快取命中:${RESET} ${cacheHitRateColor}${BOLD}${cacheHitRateVal}${RESET} ${cacheHitRateBarVal}`,
+      'cache-hit-total+bar': `${WHITE}累計快取命中:${RESET} ${cacheHitTotalRateColor}${BOLD}${cacheHitTotalRateVal}${RESET} ${cacheHitTotalRateBarVal}`,
       'git-branch': `${WHITE}分支: ${BOLD}${m.gitBranch}${RESET}`,
       'project-path': `${WHITE}專案: ${BOLD}${m.projectName}${RESET}`,
       'project-full-path': `${WHITE}完整路徑: ${BOLD}${m.projectFullPath}${RESET}`,
@@ -174,7 +183,8 @@ export function buildI18nDict(lang, m, labelStyle = 'text', itemStyles = undefin
       'context-used': `${WHITE}上下文用量:${RESET} ${m.contextColor}${BOLD}${m.usedPct}${RESET}`,
       'memory-usage': `${WHITE}内存:${RESET} ${BLUE}${BOLD}${m.memUsage}${RESET}`,
       'token-count': `${WHITE}令牌数:${RESET} ${m.tokenCount}`,
-      'cache-hit': `${WHITE}缓存命中:${RESET} ${cacheHitRateColor}${BOLD}${cacheHitRateVal}${RESET}`,
+      'cache-hit': `${WHITE}单轮缓存命中:${RESET} ${cacheHitRateColor}${BOLD}${cacheHitRateVal}${RESET}`,
+      'cache-hit-total': `${WHITE}累计缓存命中:${RESET} ${cacheHitTotalRateColor}${BOLD}${cacheHitTotalRateVal}${RESET}`,
       'quota-reset-countdown': `${WHITE}五小时倒数:${RESET} ${BLUE}${BOLD}${m.countdownVal}${RESET}`,
       'quota-reset-time': `${WHITE}五小时重置:${RESET} ${BLUE}${BOLD}${m.quotaResetTimeVal}${RESET}`,
       'quota-bar': `${WHITE}五小时可用:${RESET} ${m.quotaBarVal}`,
@@ -184,12 +194,14 @@ export function buildI18nDict(lang, m, labelStyle = 'text', itemStyles = undefin
       'quota-weekly-bar': `${WHITE}七日内可用:${RESET} ${m.weeklyQuotaBarVal}`,
       'context-used-bar': `${WHITE}上下文用量:${RESET} ${m.contextBarVal}`,
       'token-count-bar': `${WHITE}令牌数:${RESET} ${m.tokenBarVal}`,
-      'cache-hit-bar': `${WHITE}缓存命中:${RESET} ${cacheHitRateBarVal}`,
+      'cache-hit-bar': `${WHITE}单轮缓存命中:${RESET} ${cacheHitRateBarVal}`,
+      'cache-hit-total-bar': `${WHITE}累计缓存命中:${RESET} ${cacheHitTotalRateBarVal}`,
       'quota+bar': `${WHITE}五小时可用:${RESET} ${m.quotaColor}${BOLD}${m.quotaVal}${RESET} ${m.quotaBarVal}`,
       'context-used+bar': `${WHITE}上下文用量:${RESET} ${m.contextColor}${BOLD}${m.usedPct}${RESET} ${m.contextBarVal}`,
       'quota-weekly+bar': `${WHITE}七日内可用:${RESET} ${m.weeklyQuotaColor}${BOLD}${m.weeklyQuotaVal}${RESET} ${m.weeklyQuotaBarVal}`,
       'token-count+bar': `${WHITE}令牌数:${RESET} ${m.tokenCount} ${m.tokenBarVal}`,
-      'cache-hit+bar': `${WHITE}缓存命中:${RESET} ${cacheHitRateColor}${BOLD}${cacheHitRateVal}${RESET} ${cacheHitRateBarVal}`,
+      'cache-hit+bar': `${WHITE}单轮缓存命中:${RESET} ${cacheHitRateColor}${BOLD}${cacheHitRateVal}${RESET} ${cacheHitRateBarVal}`,
+      'cache-hit-total+bar': `${WHITE}累计缓存命中:${RESET} ${cacheHitTotalRateColor}${BOLD}${cacheHitTotalRateVal}${RESET} ${cacheHitTotalRateBarVal}`,
       'git-branch': `${WHITE}分支: ${BOLD}${m.gitBranch}${RESET}`,
       'project-path': `${WHITE}项目: ${BOLD}${m.projectName}${RESET}`,
       'project-full-path': `${WHITE}完整路径: ${BOLD}${m.projectFullPath}${RESET}`,
@@ -220,7 +232,8 @@ export function buildI18nDict(lang, m, labelStyle = 'text', itemStyles = undefin
       'context-used': `${WHITE}Context Used:${RESET} ${m.contextColor}${BOLD}${m.usedPct}${RESET}`,
       'memory-usage': `${WHITE}RAM:${RESET} ${BLUE}${BOLD}${m.memUsage}${RESET}`,
       'token-count': `${WHITE}Tokens:${RESET} ${m.tokenCount}`,
-      'cache-hit': `${WHITE}Cache Hit:${RESET} ${cacheHitRateColor}${BOLD}${cacheHitRateVal}${RESET}`,
+      'cache-hit': `${WHITE}Turn Cache Hit:${RESET} ${cacheHitRateColor}${BOLD}${cacheHitRateVal}${RESET}`,
+      'cache-hit-total': `${WHITE}Total Cache Hit:${RESET} ${cacheHitTotalRateColor}${BOLD}${cacheHitTotalRateVal}${RESET}`,
       'quota-reset-countdown': `${WHITE}5-hr Reset:${RESET} ${BLUE}${BOLD}${m.countdownVal}${RESET}`,
       'quota-reset-time': `${WHITE}5-hr Reset Time:${RESET} ${BLUE}${BOLD}${m.quotaResetTimeVal}${RESET}`,
       'quota-bar': `${WHITE}5-hr Available:${RESET} ${m.quotaBarVal}`,
@@ -230,12 +243,14 @@ export function buildI18nDict(lang, m, labelStyle = 'text', itemStyles = undefin
       'quota-weekly-bar': `${WHITE}7-day Available:${RESET} ${m.weeklyQuotaBarVal}`,
       'context-used-bar': `${WHITE}Context Used:${RESET} ${m.contextBarVal}`,
       'token-count-bar': `${WHITE}Tokens:${RESET} ${m.tokenBarVal}`,
-      'cache-hit-bar': `${WHITE}Cache Hit:${RESET} ${cacheHitRateBarVal}`,
+      'cache-hit-bar': `${WHITE}Turn Cache Hit:${RESET} ${cacheHitRateBarVal}`,
+      'cache-hit-total-bar': `${WHITE}Total Cache Hit:${RESET} ${cacheHitTotalRateBarVal}`,
       'quota+bar': `${WHITE}5-hr Available:${RESET} ${m.quotaColor}${BOLD}${m.quotaVal}${RESET} ${m.quotaBarVal}`,
       'context-used+bar': `${WHITE}Context Used:${RESET} ${m.contextColor}${BOLD}${m.usedPct}${RESET} ${m.contextBarVal}`,
       'quota-weekly+bar': `${WHITE}7-day Available:${RESET} ${m.weeklyQuotaColor}${BOLD}${m.weeklyQuotaVal}${RESET} ${m.weeklyQuotaBarVal}`,
       'token-count+bar': `${WHITE}Tokens:${RESET} ${m.tokenCount} ${m.tokenBarVal}`,
-      'cache-hit+bar': `${WHITE}Cache Hit:${RESET} ${cacheHitRateColor}${BOLD}${cacheHitRateVal}${RESET} ${cacheHitRateBarVal}`,
+      'cache-hit+bar': `${WHITE}Turn Cache Hit:${RESET} ${cacheHitRateColor}${BOLD}${cacheHitRateVal}${RESET} ${cacheHitRateBarVal}`,
+      'cache-hit-total+bar': `${WHITE}Total Cache Hit:${RESET} ${cacheHitTotalRateColor}${BOLD}${cacheHitTotalRateVal}${RESET} ${cacheHitTotalRateBarVal}`,
       'git-branch': `${WHITE}Branch: ${BOLD}${m.gitBranch}${RESET}`,
       'project-path': `${WHITE}Project: ${BOLD}${m.projectName}${RESET}`,
       'project-full-path': `${WHITE}Project Path: ${BOLD}${m.projectFullPath}${RESET}`,
@@ -266,7 +281,8 @@ export function buildI18nDict(lang, m, labelStyle = 'text', itemStyles = undefin
       'context-used': `${WHITE}コンテキスト使用:${RESET} ${m.contextColor}${BOLD}${m.usedPct}${RESET}`,
       'memory-usage': `${WHITE}メモリ:${RESET} ${BLUE}${BOLD}${m.memUsage}${RESET}`,
       'token-count': `${WHITE}トークン:${RESET} ${m.tokenCount}`,
-      'cache-hit': `${WHITE}キャッシュ命中:${RESET} ${cacheHitRateColor}${BOLD}${cacheHitRateVal}${RESET}`,
+      'cache-hit': `${WHITE}直近キャッシュ命中:${RESET} ${cacheHitRateColor}${BOLD}${cacheHitRateVal}${RESET}`,
+      'cache-hit-total': `${WHITE}累計キャッシュ命中:${RESET} ${cacheHitTotalRateColor}${BOLD}${cacheHitTotalRateVal}${RESET}`,
       'quota-reset-countdown': `${WHITE}五時間リセット:${RESET} ${BLUE}${BOLD}${m.countdownVal}${RESET}`,
       'quota-reset-time': `${WHITE}五時間リセット時刻:${RESET} ${BLUE}${BOLD}${m.quotaResetTimeVal}${RESET}`,
       'quota-bar': `${WHITE}五時間残量:${RESET} ${m.quotaBarVal}`,
@@ -276,12 +292,14 @@ export function buildI18nDict(lang, m, labelStyle = 'text', itemStyles = undefin
       'quota-weekly-bar': `${WHITE}七日間残量:${RESET} ${m.weeklyQuotaBarVal}`,
       'context-used-bar': `${WHITE}コンテキスト使用:${RESET} ${m.contextBarVal}`,
       'token-count-bar': `${WHITE}トークン:${RESET} ${m.tokenBarVal}`,
-      'cache-hit-bar': `${WHITE}キャッシュ命中:${RESET} ${cacheHitRateBarVal}`,
+      'cache-hit-bar': `${WHITE}直近キャッシュ命中:${RESET} ${cacheHitRateBarVal}`,
+      'cache-hit-total-bar': `${WHITE}累計キャッシュ命中:${RESET} ${cacheHitTotalRateBarVal}`,
       'quota+bar': `${WHITE}五時間残量:${RESET} ${m.quotaColor}${BOLD}${m.quotaVal}${RESET} ${m.quotaBarVal}`,
       'context-used+bar': `${WHITE}コンテキスト使用:${RESET} ${m.contextColor}${BOLD}${m.usedPct}${RESET} ${m.contextBarVal}`,
       'quota-weekly+bar': `${WHITE}七日間残量:${RESET} ${m.weeklyQuotaColor}${BOLD}${m.weeklyQuotaVal}${RESET} ${m.weeklyQuotaBarVal}`,
       'token-count+bar': `${WHITE}トークン:${RESET} ${m.tokenCount} ${m.tokenBarVal}`,
-      'cache-hit+bar': `${WHITE}キャッシュ命中:${RESET} ${cacheHitRateColor}${BOLD}${cacheHitRateVal}${RESET} ${cacheHitRateBarVal}`,
+      'cache-hit+bar': `${WHITE}直近キャッシュ命中:${RESET} ${cacheHitRateColor}${BOLD}${cacheHitRateVal}${RESET} ${cacheHitRateBarVal}`,
+      'cache-hit-total+bar': `${WHITE}累計キャッシュ命中:${RESET} ${cacheHitTotalRateColor}${BOLD}${cacheHitTotalRateVal}${RESET} ${cacheHitTotalRateBarVal}`,
       'git-branch': `${WHITE}ブランチ: ${BOLD}${m.gitBranch}${RESET}`,
       'project-path': `${WHITE}プロジェクト: ${BOLD}${m.projectName}${RESET}`,
       'project-full-path': `${WHITE}パス: ${BOLD}${m.projectFullPath}${RESET}`,
@@ -308,41 +326,50 @@ export function buildI18nDict(lang, m, labelStyle = 'text', itemStyles = undefin
   };
   const baseDict = dicts[normLang] || dicts['zh-tw'];
 
-  const emojiDict = {};
-  for (const [key, val] of Object.entries(baseDict)) {
-    if (key === 'active-model') {
-      emojiDict[key] = formatActiveModelDisplay(m, normLang, 'emoji');
-      continue;
-    }
-    if (key === 'plugin-update') {
-      if (pluginUpdateLines.length >= 2) {
-        const cur = formatVersionTag(pluginUpdateCurrentTag) || String(pluginUpdateCurrentTag || '');
-        const lat = formatVersionTag(pluginUpdateLatestTag) || String(pluginUpdateLatestTag || '');
-        emojiDict[key] = [
-          `${YELLOW}${BOLD}${EMOJI_MAP['plugin-update']} ${cur} → ${lat}${RESET}`,
-          pluginUpdateLines[1]
-        ].join('\n');
-      } else {
-        emojiDict[key] = '';
-      }
-      continue;
-    }
-    const emoji = EMOJI_MAP[key];
-    if (emoji && val.startsWith(WHITE)) {
-      const afterWhite = val.slice(WHITE.length);
-      const colonIdx = afterWhite.indexOf(':');
-      if (colonIdx !== -1) {
-        emojiDict[key] = `${WHITE}${emoji}${afterWhite.slice(colonIdx + 1)}`;
+  const buildIconDict = (iconMap, styleName) => {
+    const out = {};
+    for (const [key, val] of Object.entries(baseDict)) {
+      if (key === 'active-model') {
+        out[key] = formatActiveModelDisplay(m, normLang, styleName);
         continue;
       }
+      if (key === 'plugin-update') {
+        if (pluginUpdateLines.length >= 2) {
+          const cur = formatVersionTag(pluginUpdateCurrentTag) || String(pluginUpdateCurrentTag || '');
+          const lat = formatVersionTag(pluginUpdateLatestTag) || String(pluginUpdateLatestTag || '');
+          out[key] = [
+            `${YELLOW}${BOLD}${iconMap['plugin-update']} ${cur} → ${lat}${RESET}`,
+            pluginUpdateLines[1]
+          ].join('\n');
+        } else {
+          out[key] = '';
+        }
+        continue;
+      }
+      const icon = iconMap[key];
+      if (icon && val.startsWith(WHITE)) {
+        const afterWhite = val.slice(WHITE.length);
+        const colonIdx = afterWhite.indexOf(':');
+        if (colonIdx !== -1) {
+          out[key] = `${WHITE}${icon}${afterWhite.slice(colonIdx + 1)}`;
+          continue;
+        }
+      }
+      out[key] = val;
     }
-    emojiDict[key] = val;
-  }
+    return out;
+  };
+
+  const emojiDict = buildIconDict(EMOJI_MAP, 'emoji');
+  const nfDict = buildIconDict(NERD_FONT_MAP, 'nf');
 
   const hasItemStyles = itemStyles !== undefined && itemStyles !== null && typeof itemStyles === 'object' && !Array.isArray(itemStyles);
 
   if (!hasItemStyles && normGlobalStyle === 'emoji') {
     return emojiDict;
+  }
+  if (!hasItemStyles && normGlobalStyle === 'nf') {
+    return nfDict;
   }
   if (!hasItemStyles && normGlobalStyle === 'text') {
     return baseDict;
@@ -370,7 +397,13 @@ export function buildI18nDict(lang, m, labelStyle = 'text', itemStyles = undefin
       effectiveStyle = normGlobalStyle;
     }
 
-    resultDict[key] = (effectiveStyle === 'emoji') ? emojiDict[key] : baseDict[key];
+    if (effectiveStyle === 'emoji') {
+      resultDict[key] = emojiDict[key];
+    } else if (effectiveStyle === 'nf') {
+      resultDict[key] = nfDict[key];
+    } else {
+      resultDict[key] = baseDict[key];
+    }
   }
 
   return resultDict;

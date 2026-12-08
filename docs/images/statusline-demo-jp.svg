@@ -258,9 +258,11 @@
   <text x="44" y="262" fill="#39c5cf">[✓] 💰 現在のセッションの正確なトークン数（token-count）</text>
   <text x="44" y="280" fill="#39c5cf">[✓] 💰 トークン数バーグラフ（token-count-bar）</text>
   <text x="44" y="298" fill="#39c5cf">[✓] 🎯 直近ターンのプロンプトキャッシュ命中率（cache-hit）</text>
-  <text x="44" y="316" fill="#39c5cf">[✓] 🎯 キャッシュ命中率バーグラフ（cache-hit-bar）</text>
-  <text x="44" y="354" fill="#8b949e">⎿ ページ進捗：[ 第 3 / 5 ページ ] · 累計 21 項目を選択中</text>
-  <text x="24" y="376" fill="#6e7681">Space 選択/解除 · Enter 次のカテゴリ (4/5 ワークスペース) · スクロール不要</text>
+  <text x="44" y="316" fill="#39c5cf">[✓] 🎯 直近キャッシュ命中率バーグラフ（cache-hit-bar）</text>
+  <text x="44" y="334" fill="#39c5cf">[✓] 📊 現在セッションの累計プロンプトキャッシュ命中率（cache-hit-total）</text>
+  <text x="44" y="352" fill="#39c5cf">[✓] 📊 累計キャッシュ命中率バーグラフ（cache-hit-total-bar）</text>
+  <text x="44" y="390" fill="#8b949e">⎿ ページ進捗：[ 第 3 / 5 ページ ] · 累計 23 項目を選択中</text>
+  <text x="24" y="412" fill="#6e7681">Space 選択/解除 · Enter 次のカテゴリ (4/5 ワークスペース) · スクロール不要</text>
 
   <!-- Default CLI Single-Line Footer (prior to Statusline deployment) -->
   <line x1="24" y1="535" x2="936" y2="535" stroke="#383e5a" stroke-width="1"/>
@@ -268,7 +270,7 @@
   <text x="936" y="554" fill="#6e7681" text-anchor="end">Gemini 3.8 Flash (Low)</text>
 
   <!-- Caption -->
-  <text class="cap" x="480" y="608" fill="#e6edf3" text-anchor="middle">④ 指標ウィザード (3/5 コンテキスト・トークン) · コンテキスト使用率・トークン・キャッシュ命中率・バー 6 項目</text>
+  <text class="cap" x="480" y="608" fill="#e6edf3" text-anchor="middle">④ 指標ウィザード (3/5 コンテキスト・トークン) · コンテキスト使用率・トークン・直近/累計キャッシュ命中率・バー 8 項目</text>
 </g>
 
 <!-- ============================================================== -->
@@ -288,7 +290,7 @@
   <text x="44" y="262" fill="#39c5cf">[✓] 🔀 現在のGitブランチ（git-branch）</text>
   <text x="44" y="280" fill="#39c5cf">[✓] 🔍 ワークスペースの未コミット変更（vcs-dirty）</text>
   <text x="44" y="298" fill="#39c5cf">[✓] 🗃️ バージョン管理タイプ（vcs-type）</text>
-  <text x="44" y="336" fill="#8b949e">⎿ ページ進捗：[ 第 4 / 5 ページ ] · 累計 26 項目を選択中</text>
+  <text x="44" y="336" fill="#8b949e">⎿ ページ進捗：[ 第 4 / 5 ページ ] · 累計 28 項目を選択中</text>
   <text x="24" y="358" fill="#6e7681">Space 選択/解除 · Enter 次のカテゴリ (5/5 システム) · スクロール不要</text>
 
   <!-- Default CLI Single-Line Footer (prior to Statusline deployment) -->
@@ -325,7 +327,7 @@
   <text x="44" y="406" fill="#39c5cf">[✓] 🧩 ステータスラインバージョン（plugin-version）</text>
   <text x="44" y="424" fill="#39c5cf">[✓] 🆕 ステータスライン更新通知（plugin-update）</text>
   <text x="44" y="442" fill="#39c5cf">[✓] 💻 Antigravity 2.0 アプリバージョン（app-version）</text>
-  <text x="44" y="480" fill="#5cdb6d">★ 全 5 カテゴリ 39 指標の一括選択が完了しました！</text>
+  <text x="44" y="480" fill="#5cdb6d">★ 全 5 カテゴリ 41 指標の一括選択が完了しました！</text>
   <text x="24" y="502" fill="#6e7681">Space 選択/解除 · Enter 決定してカスタム並べ替えへ (Write-in)</text>
 
   <!-- Default CLI Single-Line Footer (prior to Statusline deployment) -->
@@ -343,7 +345,7 @@
 <g class="f f6">
   <!-- 3-Column Reference Table & Question 3: Manual Order & Styles Write-in -->
   <text x="24" y="156" fill="#8b949e">📋</text>
-  <text x="44" y="156" fill="#c9d1d9" font-weight="700">現在選択中の指標（全 39 項目）</text>
+  <text x="44" y="156" fill="#c9d1d9" font-weight="700">現在選択中の指標（全 41 項目）</text>
   <text x="280" y="156" fill="#8b949e">— 下の Write-in に並び順を入力（e: で絵文字、n で改行、n,n で空行）：</text>
   
   <text x="24" y="174" fill="#383e5a">┌────┬────────────────────────┬────┬────────────────────────┬────┬────────────────────────┐</text>
@@ -384,7 +386,7 @@
   <text x="44" y="180" fill="#c9d1d9">フックを配置しバージョン同期情報（.hook-version.json）を記録</text>
   <text x="24" y="204" fill="#57caff" font-weight="700">★</text>
   <text x="44" y="204" fill="#57caff" font-weight="700">ステータスラインが即時反映！10 列のカスタム並び順と混合スタイルを適用</text>
-  <text x="44" y="226" fill="#8b949e">⎿ 44 の指標・改行要素を解決 · 隣接バーの自動統合 · GitHub Release 更新確認に対応</text>
+  <text x="44" y="226" fill="#8b949e">⎿ 46 の指標・改行要素を解決 · 隣接バーの自動統合 · GitHub Release 更新確認に対応</text>
   <line x1="24" y1="294" x2="936" y2="294" stroke="#383e5a" stroke-width="1"/>
   <text x="24" y="314" fill="#57caff">&gt;</text>
   <text x="40" y="314" fill="#e6edf3">Antigravity CLI ステータスライン稼働中。ワークスペースを監視しています。</text>

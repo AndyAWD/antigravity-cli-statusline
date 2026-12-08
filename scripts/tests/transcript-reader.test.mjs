@@ -6,6 +6,7 @@ import test from 'node:test';
 import {
   countArtifactsInDirAsync,
   discoverRecentBrainSessionsAsync,
+  readTranscriptCumulativeSummaryAsync,
   readTranscriptSummaryAsync
 } from '../mcp/transcript-reader.mjs';
 
@@ -151,6 +152,53 @@ test('readTranscriptSummaryAsync extracts lastUsage, timestamp, cache_write_toke
       cacheCreationTokens: 50
     });
     assert.equal(summary.lastUsageTimestampMs, Date.parse('2026-12-01T10:05:00Z'));
+    assert.equal(summary.lastUsageCompletedAtMs, 0);
+    assert.deepEqual(summary.earlierUsages, [{
+      inputTokens: 400,
+      outputTokens: 30,
+      thinkingOutputTokens: 0,
+      responseOutputTokens: 0,
+      cacheReadTokens: 600,
+      cacheCreationTokens: 0
+    }]);
+
+    // GENERIC following step updates lastUsageCompletedAtMs, while USER_INPUT resets it to 0
+    const completedPath = path.join(dir, 'transcript_completed.jsonl');
+    fs.writeFileSync(completedPath, [
+      JSON.stringify({
+        type: 'PLANNER_RESPONSE',
+        source: 'MODEL',
+        input_tokens: 100,
+        cache_read_tokens: 900,
+        output_tokens: 20,
+        created_at: '2026-12-01T10:05:00Z'
+      }),
+      JSON.stringify({
+        type: 'GENERIC',
+        source: 'MODEL',
+        created_at: '2026-12-01T10:05:18Z'
+      })
+    ].join('\n') + '\n', 'utf8');
+    const completedSummary = await readTranscriptSummaryAsync(completedPath);
+    assert.equal(completedSummary.lastUsageCompletedAtMs, Date.parse('2026-12-01T10:05:18Z'));
+
+    fs.writeFileSync(completedPath, [
+      JSON.stringify({
+        type: 'PLANNER_RESPONSE',
+        source: 'MODEL',
+        input_tokens: 100,
+        cache_read_tokens: 900,
+        output_tokens: 20,
+        created_at: '2026-12-01T10:05:00Z'
+      }),
+      JSON.stringify({
+        type: 'USER_INPUT',
+        source: 'USER_EXPLICIT',
+        created_at: '2026-12-01T10:06:00Z'
+      })
+    ].join('\n') + '\n', 'utf8');
+    const userInputSummary = await readTranscriptSummaryAsync(completedPath);
+    assert.equal(userInputSummary.lastUsageCompletedAtMs, 0);
 
     // When transcript_full.jsonl > 64 KB has earlier planner/orchestrator signals and compact transcript.jsonl has only usage (no lastPlannerModel),
     // merging must NOT clobber expanded.lastPlannerModel or hasOrchestratorSignal
@@ -186,6 +234,48 @@ test('readTranscriptSummaryAsync extracts lastUsage, timestamp, cache_write_toke
     assert.equal(fullSummary.lastUsageTimestampMs, Date.parse('2026-12-01T10:05:00Z'));
     assert.equal(fullSummary.lastPlannerModel, 'gemini-3.5-pro', 'Compact fallback must not clobber expanded lastPlannerModel');
     assert.equal(fullSummary.hasOrchestratorSignal, true, 'Compact fallback must not clobber expanded hasOrchestratorSignal');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('readTranscriptCumulativeSummaryAsync accumulates incrementally, prefers compact transcript, and resets on truncation', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-tr-cum-test-'));
+  try {
+    const trPath = path.join(dir, 'transcript.jsonl');
+    const fullPath = path.join(dir, 'transcript_full.jsonl');
+
+    // Initial two turns (900/1000 and 500/1000 -> total 1400/2000 = 70%)
+    fs.writeFileSync(trPath, [
+      JSON.stringify({ type: 'PLANNER_RESPONSE', input_tokens: 100, cache_read_tokens: 900, output_tokens: 10 }),
+      JSON.stringify({ type: 'PLANNER_RESPONSE', input_tokens: 500, cache_read_tokens: 500, output_tokens: 20 })
+    ].join('\n') + '\n', 'utf8');
+
+    const first = await readTranscriptCumulativeSummaryAsync(trPath);
+    assert.equal(first?.cumulativeUsage?.turnCount, 2);
+    assert.equal(first?.cumulativeUsage?.cacheReadTokens, 1400);
+    assert.equal(first?.cumulativeUsage?.inputTokens, 600);
+
+    // Passing transcript_full.jsonl prefers compact transcript.jsonl
+    fs.writeFileSync(fullPath, JSON.stringify({ type: 'PLANNER_RESPONSE', input_tokens: 999, cache_read_tokens: 1 }) + '\n', 'utf8');
+    const fromFull = await readTranscriptCumulativeSummaryAsync(fullPath);
+    assert.equal(fromFull?.cumulativeUsage?.turnCount, 2);
+    assert.equal(fromFull?.cumulativeUsage?.cacheReadTokens, 1400);
+
+    // Incremental append adds only delta without double counting
+    fs.appendFileSync(trPath, JSON.stringify({ type: 'PLANNER_RESPONSE', input_tokens: 200, cache_read_tokens: 800, cache_write_tokens: 0, output_tokens: 15 }) + '\n', 'utf8');
+    const appended = await readTranscriptCumulativeSummaryAsync(trPath, first);
+    assert.equal(appended?.changed, true);
+    assert.equal(appended?.cumulativeUsage?.turnCount, 3);
+    assert.equal(appended?.cumulativeUsage?.cacheReadTokens, 2200);
+    assert.equal(appended?.cumulativeUsage?.inputTokens, 800);
+
+    // File truncation/rewrite resets state cleanly from byte 0
+    fs.writeFileSync(trPath, JSON.stringify({ type: 'PLANNER_RESPONSE', input_tokens: 100, cache_read_tokens: 400, output_tokens: 5 }) + '\n', 'utf8');
+    const truncated = await readTranscriptCumulativeSummaryAsync(trPath, appended);
+    assert.equal(truncated?.cumulativeUsage?.turnCount, 1);
+    assert.equal(truncated?.cumulativeUsage?.cacheReadTokens, 400);
+    assert.equal(truncated?.cumulativeUsage?.inputTokens, 100);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

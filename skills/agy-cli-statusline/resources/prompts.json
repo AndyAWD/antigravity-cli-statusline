@@ -65,19 +65,19 @@
   },
   "step4_table": {
     "zh-tw": {
-      "title": "📋 **目前已選取的狀態列指標（共 N 項）** — *於下方 Write-in 輸入序號或代碼（如 `2, e1, n, e:quota`；純數字/`t` 為文字、`e` 為 Emoji、`n` 為換行）：*",
+      "title": "📋 **目前已選取的狀態列指標（共 N 項）** — *於下方 Write-in 輸入序號或代碼（如 `2, e1, nf:quota, n`；純數字/`t` 為文字、`e` 為 Emoji、`nf` 為 Nerd Font、`n` 為換行）：*",
       "header": "| # | 指標名稱（識別碼） | # | 指標名稱（識別碼） | # | 指標名稱（識別碼） |"
     },
     "zh-cn": {
-      "title": "📋 **目前已选取的状态栏指标（共 N 项）** — *于下方 Write-in 输入序号或代码（如 `2, e1, n, e:quota`；纯数字/`t` 为文字、`e` 为 Emoji、`n` 为换行）：*",
+      "title": "📋 **目前已选取的状态栏指标（共 N 项）** — *于下方 Write-in 输入序号或代码（如 `2, e1, nf:quota, n`；纯数字/`t` 为文字、`e` 为 Emoji、`nf` 为 Nerd Font、`n` 为换行）：*",
       "header": "| # | 指标名称（标识码） | # | 指标名称（标识码） | # | 指标名称（标识码） |"
     },
     "us": {
-      "title": "📋 **Currently Selected Metrics (Total N)** — *Enter comma-separated numbers/IDs in Write-in below (e.g. `2, e1, n, e:quota`; number/`t`=text, `e`=Emoji, `n`=line break):*",
+      "title": "📋 **Currently Selected Metrics (Total N)** — *Enter comma-separated numbers/IDs in Write-in below (e.g. `2, e1, nf:quota, n`; number/`t`=text, `e`=Emoji, `nf`=Nerd Font, `n`=line break):*",
       "header": "| # | Metric (ID) | # | Metric (ID) | # | Metric (ID) |"
     },
     "jp": {
-      "title": "📋 **現在選択中の指標（全 N 項目）** — *下の Write-in に番号またはIDをカンマ区切りで入力（例: `2, e1, n, e:quota`；数字/`t`=テキスト、`e`=絵文字、`n`=改行）：*",
+      "title": "📋 **現在選択中の指標（全 N 項目）** — *下の Write-in に番号またはIDをカンマ区切りで入力（例: `2, e1, nf:quota, n`；数字/`t`=テキスト、`e`=絵文字、`nf`=Nerd Font、`n`=改行）：*",
       "header": "| # | 指標名（ID） | # | 指標名（ID） | # | 指標名（ID） |"
     }
   },

@@ -20,6 +20,9 @@ test('src/app/i18n.js covers all SUPPORTED_LOCALES with identical key sets', () 
     'editGuide',
     'undo',
     'styleTextShort',
+    'styleNf',
+    'styleNfShort',
+    'styleSwitchToNf',
     'dropRowHere',
     'autoUpdateHooksHint',
     'autoUpdateHooksHintNoPrev',
@@ -59,6 +62,9 @@ test('scripts/mcp/statusline-app.html is up-to-date, BOM-free, self-contained, a
   assert.equal(html.includes('.strip-item-content'), true, 'statusline-app.html must keep each metric label and value inside .strip-item-content');
   assert.equal(html.includes('pinnedConversationId'), true, 'statusline-app.html must support auto-follow vs pinned conversation mode');
   assert.equal(html.includes('deployHooksCheck'), false, 'statusline-app.html must not contain legacy manual deployHooksCheck checkbox');
+  assert.equal(html.includes('is-nf-style'), true, 'statusline-app.html must include .is-nf-style CSS/class support');
+  assert.equal(html.includes('nf-glyph'), true, 'statusline-app.html must include .nf-glyph span wrapper for Nerd Font PUA glyphs');
+  assert.equal(html.includes('styleNfShort'), true, 'statusline-app.html must include styleNfShort button text');
 
   const mainJs = fs.readFileSync(path.join(ROOT, 'src', 'app', 'main.js'), 'utf8');
   assert.equal(mainJs.includes('getDashboardArgs'), true, 'main.js must route dashboard calls through getDashboardArgs()');
@@ -70,6 +76,7 @@ test('scripts/mcp/statusline-app.html is up-to-date, BOM-free, self-contained, a
   assert.equal(mainJs.includes('breakdownOpen'), true, 'main.js must persist token breakdown details open state across refreshes');
   assert.equal(mainJs.includes('advDetailsOpen'), true, 'main.js must persist advanced drawer details open state across re-renders');
   assert.equal(mainJs.includes("saveConfigAction('save-lang')"), true, 'main.js language selector must use save-lang instead of save-panel');
+  assert.equal(mainJs.includes("state.editLabelStyle = 'text'"), true, 'main.js order import must reset state.editLabelStyle to text');
   assert.equal(html.includes('breakdownOpen'), true, 'statusline-app.html must include breakdownOpen state');
   assert.equal(html.includes('save-lang'), true, 'statusline-app.html must include save-lang action');
 

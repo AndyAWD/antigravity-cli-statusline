@@ -484,6 +484,14 @@ export async function extractMetricsAsync(meta, lang, fallbackModel, cache, cach
     ? renderBarGraph(cacheHitRatePct, barLength, cacheHitRateColor)
     : `${GRAY}${renderBarGraph(0, barLength)}${RESET}`;
 
+  const hasCacheHitTotalRate = typeof contextInfo?.cacheHitTotalRatePct === 'number' && Number.isFinite(contextInfo.cacheHitTotalRatePct);
+  const cacheHitTotalRatePct = hasCacheHitTotalRate ? Math.min(100, Math.max(0, contextInfo.cacheHitTotalRatePct)) : null;
+  const cacheHitTotalRateColor = hasCacheHitTotalRate ? getColorByPercentage(cacheHitTotalRatePct) : GRAY;
+  const cacheHitTotalRateVal = hasCacheHitTotalRate ? `${cacheHitTotalRatePct.toFixed(1)}%` : '--';
+  const cacheHitTotalRateBarVal = hasCacheHitTotalRate
+    ? renderBarGraph(cacheHitTotalRatePct, barLength, cacheHitTotalRateColor)
+    : `${GRAY}${renderBarGraph(0, barLength)}${RESET}`;
+
   const projectPath = resolveProjectPath(meta);
   const projectName = basename(projectPath) || projectPath;
   const projectFullPath = projectPath;
@@ -641,6 +649,7 @@ export async function extractMetricsAsync(meta, lang, fallbackModel, cache, cach
     weeklyQuotaColor, weeklyQuotaVal, weeklyCountdownVal, mode,
     quotaResetTimeVal, weeklyResetTimeVal, quotaBarVal, weeklyQuotaBarVal, contextBarVal, tokenBarVal,
     cacheHitRatePct, cacheHitRateColor, cacheHitRateVal, cacheHitRateBarVal,
+    cacheHitTotalRatePct, cacheHitTotalRateColor, cacheHitTotalRateVal, cacheHitTotalRateBarVal,
     tokenColor,
     quotaPct, weeklyPct, usedPctNum: contextInfo.usedPctNum,
     totalInput: contextInfo.totalInput, effectiveTokenMax, rssMem,

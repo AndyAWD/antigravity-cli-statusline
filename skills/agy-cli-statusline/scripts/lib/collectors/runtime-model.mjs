@@ -3,7 +3,13 @@ import os from 'os';
 import { dirname, join } from 'path';
 import { readJsonSafeAsync } from '../core/fs-utils.mjs';
 import { normalizeModelName, sanitizeConversationId } from '../core/normalize.mjs';
-import { hasPromptInputUsage, normalizeRawUsageFields } from './ls-rpc.mjs';
+import {
+  addUsageToCumulative,
+  createEmptyCumulativeUsage,
+  hasPromptInputUsage,
+  normalizeCumulativeUsage,
+  normalizeRawUsageFields
+} from './ls-rpc.mjs';
 
 const TRANSCRIPT_TAIL_BYTES = 64 * 1024;
 const TRANSCRIPT_FALLBACK_TAIL_BYTES = 256 * 1024;
@@ -857,6 +863,9 @@ async function scanTranscriptTailAsync(fh, size, mtimeMs, tailBytes, cache = nul
   let nonWorkerTimestampMs = 0;
   let hasOrchestratorSignal = false;
   let latestUsage = null;
+  let followingModelOrToolTs = 0;
+  let latestUsageCompletedAtMs = 0;
+  const earlierUsages = [];
 
   const lines = raw.split(/\r?\n/).filter(l => l.trim().length > 0);
   for (let i = lines.length - 1; i >= 0; i--) {
@@ -867,16 +876,37 @@ async function scanTranscriptTailAsync(fh, size, mtimeMs, tailBytes, cache = nul
       continue; // 略過寫入中的殘缺末行
     }
     if (!step || typeof step !== 'object') continue;
-    if (step.type !== 'PLANNER_RESPONSE' && step.source !== 'MODEL') continue;
+    const stepTs = parseTimestampMs(step.created_at);
+    if (step.type === 'USER_INPUT') {
+      followingModelOrToolTs = 0;
+      continue;
+    }
+    if (step.type !== 'PLANNER_RESPONSE' && step.source !== 'MODEL') {
+      if (step.type === 'GENERIC' && stepTs > 0) {
+        followingModelOrToolTs = stepTs;
+      }
+      continue;
+    }
 
-    if (!latestUsage) {
-      const parsedUsage = normalizeRawUsageFields(step);
-      if (hasPromptInputUsage(parsedUsage)) {
+    const parsedUsage = normalizeRawUsageFields(step);
+    if (hasPromptInputUsage(parsedUsage)) {
+      if (!latestUsage) {
+        const startTs = stepTs || Math.round(mtimeMs || 0);
+        if (stepTs > 0 && followingModelOrToolTs > stepTs) {
+          latestUsageCompletedAtMs = followingModelOrToolTs;
+        }
         latestUsage = {
           ...parsedUsage,
-          timestampMs: parseTimestampMs(step.created_at) || Math.round(mtimeMs || 0)
+          timestampMs: startTs,
+          completedAtMs: latestUsageCompletedAtMs,
+          earlierUsages
         };
+      } else if (earlierUsages.length < 16) {
+        earlierUsages.push(parsedUsage);
       }
+    }
+    if (stepTs > 0 && (step.type === 'PLANNER_RESPONSE' || step.type === 'GENERIC' || step.source === 'MODEL')) {
+      followingModelOrToolTs = stepTs;
     }
 
     const calls = Array.isArray(step.tool_calls) ? step.tool_calls : [];
@@ -1023,7 +1053,7 @@ function resolveTranscriptCandidatePaths({ meta, hookSession, conversationId, ho
 /**
  * 從對話逐字稿（transcript.jsonl）尾端讀取最近一輪有效的輸入／快取權杖用量。
  * @param {{ meta?: object, hookSession?: object|null, conversationId?: string, homeDir?: string }} [options={}]
- * @returns {Promise<{ inputTokens: number, outputTokens: number, thinkingOutputTokens: number, responseOutputTokens: number, cacheReadTokens: number, cacheCreationTokens: number, timestampMs: number }|null>}
+ * @returns {Promise<{ inputTokens: number, outputTokens: number, thinkingOutputTokens: number, responseOutputTokens: number, cacheReadTokens: number, cacheCreationTokens: number, timestampMs: number, completedAtMs?: number, earlierUsages?: Array<object> }|null>}
  */
 export async function readLatestTranscriptUsageAsync({
   meta = {},
@@ -1053,6 +1083,166 @@ export async function readLatestTranscriptUsageAsync({
     }
   }
   return null;
+}
+
+/**
+ * 以位元組偏移（O(Δ) 增量）讀取逐字稿檔案中的全對話累計提示／快取權杖用量，未換行末行不推進游標以防半行遺漏或重算。
+ * @param {string} transcriptPath
+ * @param {{ path?: string, byteOffset?: number, settledCumulativeUsage?: object|null, cumulativeUsage?: object|null }|null} [prevState=null]
+ * @returns {Promise<{ path: string, byteOffset: number, settledCumulativeUsage: object, cumulativeUsage: object|null, changed: boolean }|null>}
+ */
+export async function readTranscriptCumulativeUsageFromFileAsync(transcriptPath, prevState = null) {
+  if (!transcriptPath || typeof transcriptPath !== 'string') return null;
+  let fh = null;
+  try {
+    const stat = await fs.stat(transcriptPath);
+    if (!stat.isFile()) return null;
+
+    const canResume = Boolean(
+      prevState &&
+      prevState.path === transcriptPath &&
+      Number.isInteger(prevState.byteOffset) &&
+      prevState.byteOffset >= 0 &&
+      prevState.byteOffset <= stat.size
+    );
+    if (canResume && prevState.byteOffset === stat.size) {
+      const settled = normalizeCumulativeUsage(prevState.settledCumulativeUsage) || createEmptyCumulativeUsage();
+      const cum = normalizeCumulativeUsage(prevState.cumulativeUsage) || normalizeCumulativeUsage(settled);
+      return {
+        path: transcriptPath,
+        byteOffset: stat.size,
+        settledCumulativeUsage: settled,
+        cumulativeUsage: cum,
+        changed: false
+      };
+    }
+
+    let settledByteOffset = canResume ? prevState.byteOffset : 0;
+    let settledCumulative = (canResume && prevState.settledCumulativeUsage)
+      ? (normalizeCumulativeUsage(prevState.settledCumulativeUsage) || createEmptyCumulativeUsage())
+      : createEmptyCumulativeUsage();
+
+    fh = await fs.open(transcriptPath, 'r');
+    let pos = settledByteOffset;
+    let remainder = Buffer.alloc(0);
+    const CHUNK_SIZE = 256 * 1024;
+    const chunkBuf = Buffer.alloc(CHUNK_SIZE);
+
+    while (pos < stat.size) {
+      const toRead = Math.min(CHUNK_SIZE, stat.size - pos);
+      const { bytesRead } = await fh.read(chunkBuf, 0, toRead, pos);
+      if (!bytesRead) break;
+      pos += bytesRead;
+
+      const combined = remainder.length > 0
+        ? Buffer.concat([remainder, chunkBuf.subarray(0, bytesRead)])
+        : chunkBuf.subarray(0, bytesRead);
+      let lineStart = 0;
+      while (true) {
+        const nlIdx = combined.indexOf(0x0a, lineStart);
+        if (nlIdx === -1) break;
+        const lineBuf = combined.subarray(lineStart, nlIdx);
+        settledByteOffset += (nlIdx - lineStart) + 1;
+        lineStart = nlIdx + 1;
+        const lineStr = lineBuf.toString('utf8').trim();
+        if (!lineStr) continue;
+        try {
+          const step = JSON.parse(lineStr);
+          if (step && typeof step === 'object' && (step.type === 'PLANNER_RESPONSE' || step.source === 'MODEL')) {
+            const parsed = normalizeRawUsageFields(step);
+            if (hasPromptInputUsage(parsed)) {
+              settledCumulative = addUsageToCumulative(settledCumulative, parsed);
+            }
+          }
+        } catch (_) {}
+      }
+      remainder = lineStart < combined.length
+        ? Buffer.from(combined.subarray(lineStart))
+        : Buffer.alloc(0);
+    }
+
+    let cumulativeRaw = settledCumulative;
+    if (remainder.length > 0) {
+      const tailStr = remainder.toString('utf8').trim();
+      if (tailStr) {
+        try {
+          const step = JSON.parse(tailStr);
+          if (step && typeof step === 'object' && (step.type === 'PLANNER_RESPONSE' || step.source === 'MODEL')) {
+            const parsed = normalizeRawUsageFields(step);
+            if (hasPromptInputUsage(parsed)) {
+              cumulativeRaw = addUsageToCumulative(settledCumulative, parsed);
+            }
+          }
+        } catch (_) {}
+      }
+    }
+
+    await fh.close();
+    fh = null;
+    return {
+      path: transcriptPath,
+      byteOffset: settledByteOffset,
+      settledCumulativeUsage: normalizeCumulativeUsage(settledCumulative) || createEmptyCumulativeUsage(),
+      cumulativeUsage: normalizeCumulativeUsage(cumulativeRaw),
+      changed: true
+    };
+  } catch (_) {
+    if (fh) {
+      try { await fh.close(); } catch (_) {}
+    }
+    return null;
+  }
+}
+
+/**
+ * 自對話逐字稿增量讀取全對話累計提示／快取權杖用量，優先採用精簡版 transcript.jsonl。
+ * @param {{ meta?: object, hookSession?: object|null, conversationId?: string, homeDir?: string, prevState?: object|null }} [options={}]
+ * @returns {Promise<{ path: string, byteOffset: number, settledCumulativeUsage: object, cumulativeUsage: object|null, changed: boolean }|null>}
+ */
+export async function readTranscriptCumulativeUsageAsync({
+  meta = {},
+  hookSession = null,
+  conversationId = '',
+  homeDir = os.homedir(),
+  prevState = null
+} = {}) {
+  const convId = sanitizeConversationId(conversationId || meta?.conversation_id || meta?.session_id || hookSession?.conversationId || '');
+  const candidatePaths = resolveTranscriptCandidatePaths({
+    meta,
+    hookSession,
+    conversationId: convId,
+    homeDir
+  });
+  const orderedPaths = [];
+  const seen = new Set();
+  const pushOrdered = (p) => {
+    if (typeof p !== 'string' || !p.trim() || seen.has(p)) return;
+    seen.add(p);
+    orderedPaths.push(p);
+  };
+  for (const p of candidatePaths) {
+    if (/(?:^|[\\/])transcript_full\.jsonl$/i.test(p)) {
+      pushOrdered(p.replace(/transcript_full\.jsonl$/i, 'transcript.jsonl'));
+    }
+    pushOrdered(p);
+  }
+  const skipFullDirs = new Set();
+  let firstExistingEmpty = null;
+  for (const p of orderedPaths) {
+    if (/(?:^|[\\/])transcript_full\.jsonl$/i.test(p) && skipFullDirs.has(dirname(p))) {
+      continue;
+    }
+    const res = await readTranscriptCumulativeUsageFromFileAsync(p, prevState);
+    if (!res) continue;
+    if (res.cumulativeUsage) {
+      return res;
+    }
+    if (!firstExistingEmpty) firstExistingEmpty = res;
+    if (/(?:^|[\\/])transcript\.jsonl$/i.test(p)) {
+      skipFullDirs.add(dirname(p));
+    }
+  }
+  return firstExistingEmpty;
 }
 
 /**

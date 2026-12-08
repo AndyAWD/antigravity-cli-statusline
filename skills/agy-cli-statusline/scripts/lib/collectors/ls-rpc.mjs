@@ -166,10 +166,29 @@ export function normalizeRawUsageFields(usage) {
     outputTokens: Math.max(0, Number(usage.outputTokens ?? usage.output_tokens ?? 0) || 0),
     thinkingOutputTokens: Math.max(0, Number(usage.thinkingOutputTokens ?? usage.thinking_output_tokens ?? 0) || 0),
     responseOutputTokens: Math.max(0, Number(usage.responseOutputTokens ?? usage.response_output_tokens ?? 0) || 0),
-    cacheReadTokens: Math.max(0, Number(usage.cacheReadTokens ?? usage.cache_read_input_tokens ?? usage.cache_read_tokens ?? 0) || 0),
+    cacheReadTokens: Math.max(
+      0,
+      Number(
+        usage.cacheReadTokens ??
+        usage.cacheReadInputTokens ??
+        usage.cache_read_input_tokens ??
+        usage.cache_read_tokens ??
+        0
+      ) || 0
+    ),
     cacheCreationTokens: Math.max(
       0,
-      Number(usage.cacheCreationTokens ?? usage.cache_creation_input_tokens ?? usage.cache_creation_tokens ?? usage.cacheWriteTokens ?? usage.cache_write_tokens ?? 0) || 0
+      Number(
+        usage.cacheCreationTokens ??
+        usage.cacheCreationInputTokens ??
+        usage.cache_creation_input_tokens ??
+        usage.cache_creation_tokens ??
+        usage.cacheWriteTokens ??
+        usage.cacheWriteInputTokens ??
+        usage.cache_write_input_tokens ??
+        usage.cache_write_tokens ??
+        0
+      ) || 0
     )
   };
 }
@@ -223,6 +242,87 @@ export function isSameUsageSnapshot(a, b) {
 }
 
 /**
+ * 判斷兩份 usage 快照是否屬於同一模型推論輪次（允許思考／回應拆解欄位與單側缺少 outputTokens 的差異）。
+ * @param {unknown} a
+ * @param {unknown} b
+ * @returns {boolean}
+ */
+export function isSameTurnUsage(a, b) {
+  const na = normalizeRawUsageFields(a);
+  const nb = normalizeRawUsageFields(b);
+  if (!na || !nb) return false;
+  if (
+    na.inputTokens !== nb.inputTokens ||
+    na.cacheReadTokens !== nb.cacheReadTokens ||
+    na.cacheCreationTokens !== nb.cacheCreationTokens
+  ) {
+    return false;
+  }
+  if (na.outputTokens > 0 && nb.outputTokens > 0 && na.outputTokens !== nb.outputTokens) {
+    return false;
+  }
+  return true;
+}
+
+/**
+ * 建立空的累計權杖統計物件。
+ * @returns {{ inputTokens: number, outputTokens: number, thinkingOutputTokens: number, responseOutputTokens: number, cacheReadTokens: number, cacheCreationTokens: number, turnCount: number }}
+ */
+export function createEmptyCumulativeUsage() {
+  return {
+    inputTokens: 0,
+    outputTokens: 0,
+    thinkingOutputTokens: 0,
+    responseOutputTokens: 0,
+    cacheReadTokens: 0,
+    cacheCreationTokens: 0,
+    turnCount: 0
+  };
+}
+
+/**
+ * 正規化累計權杖統計物件；若無任何正值提示輸入權杖則回傳 null。
+ * @param {unknown} raw
+ * @returns {{ inputTokens: number, outputTokens: number, thinkingOutputTokens: number, responseOutputTokens: number, cacheReadTokens: number, cacheCreationTokens: number, turnCount: number }|null}
+ */
+export function normalizeCumulativeUsage(raw) {
+  const norm = normalizeRawUsageFields(raw);
+  if (!norm) return null;
+  if (norm.inputTokens + norm.cacheReadTokens + norm.cacheCreationTokens <= 0) {
+    return null;
+  }
+  const rawTurns = Math.floor(Number(raw?.turnCount ?? raw?.turn_count ?? 0) || 0);
+  return {
+    ...norm,
+    turnCount: rawTurns > 0 ? rawTurns : 1
+  };
+}
+
+/**
+ * 將單輪（或子累計）權杖用量安全累加至既有累計統計物件（純函式）。
+ * @param {unknown} base
+ * @param {unknown} usage
+ * @returns {{ inputTokens: number, outputTokens: number, thinkingOutputTokens: number, responseOutputTokens: number, cacheReadTokens: number, cacheCreationTokens: number, turnCount: number }}
+ */
+export function addUsageToCumulative(base, usage) {
+  const normBase = normalizeCumulativeUsage(base) || createEmptyCumulativeUsage();
+  const normUsage = normalizeRawUsageFields(usage);
+  if (!normUsage || !hasPromptInputUsage(normUsage)) {
+    return normBase;
+  }
+  const incTurns = Math.max(1, Math.floor(Number(usage?.turnCount ?? usage?.turn_count ?? 0) || 0));
+  return {
+    inputTokens: normBase.inputTokens + normUsage.inputTokens,
+    outputTokens: normBase.outputTokens + normUsage.outputTokens,
+    thinkingOutputTokens: normBase.thinkingOutputTokens + normUsage.thinkingOutputTokens,
+    responseOutputTokens: normBase.responseOutputTokens + normUsage.responseOutputTokens,
+    cacheReadTokens: normBase.cacheReadTokens + normUsage.cacheReadTokens,
+    cacheCreationTokens: normBase.cacheCreationTokens + normUsage.cacheCreationTokens,
+    turnCount: normBase.turnCount + incTurns
+  };
+}
+
+/**
  * 合併兩筆脈絡遙測，避免串流進行中的不完整步驟（例如只有 maxContextTokens、尚未回填 usage 或只有 outputTokens）洗掉既有數值。
  * @param {object|null} prev
  * @param {object|null} next
@@ -239,15 +339,25 @@ export function mergeRuntimeTelemetry(prev, next) {
   const prevEst = Number(prev.estimatedTokensUsed || 0) || 0;
 
   let usage = prev.usage || null;
+  let usageEventTimestampMs = Number(prev.usageEventTimestampMs || 0) || 0;
   if (hasPromptInputUsage(next.usage)) {
     usage = next.usage;
+    const nextEvtTs = Number(next.usageEventTimestampMs || 0) || 0;
+    usageEventTimestampMs = nextEvtTs > 0
+      ? nextEvtTs
+      : (isSameUsageSnapshot(prev.usage, next.usage) ? (Number(prev.usageEventTimestampMs || 0) || 0) : 0);
   } else if (!hasPromptInputUsage(prev.usage) && (hasPositiveUsage(next.usage) || (!usage && next.usage))) {
     usage = next.usage;
+    usageEventTimestampMs = Number(next.usageEventTimestampMs || 0) || 0;
   }
 
   const tokenBreakdown = (Array.isArray(next.tokenBreakdown) && next.tokenBreakdown.length > 0)
     ? next.tokenBreakdown
     : (Array.isArray(prev.tokenBreakdown) ? prev.tokenBreakdown : []);
+
+  const cumulativeUsage = normalizeCumulativeUsage(next.cumulativeUsage) ||
+    normalizeCumulativeUsage(prev.cumulativeUsage) ||
+    null;
 
   return {
     maxContextTokens: nextMaxCtx > 0 ? nextMaxCtx : prevMaxCtx,
@@ -255,15 +365,46 @@ export function mergeRuntimeTelemetry(prev, next) {
     modelDisplayName: next.modelDisplayName || prev.modelDisplayName || '',
     model: next.model || prev.model || '',
     usage,
+    usageEventTimestampMs,
+    cumulativeUsage,
     tokenBreakdown
   };
+}
+
+function parseProtoOrIsoTimestampMs(raw) {
+  if (raw === null || raw === undefined) return 0;
+  if (typeof raw === 'number') {
+    if (!Number.isFinite(raw) || raw <= 0) return 0;
+    return raw < 1e12 ? Math.round(raw * 1000) : Math.round(raw);
+  }
+  if (typeof raw === 'string') {
+    const s = raw.trim();
+    if (!s) return 0;
+    if (/^\d+(?:\.\d+)?$/.test(s)) {
+      const num = Number(s);
+      if (!Number.isFinite(num) || num <= 0) return 0;
+      return num < 1e12 ? Math.round(num * 1000) : Math.round(num);
+    }
+    const ms = new Date(s).getTime();
+    return (Number.isFinite(ms) && ms > 0) ? Math.round(ms) : 0;
+  }
+  if (typeof raw === 'object' && !Array.isArray(raw)) {
+    const rawSec = raw.seconds ?? raw.sec;
+    const rawNano = raw.nanos ?? raw.nanoseconds ?? 0;
+    const sec = Number(rawSec);
+    const nano = Number(rawNano) || 0;
+    if (Number.isFinite(sec) && sec > 0) {
+      return Math.round(sec * 1000 + nano / 1e6);
+    }
+  }
+  return 0;
 }
 
 /**
  * 自 GetCascadeTrajectoryGeneratorMetadata 回應擷取完整 tokenBreakdown、usage 與執行期模型資訊，
  * 各欄位獨立取最新非空／非零值並往前補齊。
  * @param {object} genMetaResponse
- * @returns {{ maxContextTokens: number, estimatedTokensUsed: number, modelDisplayName: string, model: string, usage: object|null, tokenBreakdown: Array<{ name: string, type: string, numTokens: number }>, count: number }}
+ * @returns {{ maxContextTokens: number, estimatedTokensUsed: number, modelDisplayName: string, model: string, usage: object|null, usageEventTimestampMs: number, tokenBreakdown: Array<{ name: string, type: string, numTokens: number }>, count: number }}
  */
 export function extractDetailedRuntimeContext(genMetaResponse) {
   const list = genMetaResponse?.generatorMetadata;
@@ -272,13 +413,15 @@ export function extractDetailedRuntimeContext(genMetaResponse) {
   let model = '';
   let estimatedTokensUsed = 0;
   let usage = null;
+  let usageEventTimestampMs = 0;
   let fallbackOutputUsage = null;
   let fallbackZeroUsage = null;
   let tokenBreakdown = [];
 
   if (Array.isArray(list) && list.length > 0) {
     for (let i = list.length - 1; i >= 0; i--) {
-      const cm = list[i]?.chatModel;
+      const item = list[i];
+      const cm = item?.chatModel;
       if (!cm || typeof cm !== 'object') continue;
 
       if (!modelDisplayName && typeof cm.modelDisplayName === 'string' && cm.modelDisplayName.trim()) {
@@ -315,7 +458,28 @@ export function extractDetailedRuntimeContext(genMetaResponse) {
       if (cm.usage && typeof cm.usage === 'object') {
         const parsedUsage = normalizeRawUsageFields(cm.usage);
         if (hasPromptInputUsage(parsedUsage)) {
-          if (!usage) usage = parsedUsage;
+          if (!usage) {
+            usage = parsedUsage;
+            const tsCandidates = [
+              cm.chatStartMetadata?.createdAt,
+              cm.chatStartMetadata?.startTime,
+              cm.chatStartMetadata?.timestamp,
+              cm.createdAt,
+              cm.startTime,
+              cm.timestamp,
+              cm.timeStart,
+              item?.createdAt,
+              item?.timestamp,
+              item?.startTime
+            ];
+            for (const cand of tsCandidates) {
+              const parsedTs = parseProtoOrIsoTimestampMs(cand);
+              if (parsedTs > 0) {
+                usageEventTimestampMs = parsedTs;
+                break;
+              }
+            }
+          }
         } else if (hasPositiveUsage(parsedUsage)) {
           if (!fallbackOutputUsage) fallbackOutputUsage = parsedUsage;
         } else if (!fallbackZeroUsage) {
@@ -342,15 +506,16 @@ export function extractDetailedRuntimeContext(genMetaResponse) {
     modelDisplayName,
     model,
     usage: usage || fallbackOutputUsage || fallbackZeroUsage,
+    usageEventTimestampMs,
     tokenBreakdown,
     count: Array.isArray(list) ? list.length : 0
   };
 }
 
 /**
- * 分頁擷取 GetCascadeTrajectoryGeneratorMetadata，並支援從游標前一筆重讀以防串流回填漏讀。
+ * 分頁擷取 GetCascadeTrajectoryGeneratorMetadata，並支援從游標前一筆重讀以防串流回填漏讀，同時以跨頁結算累計全對話權杖。
  * @param {object} params
- * @returns {Promise<{ telemetry: object|null, nextOffset: number, notFound: boolean, rpcOk: boolean }>}
+ * @returns {Promise<{ telemetry: object|null, nextOffset: number, settledCount: number, settledCumulativeUsage: object|null, cumulativeUsage: object|null, notFound: boolean, rpcOk: boolean }>}
  */
 export async function fetchPaginatedTrajectoryMetadataAsync({
   port,
@@ -360,16 +525,35 @@ export async function fetchPaginatedTrajectoryMetadataAsync({
   conversationId,
   startOffset = 0,
   initialTelemetry = null,
+  initialSettledCount = 0,
+  initialSettledCumulative = null,
   requestFn
 }) {
   if (!conversationId || typeof requestFn !== 'function') {
-    return { telemetry: initialTelemetry, nextOffset: startOffset, notFound: false, rpcOk: false };
+    return {
+      telemetry: initialTelemetry,
+      nextOffset: startOffset,
+      settledCount: initialSettledCount,
+      settledCumulativeUsage: normalizeCumulativeUsage(initialSettledCumulative),
+      cumulativeUsage: normalizeCumulativeUsage(initialTelemetry?.cumulativeUsage),
+      notFound: false,
+      rpcOk: false
+    };
   }
 
   let offset = Math.max(0, Number(startOffset) || 0);
   let latestTelemetry = initialTelemetry;
   let notFound = false;
   let rpcOk = false;
+
+  const canResumeSettled = offset === initialSettledCount && initialSettledCount > 0;
+  let settledCumulative = (canResumeSettled && initialSettledCumulative)
+    ? (normalizeCumulativeUsage(initialSettledCumulative) || createEmptyCumulativeUsage())
+    : createEmptyCumulativeUsage();
+  let settledCount = canResumeSettled ? initialSettledCount : offset;
+  let pendingTailUsage = null;
+  let pendingTailHasSlot = false;
+  let sawAnyItem = false;
 
   for (let page = 0; page < MAX_METADATA_PAGES; page++) {
     let resp = null;
@@ -384,6 +568,34 @@ export async function fetchPaginatedTrajectoryMetadataAsync({
     }
     const list = resp?.generatorMetadata;
     if (!Array.isArray(list) || list.length === 0) break;
+
+    sawAnyItem = true;
+    if (pendingTailHasSlot) {
+      if (pendingTailUsage) {
+        settledCumulative = addUsageToCumulative(settledCumulative, pendingTailUsage);
+      }
+      settledCount += 1;
+      pendingTailUsage = null;
+      pendingTailHasSlot = false;
+    }
+
+    for (let idx = 0; idx < list.length - 1; idx++) {
+      const rawItemUsage = list[idx]?.chatModel?.usage;
+      if (rawItemUsage && typeof rawItemUsage === 'object') {
+        const normItemUsage = normalizeRawUsageFields(rawItemUsage);
+        if (hasPromptInputUsage(normItemUsage)) {
+          settledCumulative = addUsageToCumulative(settledCumulative, normItemUsage);
+        }
+      }
+    }
+    settledCount += (list.length - 1);
+
+    const rawTailUsage = list[list.length - 1]?.chatModel?.usage;
+    const normTailUsage = (rawTailUsage && typeof rawTailUsage === 'object')
+      ? normalizeRawUsageFields(rawTailUsage)
+      : null;
+    pendingTailUsage = hasPromptInputUsage(normTailUsage) ? normTailUsage : null;
+    pendingTailHasSlot = true;
 
     const extracted = extractDetailedRuntimeContext(resp);
     if (
@@ -400,7 +612,39 @@ export async function fetchPaginatedTrajectoryMetadataAsync({
     if (list.length < METADATA_PAGE_LIMIT) break;
   }
 
-  return { telemetry: latestTelemetry, nextOffset: offset, notFound, rpcOk };
+  const settledCumulativeUsage = normalizeCumulativeUsage(settledCumulative);
+  const cumulativeUsage = sawAnyItem
+    ? normalizeCumulativeUsage(
+        pendingTailUsage
+          ? addUsageToCumulative(settledCumulative, pendingTailUsage)
+          : settledCumulative
+      )
+    : (normalizeCumulativeUsage(initialTelemetry?.cumulativeUsage) || settledCumulativeUsage);
+
+  if (cumulativeUsage) {
+    latestTelemetry = latestTelemetry
+      ? { ...latestTelemetry, cumulativeUsage }
+      : {
+          maxContextTokens: 0,
+          estimatedTokensUsed: 0,
+          modelDisplayName: '',
+          model: '',
+          usage: null,
+          usageEventTimestampMs: 0,
+          cumulativeUsage,
+          tokenBreakdown: []
+        };
+  }
+
+  return {
+    telemetry: latestTelemetry,
+    nextOffset: offset,
+    settledCount,
+    settledCumulativeUsage,
+    cumulativeUsage,
+    notFound,
+    rpcOk
+  };
 }
 
 /**

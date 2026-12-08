@@ -5,7 +5,7 @@ import { registerRenderer } from './index.mjs';
 
 /**
  * 將相鄰且樣式一致的「數值 + 長條圖」指標自動合併為單一複合鍵（如 quota+bar）；
- * 若樣式衝突（一為 text、一為 emoji）則維持拆分顯示。
+ * 若樣式衝突（如 text、emoji、nf 互異）則維持拆分顯示。
  * @param {string[]} items
  * @param {object|string} [itemStyles=undefined]
  * @param {string} [defaultStyle='text']
@@ -96,7 +96,7 @@ export function renderStatusLine(footerItems, activeDict, termWidth, fallbackMod
     usedFallback = true;
     lines.length = 0;
     const leftText = '? for shortcuts';
-    const rawModel = activeDict?.['model-name'] ? stripAnsi(activeDict['model-name']).replace(/^(?:🤖\s*|[^:]+:\s*)/, '') : '';
+    const rawModel = activeDict?.['model-name'] ? stripAnsi(activeDict['model-name']).replace(/^(?:🤖\s*|[\uE000-\uF8FF]\s*|[^:]+:\s*)/, '') : '';
     const rightText = fallbackModel || rawModel || 'Gemini 3.5 Flash (High)';
     const width = termWidth || 80;
     const spacesCount = Math.max(1, width - getDisplayWidth(leftText) - getDisplayWidth(rightText) - 1);

@@ -7,7 +7,7 @@ import { ADJACENT_PAIRS, ALL_STANDARD_METRIC_IDS } from './registry.mjs';
  * @param {object|undefined|null} itemStyles
  * @param {string} [defaultStyle='text']
  * @param {boolean} [strictR27=true]
- * @returns {'text'|'emoji'}
+ * @returns {'text'|'emoji'|'nf'}
  */
 export function resolveItemEffectiveStyle(item, itemStyles, defaultStyle = 'text', strictR27 = true) {
   if (itemStyles && typeof itemStyles === 'object' && !Array.isArray(itemStyles)) {
@@ -29,7 +29,7 @@ export function resolveItemEffectiveStyle(item, itemStyles, defaultStyle = 'text
  * @param {string} [defaultStyle='text']
  * @param {Array<{ val: string, bar: string, merged: string }>} [adjacentPairs=ADJACENT_PAIRS]
  * @param {{ strictR27?: boolean }} [options={}]
- * @returns {Array<{ key: string, ids: string[], style: 'text'|'emoji', merged: boolean }>}
+ * @returns {Array<{ key: string, ids: string[], style: 'text'|'emoji'|'nf', merged: boolean }>}
  */
 export function groupAdjacentItems(
   items = [],
@@ -103,12 +103,12 @@ export function formatOrderExpressions(
       numParts.push('n');
       continue;
     }
-    const effective = (itemStyles && itemStyles[item]) ? itemStyles[item] : labelStyle;
-    const isEmoji = effective === 'emoji';
-    idParts.push(isEmoji ? `e:${item}` : item);
+    const effective = normalizeLabelStyle((itemStyles && itemStyles[item]) ? itemStyles[item] : labelStyle);
+    const prefixId = effective === 'emoji' ? `e:${item}` : (effective === 'nf' ? `nf:${item}` : item);
+    idParts.push(prefixId);
     const num = indexMap.get(item);
     if (num) {
-      numParts.push(isEmoji ? `e${num}` : String(num));
+      numParts.push(effective === 'emoji' ? `e${num}` : (effective === 'nf' ? `nf${num}` : String(num)));
     }
   }
   return {

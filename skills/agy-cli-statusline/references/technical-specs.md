@@ -43,9 +43,10 @@
 | `context-used` | `context-used-bar` | `context-used+bar` |
 | `token-count` | `token-count-bar` | `token-count+bar` |
 | `cache-hit` | `cache-hit-bar` | `cache-hit+bar` |
+| `cache-hit-total` | `cache-hit-total-bar` | `cache-hit-total+bar` |
 
-- **合併規則**：當數值與對應長條圖**相鄰排列**（順序不拘）且**標籤樣式一致**時，自動合併為單一標籤（文字模式如 `五小時可用: 88% [████████░░]`，Emoji 模式如 `🔋 88% [████████░░]`）。
-- **樣式衝突拆分**：若一為 `text`、一為 `emoji`，或兩者之間隔有其他指標或換行 `n`，則不合併，拆開為兩個獨立區塊顯示。
+- **合併規則**：當數值與對應長條圖**相鄰排列**（順序不拘）且**標籤樣式一致**時，自動合併為單一標籤（文字模式如 `五小時可用: 88% [████████░░]`，Emoji 模式如 `🔋 88% [████████░░]`，Nerd Font 模式亦同）。
+- **樣式衝突拆分**：若兩者樣式不一致（例如 `text` vs `emoji`、`nf` vs `emoji`、`nf` vs `text`），或兩者之間隔有其他指標或換行 `n`，則不合併，拆開為兩個獨立區塊顯示。
 
 ---
 
@@ -62,18 +63,18 @@
 
 ## 5. 多樣化標籤樣式與版本標籤對照
 
-- **`ui.footer.itemStyles`**：稀疏字典記錄個別覆寫（如 `{ "quota": "emoji" }`），未設定者一律強制以文字為預設。
-- **`ui.footer.labelStyle`**：全域標籤樣式（`"text"` 或 `"emoji"`，無 `itemStyles` 時向後相容套用）。
-- **Emoji 樣式格式**：以專屬 Emoji 取代文字標籤與冒號，僅保留單一空白（例如 `🤖 Gemini 3.1 Pro`、`🚀 v1.5.10`、`🧩 v1.11.4`），狀態值仍依 `ui.language` 顯示本地化文字。
+- **`ui.footer.itemStyles`**：稀疏字典記錄個別覆寫（如 `{ "quota": "emoji", "git-branch": "nf" }`），未設定者一律強制以文字為預設。
+- **`ui.footer.labelStyle`**：全域標籤樣式（`"text"`、`"emoji"` 或 `"nf"`，無 `itemStyles` 時向後相容套用）。
+- **Emoji / Nerd Font 樣式格式**：以專屬 Emoji（`"emoji"`）或 Nerd Font BMP PUA 圖示（`"nf"`）取代文字標籤與冒號，僅保留單一空白（例如 `🤖 Gemini 3.1 Pro`、`🚀 v1.5.10`、`🧩 v1.11.4`），狀態值仍依 `ui.language` 顯示本地化文字。
 
 ### 版本指標四語系對照
 
-| 指標識別碼 | Emoji | `zh-tw` | `zh-cn` | `us` | `jp` |
-|---|---|---|---|---|---|
-| `cli-version` | `🚀` | `Agy CLI 版本:` | `Agy CLI 版本:` | `Agy CLI Version:` | `Agy CLI バージョン:` |
-| `app-version` | `💻` | `Agy 2.0 版本:` | `Agy 2.0 版本:` | `Agy 2.0 Version:` | `Agy 2.0 バージョン:` |
-| `plugin-version` | `🧩` | `狀態列版本:` | `状态栏版本:` | `Statusline Version:` | `ステータスライン版:` |
-| `plugin-update` | `🆕` | 兩行更新提醒（無更新自動隱藏） | 两行更新提醒（无更新自动隐藏） | 2-line update notice (auto-hidden if current) | 2行更新通知（最新時は自動非表示） |
+| 指標識別碼 | Emoji | Nerd Font (`nf`) | `zh-tw` | `zh-cn` | `us` | `jp` |
+|---|---|---|---|---|---|---|
+| `cli-version` | `🚀` | `nf-fa-rocket` (`U+F135`) | `Agy CLI 版本:` | `Agy CLI 版本:` | `Agy CLI Version:` | `Agy CLI バージョン:` |
+| `app-version` | `💻` | `nf-fa-laptop` (`U+F109`) | `Agy 2.0 版本:` | `Agy 2.0 版本:` | `Agy 2.0 Version:` | `Agy 2.0 バージョン:` |
+| `plugin-version` | `🧩` | `nf-fa-puzzle_piece` (`U+F12E`) | `狀態列版本:` | `状态栏版本:` | `Statusline Version:` | `ステータスライン版:` |
+| `plugin-update` | `🆕` | `nf-fa-circle_arrow_up` (`U+F0AA`) | 兩行更新提醒（無更新自動隱藏） | 两行更新提醒（无更新自动隐藏） | 2-line update notice (auto-hidden if current) | 2行更新通知（最新時は自動非表示） |
 
 ---
 
@@ -110,7 +111,7 @@
    狀態列掛鉤與配置工具採用四層架構拆分職責（純 Node.js 零外部依賴 ESM）：
    - `core/`：常數與版本（`constants.mjs`）、無位元組順序記號（Byte Order Mark）檔案讀寫與 SHA-256 雜湊（`fs-utils.mjs`）、安全清理與符號連結防護（`safe-cleanup.mjs`）、參數正規化（`normalize.mjs`）、語意化版本（Semantic Versioning）比較（`semver.mjs`）、`windowsHide: true` 子行程工具（`process-utils.mjs`）、三層設定檔合併與命令產生（`settings.mjs`）、外掛清單探索（`plugin-manifest.mjs`）。
    - `collectors/`：資料採集層，包含時間格式（`time-format.mjs`）、本地額度與語言伺服器（Language Server）快取（`quota.mjs`）、對話脈絡與動態上限（`context.mjs`）、帳號快取（`account.mjs`）、系統探針（`probes.mjs` 負責 Git、記憶體與計數器探測）、跨平台版本探測（`versions.mjs` 負責獨立解析已安裝之 Agy CLI 與 Agy 2.0 版本號）、Orchestrator 執行期模型解析（`runtime-model.mjs` 負責多源追蹤實際執行的思考／快速模型）以及父行程樹與 GitHub Release 更新檢查（`plugin-update.mjs`）；對渲染層輸出與介面無關之結構化指標物件。
-   - `metrics/`：指標中繼資料與在地化層，包含單一真實來源 `registry.mjs`（管理 39 項指標、5 個分類、4 種語系、`EMOJI_MAP`（44 鍵）、`ADJACENT_PAIRS` 與問卷中繼資料，並透過 `scripts/sync-resources.mjs` 生成 `resources/questions.json` 與 `resources/prompts.json`）以及四語系標籤字典與相鄰長條圖合併邏輯（`i18n.mjs`）。
+   - `metrics/`：指標中繼資料與在地化層，包含單一真實來源 `registry.mjs`（管理 41 項指標、5 個分類、4 種語系、`EMOJI_MAP`（47 鍵）、`NERD_FONT_MAP`（47 鍵）、`ADJACENT_PAIRS` 與問卷中繼資料，並透過 `scripts/sync-resources.mjs` 生成 `resources/questions.json` 與 `resources/prompts.json`）以及四語系標籤字典與相鄰長條圖合併邏輯（`i18n.mjs`）。
    - `renderers/`：視覺渲染層，包含美國國家標準協會（American National Standards Institute）24-bit 配色與終端顯示寬度計算（`ansi.mjs`）、渲染器註冊表（`index.mjs`）與預設的 `standard` 狀態列渲染器（`standard.mjs`）。
 2. **遞迴掛鉤部署與 `.hook-version.json`**：
    - `scripts/configure-statusline.mjs` 執行時，除了部署主入口 `statusline-quota.mjs` 與背景採集器 `fetch-local-quota.mjs` 至 `~/.gemini/antigravity-cli/hooks/`，亦會遞迴同步整個 `scripts/lib/` 至 `~/.gemini/antigravity-cli/hooks/lib/`。

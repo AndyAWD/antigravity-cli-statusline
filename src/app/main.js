@@ -159,11 +159,27 @@ function getCountdownIsoForKey(key, snap) {
   return '';
 }
 
-function renderColoredSegments(segments = [], countdownIso = '') {
+const NF_PUA_SPLIT_RE = /([\uE000-\uF8FF]+)/g;
+const NF_PUA_TEST_RE = /[\uE000-\uF8FF]/;
+const NF_PUA_EXACT_RE = /^[\uE000-\uF8FF]+$/;
+
+function renderColoredSegments(segments = [], countdownIso = '', isNfStyle = false) {
   const frag = document.createDocumentFragment();
   let lastNonEmptySpan = null;
   for (const seg of segments) {
-    const span = el('span', { textContent: seg.text });
+    const span = el('span');
+    if (isNfStyle && typeof seg.text === 'string' && NF_PUA_TEST_RE.test(seg.text)) {
+      for (const chunk of seg.text.split(NF_PUA_SPLIT_RE)) {
+        if (!chunk) continue;
+        if (NF_PUA_EXACT_RE.test(chunk)) {
+          span.appendChild(el('span', { className: 'nf-glyph', textContent: chunk }));
+        } else {
+          span.appendChild(document.createTextNode(chunk));
+        }
+      }
+    } else {
+      span.textContent = seg.text;
+    }
     const mappedColor = mapAnsiColorToThemeVar(seg.color);
     if (mappedColor) span.style.color = mappedColor;
     if (seg.bold) span.style.fontWeight = '700';
@@ -245,7 +261,8 @@ function applyIncomingSnapshot(snap) {
     usage: incomingUsage || prev?.usage || null,
     totalInput: Number(ctx.totalInput || 0) || prev?.totalInput || 0,
     effectiveCeiling: Number(ctx.effectiveCeiling || 0) || prev?.effectiveCeiling || 0,
-    cacheHitRate: typeof ctx.cacheHitRate === 'number' ? ctx.cacheHitRate : (prev?.cacheHitRate ?? null)
+    cacheHitRate: typeof ctx.cacheHitRate === 'number' ? ctx.cacheHitRate : (prev?.cacheHitRate ?? null),
+    cacheHitTotalRate: typeof ctx.cacheHitTotalRate === 'number' ? ctx.cacheHitTotalRate : (prev?.cacheHitTotalRate ?? null)
   });
   if (state.lastContextByConv.size > MAX_REMEMBERED_CONTEXTS) {
     const oldestKey = state.lastContextByConv.keys().next().value;
@@ -755,6 +772,17 @@ function renderMonitorView(root, snap, t) {
                 state.editItemStyles[id] = 'emoji';
                 render();
               }
+            }),
+            el('button', {
+              className: `style-seg-btn ${effectiveStyle === 'nf' ? 'is-active' : ''}`,
+              textContent: t.styleNfShort,
+              title: t.styleSwitchToNf,
+              onClick: () => {
+                if (effectiveStyle === 'nf') return;
+                pushEditUndoSnapshot();
+                state.editItemStyles[id] = 'nf';
+                render();
+              }
             })
           ]));
           chip.appendChild(el('button', {
@@ -834,8 +862,10 @@ function renderMonitorView(root, snap, t) {
         const itemData = snap.renderedItems?.[g.style]?.[g.key] || snap.renderedItems?.text?.[g.key];
         if (!itemData?.segments?.length || !itemData.plainText) continue;
         const isMultiline = itemData.plainText.includes('\n');
-        const contentEl = el('span', { className: 'strip-item-content' }, [
-          renderColoredSegments(itemData.segments, getCountdownIsoForKey(g.key, snap))
+        const contentEl = el('span', {
+          className: g.style === 'nf' ? 'strip-item-content is-nf-style' : 'strip-item-content'
+        }, [
+          renderColoredSegments(itemData.segments, getCountdownIsoForKey(g.key, snap), g.style === 'nf')
         ]);
         const itemEl = el('span', {
           className: isMultiline ? 'strip-item strip-item-multiline' : 'strip-item'
@@ -855,15 +885,17 @@ function renderMonitorView(root, snap, t) {
         if (!itemData || !itemData.plainText) continue;
 
         const card = el('div', { className: 'metric-card' });
-        const hasSeparateLabel = Boolean(itemData.label && g.style !== 'emoji');
+        const hasSeparateLabel = Boolean(itemData.label && g.style === 'text');
         if (hasSeparateLabel) {
           card.appendChild(el('div', { className: 'metric-card-label', textContent: itemData.label }));
         }
         const displaySegments = hasSeparateLabel && Array.isArray(itemData.valueSegments)
           ? itemData.valueSegments
           : itemData.segments;
-        const valEl = el('div', { className: 'metric-card-val' }, [
-          renderColoredSegments(displaySegments, getCountdownIsoForKey(g.key, snap))
+        const valEl = el('div', {
+          className: g.style === 'nf' ? 'metric-card-val is-nf-style' : 'metric-card-val'
+        }, [
+          renderColoredSegments(displaySegments, getCountdownIsoForKey(g.key, snap), g.style === 'nf')
         ]);
         card.appendChild(valEl);
 
@@ -873,6 +905,9 @@ function renderMonitorView(root, snap, t) {
         else if (g.key === 'quota' || g.key === 'quota-bar' || g.key === 'quota+bar') barPct = snap.quotas.shortTerm.remainingPct;
         else if (g.key.startsWith('context-used')) barPct = snap.context.usedPct;
         else if (g.key.startsWith('token-count')) barPct = snap.context.tokenPct ?? snap.context.usedPct;
+        else if (g.key.startsWith('cache-hit-total') && typeof snap.context?.cacheHitTotalRate === 'number') {
+          barPct = snap.context.cacheHitTotalRate;
+        }
         else if (g.key.startsWith('cache-hit') && typeof snap.context?.cacheHitRate === 'number') {
           barPct = snap.context.cacheHitRate;
         }
@@ -1113,7 +1148,8 @@ function renderEditorDrawer(root, snap, t) {
       }
     }, [
       el('option', { value: 'text', textContent: t.styleText }),
-      el('option', { value: 'emoji', textContent: t.styleEmoji })
+      el('option', { value: 'emoji', textContent: t.styleEmoji }),
+      el('option', { value: 'nf', textContent: t.styleNf })
     ]),
     el('label', { className: 'metric-card-label', textContent: t.timeFormatLabel }),
     el('select', {
@@ -1157,6 +1193,7 @@ function renderEditorDrawer(root, snap, t) {
           pushEditUndoSnapshot();
           state.editRows = itemsToRows(parsed.items);
           state.editItemStyles = { ...(parsed.itemStyles || {}) };
+          state.editLabelStyle = 'text';
           render();
         }
       }

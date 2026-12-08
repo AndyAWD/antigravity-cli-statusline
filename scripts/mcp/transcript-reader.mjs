@@ -3,7 +3,8 @@ import os from 'node:os';
 import path from 'node:path';
 import {
   isOrchestratorModelName,
-  isOrchestratorWorkerModel
+  isOrchestratorWorkerModel,
+  readTranscriptCumulativeUsageFromFileAsync
 } from '../../skills/agy-cli-statusline/scripts/lib/collectors/runtime-model.mjs';
 import {
   hasPromptInputUsage,
@@ -66,6 +67,9 @@ async function scanTranscriptTailSummaryAsync(fh, size, mtimeMs, tailBytes) {
   let derivedAgentState = 'idle';
   let lastUsage = null;
   let lastUsageTimestampMs = 0;
+  let lastUsageCompletedAtMs = 0;
+  let followingModelOrToolTs = 0;
+  const earlierUsages = [];
 
   for (let i = lines.length - 1; i >= 0; i--) {
     let step;
@@ -75,6 +79,9 @@ async function scanTranscriptTailSummaryAsync(fh, size, mtimeMs, tailBytes) {
       continue; // 略過寫入中的殘缺末行
     }
     if (!step || typeof step !== 'object') continue;
+
+    const rawStepTs = typeof step.created_at === 'string' && step.created_at.trim() ? new Date(step.created_at).getTime() : 0;
+    const validStepTs = (Number.isFinite(rawStepTs) && rawStepTs > 0) ? rawStepTs : 0;
 
     if (!lastStep) {
       lastStep = step;
@@ -92,6 +99,9 @@ async function scanTranscriptTailSummaryAsync(fh, size, mtimeMs, tailBytes) {
     }
 
     if (step.type === 'GENERIC') {
+      if (validStepTs > 0) {
+        followingModelOrToolTs = validStepTs;
+      }
       if (!foundPrimaryTurnBoundary) {
         pendingToolResults++;
         if (step.status === 'RUNNING' && derivedAgentState !== 'error') {
@@ -101,12 +111,21 @@ async function scanTranscriptTailSummaryAsync(fh, size, mtimeMs, tailBytes) {
       continue;
     }
 
-    if (!lastUsage && (step.type === 'PLANNER_RESPONSE' || step.source === 'MODEL')) {
+    if (step.type === 'PLANNER_RESPONSE' || step.source === 'MODEL') {
       const parsedUsage = normalizeRawUsageFields(step);
       if (hasPromptInputUsage(parsedUsage)) {
-        lastUsage = parsedUsage;
-        const uTs = typeof step.created_at === 'string' && step.created_at.trim() ? new Date(step.created_at).getTime() : 0;
-        lastUsageTimestampMs = (Number.isFinite(uTs) && uTs > 0) ? uTs : Math.round(mtimeMs || 0);
+        if (!lastUsage) {
+          lastUsage = parsedUsage;
+          lastUsageTimestampMs = validStepTs > 0 ? validStepTs : Math.round(mtimeMs || 0);
+          if (validStepTs > 0 && followingModelOrToolTs > validStepTs) {
+            lastUsageCompletedAtMs = followingModelOrToolTs;
+          }
+        } else if (earlierUsages.length < 16) {
+          earlierUsages.push(parsedUsage);
+        }
+      }
+      if (validStepTs > 0) {
+        followingModelOrToolTs = validStepTs;
       }
     }
 
@@ -158,6 +177,7 @@ async function scanTranscriptTailSummaryAsync(fh, size, mtimeMs, tailBytes) {
     }
 
     if (step.type === 'USER_INPUT') {
+      followingModelOrToolTs = 0;
       if (!foundPrimaryTurnBoundary && derivedAgentState !== 'error' && lastStep === step) {
         derivedAgentState = 'working';
       }
@@ -186,6 +206,8 @@ async function scanTranscriptTailSummaryAsync(fh, size, mtimeMs, tailBytes) {
     hasOrchestratorSignal,
     lastUsage,
     lastUsageTimestampMs,
+    lastUsageCompletedAtMs,
+    earlierUsages,
     mtimeMs
   };
 }
@@ -193,7 +215,7 @@ async function scanTranscriptTailSummaryAsync(fh, size, mtimeMs, tailBytes) {
 /**
  * 僅讀取 transcript.jsonl 尾端 64 KB（必要時退讓精簡版或 256 KB）並容錯解析步驟數、目前代理狀態與底層模型訊號。
  * @param {string} transcriptPath
- * @returns {Promise<{ exists: boolean, stepCount: number, derivedAgentState: string, lastToolName: string, lastToolSummary: string, lastError: string, lastModel: string, lastModelHasThinking: boolean, lastModelTimestampMs: number, lastPlannerModel: string, lastPlannerTimestampMs: number, hasOrchestratorSignal: boolean, lastUsage: object|null, lastUsageTimestampMs: number, mtimeMs: number }>}
+ * @returns {Promise<{ exists: boolean, stepCount: number, derivedAgentState: string, lastToolName: string, lastToolSummary: string, lastError: string, lastModel: string, lastModelHasThinking: boolean, lastModelTimestampMs: number, lastPlannerModel: string, lastPlannerTimestampMs: number, hasOrchestratorSignal: boolean, lastUsage: object|null, lastUsageTimestampMs: number, lastUsageCompletedAtMs: number, earlierUsages: Array<object>, mtimeMs: number }>}
  */
 export async function readTranscriptSummaryAsync(transcriptPath) {
   const empty = {
@@ -211,6 +233,8 @@ export async function readTranscriptSummaryAsync(transcriptPath) {
     hasOrchestratorSignal: false,
     lastUsage: null,
     lastUsageTimestampMs: 0,
+    lastUsageCompletedAtMs: 0,
+    earlierUsages: [],
     mtimeMs: 0
   };
   if (!transcriptPath || typeof transcriptPath !== 'string') return empty;
@@ -252,7 +276,9 @@ export async function readTranscriptSummaryAsync(transcriptPath) {
           lastPlannerTimestampMs: useCompactPlanner ? fallbackSummary.lastPlannerTimestampMs : expanded.lastPlannerTimestampMs,
           hasOrchestratorSignal: Boolean(fallbackSummary.hasOrchestratorSignal || expanded.hasOrchestratorSignal),
           lastUsage: useCompactUsage ? fallbackSummary.lastUsage : expanded.lastUsage,
-          lastUsageTimestampMs: useCompactUsage ? (fallbackSummary.lastUsageTimestampMs || 0) : (expanded.lastUsageTimestampMs || 0)
+          lastUsageTimestampMs: useCompactUsage ? (fallbackSummary.lastUsageTimestampMs || 0) : (expanded.lastUsageTimestampMs || 0),
+          lastUsageCompletedAtMs: useCompactUsage ? (fallbackSummary.lastUsageCompletedAtMs || 0) : (expanded.lastUsageCompletedAtMs || 0),
+          earlierUsages: useCompactUsage ? (fallbackSummary.earlierUsages || []) : (expanded.earlierUsages || [])
         };
       } else {
         fallbackSummary = expanded;
@@ -278,6 +304,8 @@ export async function readTranscriptSummaryAsync(transcriptPath) {
       if (!summary.lastUsage && fallbackSummary.lastUsage) {
         summary.lastUsage = fallbackSummary.lastUsage;
         summary.lastUsageTimestampMs = fallbackSummary.lastUsageTimestampMs || 0;
+        summary.lastUsageCompletedAtMs = fallbackSummary.lastUsageCompletedAtMs || 0;
+        summary.earlierUsages = fallbackSummary.earlierUsages || [];
       }
     }
 
@@ -288,6 +316,24 @@ export async function readTranscriptSummaryAsync(transcriptPath) {
     }
     return empty;
   }
+}
+
+/**
+ * 增量讀取逐字稿全對話累計權杖統計（若傳入 transcript_full.jsonl 且同目錄有 transcript.jsonl 則優先讀取精簡版）。
+ * @param {string} transcriptPath
+ * @param {object|null} [prevState=null]
+ * @returns {Promise<{ path: string, byteOffset: number, settledCumulativeUsage: object, cumulativeUsage: object|null, changed: boolean }|null>}
+ */
+export async function readTranscriptCumulativeSummaryAsync(transcriptPath, prevState = null) {
+  if (!transcriptPath || typeof transcriptPath !== 'string') return null;
+  const targetPath = transcriptPath.trim();
+  if (!targetPath) return null;
+  if (/(?:^|[\\/])transcript_full\.jsonl$/i.test(targetPath)) {
+    const compactPath = targetPath.replace(/transcript_full\.jsonl$/i, 'transcript.jsonl');
+    const compactRes = await readTranscriptCumulativeUsageFromFileAsync(compactPath, prevState);
+    if (compactRes) return compactRes;
+  }
+  return readTranscriptCumulativeUsageFromFileAsync(targetPath, prevState);
 }
 
 /**

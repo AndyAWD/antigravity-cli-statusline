@@ -628,6 +628,8 @@ async function testCase8QuestionsJsonMetricIds() {
     'token-count-bar',
     'cache-hit',
     'cache-hit-bar',
+    'cache-hit-total',
+    'cache-hit-total-bar',
     'conversation-title',
     'plugin-version',
     'plugin-update',
@@ -639,7 +641,7 @@ async function testCase8QuestionsJsonMetricIds() {
     const langData = questionsData[lang];
     assert.ok(langData, `${lang} 語系資料必須存在`);
     assert.ok(Array.isArray(langData.options), `${lang}.options 必須為陣列`);
-    assert.strictEqual(langData.options.length, 39, `${lang}.options 必須包含全部 39 個指標選項`);
+    assert.strictEqual(langData.options.length, 41, `${lang}.options 必須包含全部 41 個指標選項`);
 
     const extractedIds = langData.options.map(item => {
       const match = item.match(/[\(（]([^）\)]+)[\)）]$/);
@@ -647,7 +649,7 @@ async function testCase8QuestionsJsonMetricIds() {
     });
 
     const uniqueIds = new Set(extractedIds);
-    assert.strictEqual(uniqueIds.size, 39, `${lang} 的所有指標識別碼必須不重複`);
+    assert.strictEqual(uniqueIds.size, 41, `${lang} 的所有指標識別碼必須不重複`);
 
     for (const newId of expectedNewIds) {
       assert.ok(uniqueIds.has(newId), `${lang} 必須包含新指標 ID: "${newId}"`);
@@ -704,17 +706,17 @@ async function testCase8QuestionsJsonMetricIds() {
 }
 
 // ==========================================
-// 測試情境 9：驗證標籤顯示樣式（--style text / emoji）與 questions.json style_options
+// 測試情境 9：驗證標籤顯示樣式（--style text / emoji / nf）與 questions.json style_options
 // ==========================================
 async function testCase9LabelStyleConfig() {
-  console.log('\n--- 執行測試情境 9：驗證標籤顯示樣式（--style text / emoji）與 questions.json style_options ---');
+  console.log('\n--- 執行測試情境 9：驗證標籤顯示樣式（--style text / emoji / nf）與 questions.json style_options ---');
   const questionsPath = path.join(originalScriptsDir, '..', 'resources', 'questions.json');
   const questionsData = JSON.parse(fs.readFileSync(questionsPath, 'utf8'));
 
   for (const lang of ['zh-tw', 'zh-cn', 'us', 'jp']) {
     const langData = questionsData[lang];
     assert.ok(typeof langData.style_question === 'string' && langData.style_question.length > 0, `${lang}.style_question 必須為非空字串`);
-    assert.ok(Array.isArray(langData.style_options) && langData.style_options.length === 2, `${lang}.style_options 必須包含 2 個選項`);
+    assert.ok(Array.isArray(langData.style_options) && langData.style_options.length === 3, `${lang}.style_options 必須包含 3 個選項`);
   }
 
   const sandbox = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-test-case9-'));
@@ -759,6 +761,19 @@ async function testCase9LabelStyleConfig() {
     const cliSettings2 = JSON.parse(fs.readFileSync(cliSettingsPath, 'utf8'));
     assert.strictEqual(cliSettings2.ui.footer.labelStyle, 'text', 'CLI 設定檔必須更新為 labelStyle: "text"');
 
+    // 2b. 傳入 Nerd Font 圖示選項切換為 nf
+    const argsNf = [
+      '--lang', 'zh-tw',
+      '--style', 'Nerd Font 圖示（需終端支援 Nerd Font）（nf）',
+      '--selected', selected,
+      '--order', '1,2',
+      '--workspace', sandbox
+    ];
+    const resNf = await runScript(configureScriptSrc, argsNf, env);
+    assert.strictEqual(resNf.code, 0, '傳入 --style nf 選項時配置腳本必須成功執行');
+    const cliSettingsNf = JSON.parse(fs.readFileSync(cliSettingsPath, 'utf8'));
+    assert.strictEqual(cliSettingsNf.ui.footer.labelStyle, 'nf', 'CLI 設定檔必須更新為 labelStyle: "nf"');
+
     // 3. 若未提供 --style，且原先無 labelStyle 時，預設回退為 text
     const sandbox2 = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-test-case9-default-'));
     try {
@@ -794,7 +809,7 @@ async function testCase10FiveCategoryTabsAndParenthesisDefense() {
   const expectedCategories = [
     { id: 'model-and-agent', count: 5 },
     { id: 'quota-and-billing', count: 10 },
-    { id: 'context-and-tokens', count: 6 },
+    { id: 'context-and-tokens', count: 8 },
     { id: 'workspace-and-vcs', count: 5 },
     { id: 'system-and-tasks', count: 13 }
   ];
@@ -816,7 +831,7 @@ async function testCase10FiveCategoryTabsAndParenthesisDefense() {
       totalOptions += cat.options.length;
       catOptionsFlat.push(...cat.options);
     }
-    assert.strictEqual(totalOptions, 39, `${lang} 分類中的指標總和必須剛好為 39 項`);
+    assert.strictEqual(totalOptions, 41, `${lang} 分類中的指標總和必須剛好為 41 項`);
     assert.deepStrictEqual(catOptionsFlat, langData.options, `${lang} 平坦 options 必須與 5 大分類彙整選項完全一致`);
 
     // 驗證雙括號清理需求：各選項中僅允許末尾唯一的英文識別碼括號，不得含有額外說明括號
@@ -903,9 +918,9 @@ async function testCase10FiveCategoryTabsAndParenthesisDefense() {
     'context-used': 'emoji'
   });
 
-  // 7. 全域 1-39 指標序號回退（當 selectedIds 僅為子集，使用者輸入全域序號 24 代表 git-branch、30 代表 conversation-title、37 代表 plugin-version、38 代表 plugin-update、39 代表 app-version，且未勾選之 36 不可誤入）
+  // 7. 全域 1-41 指標序號回退（當 selectedIds 僅為子集，使用者輸入全域序號 26 代表 git-branch、32 代表 conversation-title、39 代表 plugin-version、40 代表 plugin-update、41 代表 app-version，且未勾選之 38 不可誤入）
   const subsetIds = ['model-name', 'git-branch', 'conversation-title', 'plugin-version', 'plugin-update', 'app-version'];
-  const resGlobalFallback = parseOrderAndStyles('1, e24, e30, 36, e37, e38, e39', subsetIds);
+  const resGlobalFallback = parseOrderAndStyles('1, e26, e32, 38, e39, e40, e41', subsetIds);
   assert.deepStrictEqual(resGlobalFallback.items, ['model-name', 'git-branch', 'conversation-title', 'plugin-version', 'plugin-update', 'app-version']);
   assert.deepStrictEqual(resGlobalFallback.itemStyles, {
     'git-branch': 'emoji',
@@ -972,6 +987,18 @@ async function testCase10FiveCategoryTabsAndParenthesisDefense() {
   const resBracket = parseOrderAndStyles(bracketInput, testIds);
   assert.deepStrictEqual(resBracket.items, ['model-name', 'quota', 'n', 'git-branch']);
   assert.deepStrictEqual(resBracket.itemStyles, { 'model-name': 'emoji', 'quota': 'emoji' });
+
+  // 13. Nerd Font (nf) 前綴與換行 n 混搭
+  const resNfMix = parseOrderAndStyles('nf1, e2, n, nf:git-branch, 5', testIds);
+  assert.deepStrictEqual(resNfMix.items, ['model-name', 'quota', 'n', 'git-branch', 'memory-usage']);
+  assert.deepStrictEqual(resNfMix.itemStyles, {
+    'model-name': 'nf',
+    'quota': 'emoji',
+    'git-branch': 'nf'
+  });
+  const resNfSpaceNewline = parseOrderAndStyles('nf model-name n quota', testIds);
+  assert.deepStrictEqual(resNfSpaceNewline.items, ['model-name', 'n', 'quota']);
+  assert.deepStrictEqual(resNfSpaceNewline.itemStyles, { 'model-name': 'nf' });
 
   console.log('✅ 測試情境 10 通過！');
 }

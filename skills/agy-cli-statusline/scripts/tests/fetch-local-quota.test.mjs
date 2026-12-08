@@ -652,6 +652,92 @@ function testParseModelLimitsAndGeneratorContext() {
       cacheReadTokens: 750,
       cacheCreationTokens: 100
     });
+
+    // Cumulative usage fields persistence & monotonic preservation
+    const cumCtxPath = join(tmpCtxDir, 'ctx_cumulative.json');
+    persistRuntimeContextToCtxFile(cumCtxPath, {
+      nextOffset: 4,
+      settledCount: 3,
+      settledCumulativeUsage: {
+        inputTokens: 300,
+        outputTokens: 45,
+        thinkingOutputTokens: 15,
+        responseOutputTokens: 30,
+        cacheReadTokens: 2700,
+        cacheCreationTokens: 0,
+        turnCount: 3
+      },
+      cumulativeUsage: {
+        inputTokens: 400,
+        outputTokens: 60,
+        thinkingOutputTokens: 20,
+        responseOutputTokens: 40,
+        cacheReadTokens: 3600,
+        cacheCreationTokens: 0,
+        turnCount: 4
+      }
+    });
+    const persistedCum = JSON.parse(fs.readFileSync(cumCtxPath, 'utf8'));
+    assert.strictEqual(persistedCum.runtime_cumulative_settled_count, 3);
+    assert.strictEqual(persistedCum.runtime_cumulative_settled_usage?.turnCount, 3);
+    assert.strictEqual(persistedCum.runtime_cumulative_usage?.cacheReadTokens, 3600);
+    assert.strictEqual(persistedCum.runtime_cumulative_usage?.turnCount, 4);
+
+    // Smaller cumulativeUsage must NOT overwrite larger persisted cumulativeUsage
+    persistRuntimeContextToCtxFile(cumCtxPath, {
+      nextOffset: 2,
+      settledCount: 1,
+      settledCumulativeUsage: { inputTokens: 100, cacheReadTokens: 100, cacheCreationTokens: 0, turnCount: 1 },
+      cumulativeUsage: { inputTokens: 200, cacheReadTokens: 200, cacheCreationTokens: 0, turnCount: 2 }
+    });
+    const preservedCum = JSON.parse(fs.readFileSync(cumCtxPath, 'utf8'));
+    assert.strictEqual(preservedCum.runtime_cumulative_settled_count, 3);
+    assert.strictEqual(preservedCum.runtime_cumulative_usage?.cacheReadTokens, 3600);
+    assert.strictEqual(preservedCum.runtime_cumulative_usage?.turnCount, 4);
+
+    // CamelCase cacheReadInputTokens / cacheCreationInputTokens + usageEventTimestampMs (ISO & protobuf) + stale event_at cleanup
+    const detailedCamelAndTs = extractDetailedRuntimeContext({
+      generatorMetadata: [
+        {
+          chatModel: {
+            model: 'MODEL_PLACEHOLDER_M401',
+            chatStartMetadata: { createdAt: { seconds: 1765000000, nanos: 250000000 } },
+            usage: { inputTokens: 80, cacheReadInputTokens: 720, cacheCreationInputTokens: 200, outputTokens: 15 }
+          }
+        }
+      ]
+    });
+    assert.strictEqual(detailedCamelAndTs.usage.cacheReadTokens, 720);
+    assert.strictEqual(detailedCamelAndTs.usage.cacheCreationTokens, 200);
+    assert.strictEqual(detailedCamelAndTs.usageEventTimestampMs, 1765000000250);
+
+    const detailedIsoTs = extractDetailedRuntimeContext({
+      generatorMetadata: [
+        {
+          createdAt: '2026-12-06T10:00:00.500Z',
+          chatModel: {
+            usage: { inputTokens: 100, cacheReadTokens: 900, outputTokens: 10 }
+          }
+        }
+      ]
+    });
+    assert.strictEqual(detailedIsoTs.usageEventTimestampMs, Date.parse('2026-12-06T10:00:00.500Z'));
+
+    const tmpEventPath = join(tmpCtxDir, 'ctx_event.json');
+    persistRuntimeContextToCtxFile(tmpEventPath, {
+      usage: detailedCamelAndTs.usage,
+      usageEventTimestampMs: detailedCamelAndTs.usageEventTimestampMs
+    });
+    const persistedEvt1 = JSON.parse(fs.readFileSync(tmpEventPath, 'utf8'));
+    assert.strictEqual(persistedEvt1.runtime_usage_event_at, 1765000000250);
+
+    // New usage without usageEventTimestampMs must delete stale runtime_usage_event_at
+    persistRuntimeContextToCtxFile(tmpEventPath, {
+      usage: { inputTokens: 300, cacheReadTokens: 700, cacheCreationTokens: 0, outputTokens: 10 },
+      usageEventTimestampMs: 0
+    });
+    const persistedEvt2 = JSON.parse(fs.readFileSync(tmpEventPath, 'utf8'));
+    assert.strictEqual(persistedEvt2.runtime_usage_event_at, undefined, 'Stale runtime_usage_event_at must be removed when usage changes without event timestamp');
   } finally {
     try { fs.rmSync(tmpCtxDir, { recursive: true, force: true }); } catch (_) {}
   }

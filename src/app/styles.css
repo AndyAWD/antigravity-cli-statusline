@@ -272,6 +272,10 @@ body {
   overflow-wrap: anywhere;
 }
 
+.nf-glyph {
+  font-family: "Symbols Nerd Font Mono", "Symbols Nerd Font", "MesloLGS NF", "MesloLGM Nerd Font", "JetBrainsMono Nerd Font Mono", "JetBrainsMono Nerd Font", "FiraCode Nerd Font Mono", "FiraCode Nerd Font", "Hack Nerd Font Mono", "Hack Nerd Font", "CaskaydiaCove Nerd Font Mono", "CaskaydiaCove Nerd Font", "Maple Mono NF", "Iosevka Nerd Font", "SauceCodePro Nerd Font", var(--font-main);
+}
+
 /* 就地分列拖曳編輯樣式 */
 .edit-guide-bar {
   display: flex;
