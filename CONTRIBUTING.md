@@ -43,7 +43,7 @@ This project uses a 4-layer modular architecture (`core/`, `collectors/`, `metri
 
 To add a new statusline indicator (`<indicator-id>`):
 
-1. **`skills/agy-cli-statusline/scripts/lib/metrics/registry.mjs`**: Register `<indicator-id>` in `METRICS`, `ALL_STANDARD_METRIC_IDS`, `EMOJI_MAP`, and all supported locales (`zh-tw`, `zh-cn`, `us`, `jp`). If it pairs with a bar graph (`<indicator-id>-bar`), also register the pair in `ADJACENT_PAIRS` and add `<indicator-id>+bar` to `EMOJI_MAP`.
+1. **`skills/agy-cli-statusline/scripts/lib/metrics/registry.mjs`**: Register `<indicator-id>` in `METRICS` (with both `emoji` and `nf` fields), `ALL_STANDARD_METRIC_IDS`, `EMOJI_MAP`, `NERD_FONT_MAP`, and all supported locales (`zh-tw`, `zh-cn`, `us`, `jp`). If it pairs with a bar graph (`<indicator-id>-bar`), also register the pair in `ADJACENT_PAIRS` and add `<indicator-id>+bar` to `EMOJI_MAP` and `NERD_FONT_MAP`.
 2. **`skills/agy-cli-statusline/scripts/lib/collectors/probes.mjs`** (or relevant collector in `lib/collectors/`): Compute the indicator value with timeout and `windowsHide: true` protection.
 3. **`skills/agy-cli-statusline/scripts/lib/metrics/i18n.mjs`**: Add `<indicator-id>` (and `<indicator-id>+bar` if paired) to every locale dictionary in `buildI18nDict`.
 4. **`skills/agy-cli-statusline/scripts/sync-resources.mjs`**: Run `npm run sync:resources` to regenerate `resources/questions.json` and `resources/prompts.json`.
@@ -125,7 +125,7 @@ We welcome contributions! If you have ideas for new features, bug fixes, or impr
 
 若要新增一個狀態列指標（假設識別碼為 `<indicator-id>`）：
 
-1. **`skills/agy-cli-statusline/scripts/lib/metrics/registry.mjs`**：在 `METRICS`、`ALL_STANDARD_METRIC_IDS`、`EMOJI_MAP` 與所有支援語系（`zh-tw`、`zh-cn`、`us`、`jp`）註冊 `<indicator-id>`（若支援長條圖相鄰合併，一併註冊於 `ADJACENT_PAIRS` 並為 `EMOJI_MAP` 補上 `<indicator-id>+bar`）。
+1. **`skills/agy-cli-statusline/scripts/lib/metrics/registry.mjs`**：在 `METRICS`（含 `emoji` 與 `nf` 欄位）、`ALL_STANDARD_METRIC_IDS`、`EMOJI_MAP`、`NERD_FONT_MAP` 與所有支援語系（`zh-tw`、`zh-cn`、`us`、`jp`）註冊 `<indicator-id>`（若支援長條圖相鄰合併，一併註冊於 `ADJACENT_PAIRS` 並為 `EMOJI_MAP` 與 `NERD_FONT_MAP` 補上 `<indicator-id>+bar`）。
 2. **`skills/agy-cli-statusline/scripts/lib/collectors/probes.mjs`**（或 `lib/collectors/` 對應採集模組）：實作該指標資料採集，外部命令呼叫須具逾時與 `windowsHide: true` 防護。
 3. **`skills/agy-cli-statusline/scripts/lib/metrics/i18n.mjs`**：於 `buildI18nDict` 所有語系的字典中補上 `<indicator-id>`（及配對時的 `<indicator-id>+bar`）。
 4. **`skills/agy-cli-statusline/scripts/sync-resources.mjs`**：執行 `npm run sync:resources` 自動更新 `resources/questions.json` 與 `resources/prompts.json`。
@@ -207,7 +207,7 @@ node skills/agy-cli-statusline/scripts/diagnose-statusline.mjs
 
 若要新增一个状态栏指标（假设标识码为 `<indicator-id>`）：
 
-1. **`skills/agy-cli-statusline/scripts/lib/metrics/registry.mjs`**：在 `METRICS`、`ALL_STANDARD_METRIC_IDS`、`EMOJI_MAP` 与所有支持语系（`zh-tw`、`zh-cn`、`us`、`jp`）注册 `<indicator-id>`（若支持长条图相邻合并，一并在 `ADJACENT_PAIRS` 注册配对并在 `EMOJI_MAP` 补上 `<indicator-id>+bar`）。
+1. **`skills/agy-cli-statusline/scripts/lib/metrics/registry.mjs`**：在 `METRICS`（含 `emoji` 与 `nf` 字段）、`ALL_STANDARD_METRIC_IDS`、`EMOJI_MAP`、`NERD_FONT_MAP` 与所有支持语系（`zh-tw`、`zh-cn`、`us`、`jp`）注册 `<indicator-id>`（若支持长条图相邻合并，一并在 `ADJACENT_PAIRS` 注册配对并在 `EMOJI_MAP` 与 `NERD_FONT_MAP` 补上 `<indicator-id>+bar`）。
 2. **`skills/agy-cli-statusline/scripts/lib/collectors/probes.mjs`**（或 `lib/collectors/` 对应采集模块）：实现该指标的数据采集，外部命令调用须具备超时与 `windowsHide: true` 防护。
 3. **`skills/agy-cli-statusline/scripts/lib/metrics/i18n.mjs`**：在 `buildI18nDict` 所有语系的字典中新增 `<indicator-id>`（及配对时的 `<indicator-id>+bar`）。
 4. **`skills/agy-cli-statusline/scripts/sync-resources.mjs`**：运行 `npm run sync:resources` 自动重新生成 `resources/questions.json` 与 `resources/prompts.json`。

@@ -6,7 +6,7 @@
 [![授权条款: MIT](https://img.shields.io/badge/授权条款-MIT-yellow.svg)](LICENSE)
 [![平台](https://img.shields.io/badge/平台-Windows%20%7C%20macOS%20%7C%20Linux-lightgrey.svg)]()
 
-专为 **Antigravity 命令行界面（`agy`）** 与 **Antigravity App（2.0，`v2.34.0+`）** 打造的双端实时遥测与状态栏插件（Plugin）——提供 41 项实时指标（人工智能模型与 Orchestrator 协调器实际底层模型追踪、当前对话标题、5 小时／7 日双轨额度、上下文令牌分解与单轮／累计提示缓存命中率、Git 状态、代理活动，以及 CLI 与 2.0 双端版本号），支持个别混搭文字（`text`）或表情符号（`emoji`）标签风格、在 Antigravity 2.0 以鼠标分列拖拽调序与换行（或在 CLI 通过 7 步骤问卷向导自定义），并内置 4 种语言（`zh-cn`、`zh-tw`、`us`、`jp`）。
+专为 **Antigravity 命令行界面（`agy`）** 与 **Antigravity App（2.0，`v2.34.0+`）** 打造的双端实时遥测与状态栏插件（Plugin）——提供 41 项实时指标（人工智能模型与 Orchestrator 协调器实际底层模型追踪、当前对话标题、5 小时／7 日双轨额度、上下文令牌分解与单轮／累计提示缓存命中率、Git 状态、代理活动，以及 CLI 与 2.0 双端版本号），支持个别混搭文字（`text`）、表情符号（`emoji`）或 Nerd Font（`nf`）标签风格、在 Antigravity 2.0 以鼠标分列拖拽调序与换行（或在 CLI 通过 7 步骤问卷向导自定义），并内置 4 种语言（`zh-cn`、`zh-tw`、`us`、`jp`）。
 
 全面跨平台支持 Windows、macOS 与 Linux，覆盖 Google Antigravity 的三大使用界面：Antigravity 命令行界面（`agy`）、Antigravity 集成开发环境（Integrated Development Environment）侧边栏，以及 Antigravity 2.0 桌面应用程序。
 
@@ -23,9 +23,9 @@
 1. **双端原生体验（Antigravity 2.0 可视化面板 ＋ CLI 终端）**：
    - **Antigravity 2.0（MCP Apps）**：通过 `ui://statusline/app.html` 零依赖开箱即用（无需 `npm install`），提供右侧辅助面板与全页仪表板双视图，支持就地分列拖拽排版、5 大分类 41 项指标抽屉与实时数值预览、可折叠令牌分类明细（`tokenBreakdown`）堆叠条、自动跟随／固定对话切换、1 秒实时倒计时、旧版排序语法导入／导出，以及紧凑行不断开指标自动换行。
    - **Antigravity CLI（`agy`）**：提供 7 步骤分页问卷向导、终端宽度感知智能折行与即时热更新。
-2. **41 项实时指标、4 种语言与双标签风格**：涵盖人工智能（Artificial Intelligence）模型状态（在 Orchestrator 模式下，`model-name` 保留外层包装模型名称，`active-model` 实时追踪 `规划者` 与 `执行者` 角色对应的实际底层模型，非协调器模式则一律以红色显示关闭）、应用程序接口（Application Programming Interface）配额（五小时与每周双轨额度，具备四层动态配额池归属解析与 60 秒过期宽限期实时倒计时重算）、上下文（Context）与令牌（Token）消耗及单轮／累计提示缓存命中率、交互队列、Git 版本控制状态、系统资源，以及同时跨平台检测的 Agy CLI 与 Agy 2.0 双端版本号；支持简体中文（`zh-cn`）、繁体中文（`zh-tw`）、英文（`us`）与日文（`jp`），并可为各指标独立切换**文字标签（`text`）**或**表情符号标签（`emoji`）**。
+2. **41 项实时指标、4 种语言与三种标签风格**：涵盖人工智能（Artificial Intelligence）模型状态（在 Orchestrator 模式下，`model-name` 保留外层包装模型名称，`active-model` 实时追踪 `规划者` 与 `执行者` 角色对应的实际底层模型，非协调器模式则一律以红色显示关闭）、应用程序接口（Application Programming Interface）配额（五小时与每周双轨额度，具备四层动态配额池归属解析与 60 秒过期宽限期实时倒计时重算）、上下文（Context）与令牌（Token）消耗及单轮／累计提示缓存命中率、交互队列、Git 版本控制状态、系统资源，以及同时跨平台检测的 Agy CLI 与 Agy 2.0 双端版本号；支持简体中文（`zh-cn`）、繁体中文（`zh-tw`）、英文（`us`）与日文（`jp`），并可为各指标独立切换**文字标签（`text`）**、**表情符号标签（`emoji`）**或 **Nerd Font 图标标签（`nf`）**。
 3. **灵活百分比长条图（支持合并与分开显示）**：针对五小时额度、每周额度、上下文用量、令牌数、单轮缓存命中率与累计缓存命中率提供默认 10 格视觉长条图（`[████████░░]`）；数值与长条图相邻且样式一致时自动合并为单一标签，未相邻或样式不同时则各自独立显示。
-4. **自定义排序与双轨换行机制**：支持以 1 起算数字序号或英文标识码（Identifier）排序、个别样式前缀（`t` / `e`）、`n` 强制换行、`n,n` 空白分隔行，并依终端或 2.0 面板宽度自动整组折行。
+4. **自定义排序与双轨换行机制**：支持以 1 起算数字序号或英文标识码（Identifier）排序、个别样式前缀（`t` / `e` / `nf`）、`n` 强制换行、`n,n` 空白分隔行，并依终端或 2.0 面板宽度自动整组折行。
 5. **24-bit 四阶动态色彩与品牌识别色**：依据配额剩余比例或上下文消耗程度动态切换 4 个色阶（`#57caff` 蓝色 `100~75%`、`#5cdb6d` 绿色 `74~50%`、`#ffd427` 黄色 `49~25%`、`#ff7daf` 粉红色 `24~0%`），并为各人工智能模型家族应用专属品牌识别色。
 6. **跨端配置同步、智能挂钩维护与安全边界**：
    - CLI 与 2.0 共用 4 层上下文上限计算、Language Server RPC 遥测解析与配置／挂钩部署核心，并强化严格内容安全策略（CSP）与工作区路径白名单。
@@ -50,7 +50,7 @@ agy plugin install https://github.com/AndyAWD/antigravity-cli-statusline
 
 - **Antigravity App（2.0，`v2.34.0+`）**：安装后即可开箱即用，**无需执行 `npm install`**。可在 **Overview > Plugins > Statusline**、侧边栏 **`+`** 菜单（右侧辅助面板）或左侧导航栏 **Plugins > Statusline**（全页仪表板）打开；首次运行会自动继承 CLI `settings.json` 排版，通过“同步应用至 2.0 ＋ CLI”保存时也会自动更新过旧的既有 CLI 挂钩脚本。
 - **初次启用（CLI）**：初次安装或初次启用 CLI 状态栏时，可直接在 `agy` 输入配置脚本输出的 `/statusline <command>` 立即启用，或重新启动 `agy` 命令行界面（退出后重新打开）以载入状态栏挂钩（Hook）。
-- **热更新（Hot Reload，CLI）**：此前已启用状态栏者，后续调整指标顺序、切换标签显示风格（`text` / `emoji`）或切换语言时，状态栏会直接热更新生效，无需重新启动命令行界面。
+- **热更新（Hot Reload，CLI）**：此前已启用状态栏者，后续调整指标顺序、切换标签显示风格（`text` / `emoji` / `nf`）或切换语言时，状态栏会直接热更新生效，无需重新启动命令行界面。
 
 ## 命令与技能说明
 
@@ -71,12 +71,12 @@ agy plugin install https://github.com/AndyAWD/antigravity-cli-statusline
 /antigravity-cli-statusline:agy-cli-statusline
 ```
 
-- **使用场景**：初次启用命令行界面状态栏、切换显示语言（`zh-tw` / `zh-cn` / `us` / `jp`）、切换文字（`text`）或表情符号（`emoji`）标签显示风格、增减显示指标，或重新调整多行排版顺序时。
+- **使用场景**：初次启用命令行界面状态栏、切换显示语言（`zh-tw` / `zh-cn` / `us` / `jp`）、切换文字（`text`）、表情符号（`emoji`）或 Nerd Font（`nf`）标签显示风格、增减显示指标，或重新调整多行排版顺序时。
 - **运作流程**：
   1. 询问显示语言，并将后续所有设置交互锁定为所选语言。
   2. 执行 Node.js 环境预检（三层 `settings.json` 的读写均由步骤 5 的 `configure-statusline.mjs` 安全处理，不直接访问 `~/.gemini/`）。
   3. 载入 `questions.json` 以五大分类分页依序提供指标勾选，避开终端屏幕高度截断问题。
-  4. 以精简三栏表格列出所选指标，接收自定义排序与个别样式前缀（纯数字、`t` 文字前缀、`e` 表情符号前缀与 `n` 换行符号），将 `ui.footer.items` 与 `ui.footer.itemStyles` 写入三层 `settings.json`，并将主挂钩脚本、四层 `lib/` 子模块与 `.hook-version.json` SHA-256 哈希清单同步部署至 `~/.gemini/antigravity-cli/hooks/` 完成验证。
+  4. 以精简三栏表格列出所选指标，接收自定义排序与个别样式前缀（纯数字、`t` 文字前缀、`e` 表情符号前缀、`nf` Nerd Font 前缀与 `n` 换行符号），将 `ui.footer.items` 与 `ui.footer.itemStyles` 写入三层 `settings.json`，并将主挂钩脚本、四层 `lib/` 子模块与 `.hook-version.json` SHA-256 哈希清单同步部署至 `~/.gemini/antigravity-cli/hooks/` 完成验证。
   5. 设置完成后，自动以代码块回报先前与本次的排版顺序字符串，方便随时复制粘贴重现设置。
 
 ## 如何管理与切换插件
@@ -204,10 +204,11 @@ antigravity-cli-statusline/
 - **样式前缀设置**：
   - **文字标签样式（`text`，默认）**：纯数字序号（如 `1`）、`t` 前缀（如 `t1`）或纯英文标识码（如 `quota`、`t:quota`），显示为所选语言的文字标签搭配冒号（例如 `五小时可用: 88%`）。
   - **表情符号样式（`emoji`）**：使用 `e` 前缀（如 `e1`、`e:quota`，大小写不分），将文字标签替换为表情符号加单一空格（例如 `🔋 88%`），状态值仍保持多语言显示。
-  - **个别混搭**：各指标可独立指定样式（例如 `e1, 15, e14, 30`），未指定者默认文字样式。
+  - **Nerd Font 图标样式（`nf`）**：使用 `nf` 前缀（如 `nf1`、`nf:quota`，大小写不分；需终端或系统安装 Nerd Font 字体），将文字标签替换为紧凑的 Nerd Font 图标加单一空格，状态值仍保持多语言显示。
+  - **个别混搭**：各指标可独立指定样式（例如 `e1, 15, nf:git-branch, 30`），未指定者默认文字样式。
 - **百分比长条图合并与分开机制**：
   - 针对六组指标配对（`quota` `6`+`7`、`quota-weekly` `10`+`11`、`context-used` `16`+`17`、`token-count` `18`+`19`、`cache-hit` `20`+`21`、`cache-hit-total` `22`+`23`），当数值指标与长条图**相邻排列**（如 `6,7`）且样式一致时，自动合并为单一标签与进度条。
-  - 若两者**未相邻**（中间隔有其他指标或换行）或样式冲突（一为 `text`、一为 `emoji`）时，则各自以独立标签分开显示。
+  - 若两者**未相邻**（中间隔有其他指标或换行）或样式冲突（如 `text`、`emoji`、`nf` 互异）时，则各自以独立标签分开显示。
   - 长条图默认长度为 10 格（`[████████░░]`，可通过 `ui.footer.barLength` 自定义），绝对重置时间格式可通过 `ui.footer.timeFormat` 设置。
 - **换行与分区间隔**：
   - **强制换行（`n`）**：插入 `n` 在指定位置换行；连续插入 `n,n` 可产生一行空白分隔行。

@@ -114,12 +114,12 @@
 ```
 
 - `ui.language` 可為 `zh-tw` / `zh-cn` / `us` / `jp`
-- `ui.footer.labelStyle` 可為 `"text"`（預設，顯示文字標籤與冒號，如 `模型: Gemini 3.1 Pro`）或 `"emoji"`（以專屬 Emoji 取代文字標籤並省略冒號，如 `🤖 Gemini 3.1 Pro`）
+- `ui.footer.labelStyle` 可為 `"text"`（預設，顯示文字標籤與冒號，如 `模型: Gemini 3.1 Pro`）、`"emoji"`（以專屬 Emoji 取代文字標籤並省略冒號，如 `🤖 Gemini 3.1 Pro`）或 `"nf"`（以 Nerd Font 圖示取代文字標籤並省略冒號，需終端機安裝 Nerd Font，如 `nf-fa-robot` (`U+EE0D`) + 空白 + `Gemini 3.1 Pro`）
 - `ui.footer.items` 為英文識別碼陣列，順序決定狀態列顯示順序
 - 支援的識別碼（共 41 項）：`model-name` / `agent-profile` / `agent-state` / `mode` / `active-model` / `quota` / `quota-bar` / `quota-reset-countdown` / `quota-reset-time` / `quota-weekly` / `quota-weekly-bar` / `quota-weekly-countdown` / `quota-weekly-reset-time` / `plan-tier` / `account-email` / `context-used` / `context-used-bar` / `token-count` / `token-count-bar` / `cache-hit` / `cache-hit-bar` / `cache-hit-total` / `cache-hit-total-bar` / `project-path` / `project-full-path` / `git-branch` / `vcs-dirty` / `vcs-type` / `memory-usage` / `cli-version` / `conversation-id` / `conversation-title` / `sandbox-status` / `tool-confirmation` / `pending-input` / `background-tasks` / `subagents` / `artifacts` / `plugin-version` / `plugin-update` / `app-version`
 - 特殊識別碼：`n` 或 `newline` 用於強制換行（可重複出現）
 - 自訂設定：
-  - `ui.footer.labelStyle`：標籤顯示樣式（`"text"` 或 `"emoji"`，預設 `"text"`）
+  - `ui.footer.labelStyle`：標籤顯示樣式（`"text"`、`"emoji"` 或 `"nf"`，預設 `"text"`）
   - `ui.footer.barLength`：長條圖格數（預設 `10`）
   - `ui.footer.timeFormat`：重置時間格式，可選 `"smart"` / `"auto"`（預設，同日 `HH:mm`、跨日 `yyyy/MM/dd HH:mm`）、`"yyyy/MM/dd HH:mm"`、`"12h"`、`"24h"`
   - 渲染器與歷史鍵防禦：目前狀態列採用 `standard` 渲染器（透過 `lib/renderers/index.mjs` 管理）。`ui.footer.theme`（及 `ui.footer.style`、`ui.labelStyle`）為向下相容之清理鍵，於讀取與配置時會主動移除；未來若新增動畫或自訂風格（如 `dino`），應採用明確設定鍵（例如 `ui.footer.renderer`），不得重複使用 `ui.footer.theme`

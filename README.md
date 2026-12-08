@@ -6,7 +6,7 @@ English | [繁體中文](README.zh-TW.md) | [简体中文](README.zh-CN.md) | [�
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-lightgrey.svg)]()
 
-A dual-interface telemetry and statusline plugin built for both **Antigravity CLI (`agy`)** and **Antigravity App (2.0, `v2.34.0+`)** — monitor 41 real-time indicators (AI model & Orchestrator active model tracking, conversation title, 5-hour & 7-day quotas, context token breakdown & single-turn/cumulative prompt cache hit rate, Git/VCS status, agent activity, and CLI & 2.0 versions), mix and match Text (`text`) and Emoji (`emoji`) label styles, arrange rows visually with drag-and-drop in Antigravity 2.0 or via the 7-step CLI wizard, across 4 languages (`us`, `zh-tw`, `zh-cn`, `jp`).
+A dual-interface telemetry and statusline plugin built for both **Antigravity CLI (`agy`)** and **Antigravity App (2.0, `v2.34.0+`)** — monitor 41 real-time indicators (AI model & Orchestrator active model tracking, conversation title, 5-hour & 7-day quotas, context token breakdown & single-turn/cumulative prompt cache hit rate, Git/VCS status, agent activity, and CLI & 2.0 versions), mix and match Text (`text`), Emoji (`emoji`), and Nerd Font (`nf`) label styles, arrange rows visually with drag-and-drop in Antigravity 2.0 or via the 7-step CLI wizard, across 4 languages (`us`, `zh-tw`, `zh-cn`, `jp`).
 
 Comprehensive cross-platform support across Windows, macOS, and Linux for all three Google Antigravity surfaces: Antigravity Command-Line Interface (`agy`), Antigravity IDE sidebar chat, and Antigravity 2.0 Desktop Application.
 
@@ -23,9 +23,9 @@ Live animation demonstrating the complete CLI workflow from executing `/antigrav
 1. **Native Dual-Surface Experience (Antigravity 2.0 Visual Panel + CLI Terminal)**:
    - **Antigravity 2.0 (MCP Apps)**: Works out of the box via `ui://statusline/app.html` with zero `npm install` required. Available in both the right auxiliary pane and full-page view, featuring in-place row-based drag-and-drop editing, a 5-category 41-metric drawer with live value previews, a collapsible context `tokenBreakdown` stacked bar, auto-follow / pinned conversation switching, 1-second live countdowns, legacy order import/export, and atomic flex-wrapped compact strips that never split an indicator mid-label.
    - **Antigravity CLI (`agy`)**: Provides a 7-step paginated interactive wizard, terminal-width-aware wrapping, and instant hot reload on layout or locale changes.
-2. **41 Real-Time Indicators, 4 Locales & Dual Label Styles**: Covers model status (including live Orchestrator tracking that keeps the outer wrapper name on `model-name` while displaying the routed `Planner` / `Executor` underlying model on `active-model`, or red `off` in single-model sessions), API quotas (5-hour and weekly quotas with 4-tier dynamic quota pool resolution and 60s expiry grace-period countdown recalculation), context/token consumption & single-turn/cumulative prompt cache hit rate, interactive queues, Git/VCS state, system resources, and independent cross-platform detection for both Agy CLI and Agy 2.0 versions—localized in `us`, `zh-tw`, `zh-cn`, and `jp`, with selectable **Text (`text`)** or **Emoji (`emoji`)** label styles per indicator.
+2. **41 Real-Time Indicators, 4 Locales & Three Label Styles**: Covers model status (including live Orchestrator tracking that keeps the outer wrapper name on `model-name` while displaying the routed `Planner` / `Executor` underlying model on `active-model`, or red `off` in single-model sessions), API quotas (5-hour and weekly quotas with 4-tier dynamic quota pool resolution and 60s expiry grace-period countdown recalculation), context/token consumption & single-turn/cumulative prompt cache hit rate, interactive queues, Git/VCS state, system resources, and independent cross-platform detection for both Agy CLI and Agy 2.0 versions—localized in `us`, `zh-tw`, `zh-cn`, and `jp`, with selectable **Text (`text`)**, **Emoji (`emoji`)**, or **Nerd Font (`nf`)** label styles per indicator.
 3. **Flexible Bar Graphs (Merged or Separate)**: Renders 10-block visual progress bars (`[████████░░]`) for 5-hour quota, weekly quota, context usage, session tokens, single-turn cache hit rate, and cumulative cache hit rate. Adjacent pairs with matching styles merge automatically under a single label; separated or style-mismatched items render independently.
-4. **Custom Sorting & Dual Line-Wrapping**: Supports 1-based index or English identifier sorting, per-item style prefixes (`t` / `e`), `n` manual line breaks, `n,n` blank-line section separators, and automatic wrapping across both terminal width and 2.0 panel width.
+4. **Custom Sorting & Dual Line-Wrapping**: Supports 1-based index or English identifier sorting, per-item style prefixes (`t` / `e` / `nf`), `n` manual line breaks, `n,n` blank-line section separators, and automatic wrapping across both terminal width and 2.0 panel width.
 5. **24-Bit Four-Tier Color Coding**: Shifts colors dynamically across 4 thresholds (`#57caff` Blue `100–75%`, `#5cdb6d` Green `74–50%`, `#ffd427` Yellow `49–25%`, `#ff7daf` Pink `24–0%`) alongside dedicated brand accent colors for each AI model family.
 6. **Cross-Surface Config Sync, Smart Hook Maintenance & Hardened Security**:
    - Shares a unified core between CLI and 2.0 for 4-tier context ceilings, Language Server RPC telemetry parsing, and config/hook deployment, enforced by strict CSP and workspace path allowlisting.
@@ -50,7 +50,7 @@ agy plugin install https://github.com/AndyAWD/antigravity-cli-statusline
 
 - **Antigravity App (2.0, `v2.34.0+`)**: Ready immediately after installation with **zero `npm install`**. Open **Statusline** from **Overview > Plugins > Statusline**, the sidebar **`+`** menu (`aux_pane`), or the left navigation bar **Plugins > Statusline** (`global`). First launch inherits your existing CLI `settings.json` layout; saving with **Sync to 2.0 + CLI** also keeps outdated CLI hook scripts up to date automatically.
 - **First-Open Enablement (CLI)**: When enabling the CLI statusline for the first time, run `/statusline <command>` (printed by `configure-statusline.mjs`) inside `agy` to activate it immediately, or restart `agy` CLI (exit and reopen) to load the statusline hook.
-- **Hot Reload (CLI)**: Once enabled, subsequent changes to indicator ordering, label style (`text` / `emoji`), or display language take effect immediately without restarting the CLI.
+- **Hot Reload (CLI)**: Once enabled, subsequent changes to indicator ordering, label style (`text` / `emoji` / `nf`), or display language take effect immediately without restarting the CLI.
 
 ## Commands and Skills
 
@@ -71,12 +71,12 @@ Once installed, use the slash command matching your interface:
 /antigravity-cli-statusline:agy-cli-statusline
 ```
 
-- **When to Use**: When enabling the CLI statusline for the first time, switching display language (`us` / `zh-tw` / `zh-cn` / `jp`), switching between Text (`text`) and Emoji (`emoji`) label styles, selecting indicators, or customizing multi-line layout order.
+- **When to Use**: When enabling the CLI statusline for the first time, switching display language (`us` / `zh-tw` / `zh-cn` / `jp`), switching between Text (`text`), Emoji (`emoji`), and Nerd Font (`nf`) label styles, selecting indicators, or customizing multi-line layout order.
 - **How It Works**:
   1. Prompts for display language selection and locks the session output to that locale.
   2. Verifies Node.js environment availability before setup (all three-layer `settings.json` reads and writes are safely delegated to `configure-statusline.mjs` rather than directly editing `~/.gemini/`).
   3. Sequentially prompts for indicator selection across 5 categorized tabs from `questions.json`, avoiding terminal screen height truncation.
-  4. Displays selected indicators in a compact 3-column table and accepts a custom sort order with individual style prefixes (plain numbers, `t` text prefix, `e` emoji prefix, and `n` newline tokens), writing `ui.footer.items` and `ui.footer.itemStyles` across all three `settings.json` layers, and deploys hook scripts and the 4-layer `lib/` modules (plus `.hook-version.json` SHA-256 manifest) to `~/.gemini/antigravity-cli/hooks/`.
+  4. Displays selected indicators in a compact 3-column table and accepts a custom sort order with individual style prefixes (plain numbers, `t` text prefix, `e` emoji prefix, `nf` Nerd Font prefix, and `n` newline tokens), writing `ui.footer.items` and `ui.footer.itemStyles` across all three `settings.json` layers, and deploys hook scripts and the 4-layer `lib/` modules (plus `.hook-version.json` SHA-256 manifest) to `~/.gemini/antigravity-cli/hooks/`.
   5. Upon completion, automatically prints code blocks containing the previous and current layout order strings for easy copy-paste reuse.
 
 ## Plugin Management
@@ -204,10 +204,11 @@ In Step 4 of the CLI wizard (or via the order import/export box in Antigravity 2
 - **Style Prefixes**:
   - **Text label style (`text`, default)**: Plain numbers (e.g., `1`), `t` prefix (e.g., `t1`), or plain English IDs (`quota`, `t:quota`) format as localized text labels with colons (e.g., `5-hr Available: 88%`).
   - **Emoji icon style (`emoji`)**: Use an `e` prefix (e.g., `e1`, `e:quota`, case-insensitive) to replace text labels with the indicator's Emoji icon and a single space (e.g., `🔋 88%`), while keeping status values localized.
-  - **Mix & Match**: Items can be styled independently (e.g., `e1, 15, e14, 30`); unformatted items default to text style.
+  - **Nerd Font icon style (`nf`)**: Use an `nf` prefix (e.g., `nf1`, `nf:quota`, case-insensitive; requires a Nerd Font in your terminal or desktop environment) to replace text labels with compact Nerd Font glyphs and a single space, while keeping status values localized.
+  - **Mix & Match**: Items can be styled independently (e.g., `e1, 15, nf:git-branch, 30`); unformatted items default to text style.
 - **Percentage Bar Graph Merging & Separation**:
   - For the six indicator pairs (`quota` `6`+`7`, `quota-weekly` `10`+`11`, `context-used` `16`+`17`, `token-count` `18`+`19`, `cache-hit` `20`+`21`, `cache-hit-total` `22`+`23`), placing a numeric indicator **adjacent** to its corresponding bar graph (e.g., `6,7`) with matching styles automatically merges them under a single label and progress bar.
-  - When **separated** (by other indicators or newlines) or when styles conflict (one `text`, one `emoji`), each renders individually with its own label.
+  - When **separated** (by other indicators or newlines) or when styles conflict (e.g., `text`, `emoji`, and `nf` mismatch), each renders individually with its own label.
   - Default bar length is 10 blocks (`[████████░░]`, configurable via `ui.footer.barLength`), and reset time format is configurable via `ui.footer.timeFormat`.
 - **Line Wrapping & Spacing**:
   - **Manual line breaks (`n`)**: Insert `n` to force a newline at that position; consecutive `n,n` inserts a blank line separator.

@@ -1,11 +1,11 @@
 ---
 name: agy-cli-statusline
-description: 設定 Antigravity 命令列介面（Command-Line Interface）（agy）狀態列（Statusline / Footer）之 41 項即時指標（含 Orchestrator 實際執行模型、目前對話標題、單輪與累計快取命中率、獨立的 Agy CLI／Agy 2.0／狀態列版本顯示與 GitHub Release 更新提醒）、標籤樣式（text / emoji）、排序與多語系（zh-tw / zh-cn / us / jp），並透過跨平台 configure-statusline.mjs 部署掛鉤與同步設定。適用於客製化頁尾、切換圖示或文字標籤、顯示額度 / 脈絡 / 權杖 / 快取 / Git / 代理 / 對話標題 / 版本與更新提醒指標、切換語系、跨機啟用，或以 /antigravity-cli-statusline:agy-cli-statusline 觸發時（支援 macOS、Linux、Windows）。
+description: 設定 Antigravity 命令列介面（Command-Line Interface）（agy）狀態列（Statusline / Footer）之 41 項即時指標（含 Orchestrator 實際執行模型、目前對話標題、單輪與累計快取命中率、獨立的 Agy CLI／Agy 2.0／狀態列版本顯示與 GitHub Release 更新提醒）、標籤樣式（text / emoji / nf）、排序與多語系（zh-tw / zh-cn / us / jp），並透過跨平台 configure-statusline.mjs 部署掛鉤與同步設定。適用於客製化頁尾、切換圖示或文字標籤、顯示額度 / 脈絡 / 權杖 / 快取 / Git / 代理 / 對話標題 / 版本與更新提醒指標、切換語系、跨機啟用，或以 /antigravity-cli-statusline:agy-cli-statusline 觸發時（支援 macOS、Linux、Windows）。
 ---
 
 # Antigravity 狀態列設定技能
 
-本技能提供 Antigravity 命令列介面（`agy`）狀態列客製化、標籤樣式（`text` / `emoji`）、語系設定與跨平台腳本部署。
+本技能提供 Antigravity 命令列介面（`agy`）狀態列客製化、標籤樣式（`text` / `emoji` / `nf`）、語系設定與跨平台腳本部署。
 
 ## ⚠️ 執行與路徑規範（必讀）
 
@@ -28,7 +28,7 @@ description: 設定 Antigravity 命令列介面（Command-Line Interface）（ag
 | 全域 | `~/.gemini/settings.json` | 中 |
 | 專案（條件性） | `<workspace>/.gemini/settings.json` | 若存在則覆寫 |
 
-- 語系存於 `ui.language`；全域標籤樣式為 `ui.footer.labelStyle`（`"text"` / `"emoji"`）；指標順序為 `ui.footer.items`；個別覆寫為 `ui.footer.itemStyles`（未指定者預設文字）；預設採用 `standard` 渲染器。
+- 語系存於 `ui.language`；全域標籤樣式為 `ui.footer.labelStyle`（`"text"` / `"emoji"` / `"nf"`）；指標順序為 `ui.footer.items`；個別覆寫為 `ui.footer.itemStyles`（未指定者預設文字）；預設採用 `standard` 渲染器。
 - 支援 24-bit 四階配色、相鄰容量長條圖自動合併（樣式衝突時拆分）、智慧換行與無位元組順序記號 UTF-8 寫入（見 [`references/technical-specs.md`](references/technical-specs.md)）。
 - 僅當 `ui.footer.items` 啟用 `plugin-update` 時，互動式 `agy` 啟動會檢查一次 GitHub Release（略過 `agy -p` 非互動模式），版本落後時於指定位置顯示兩行更新提示與 `agy plugin install` 指令；`plugin-version` 則僅顯示狀態列版本號，不觸發網路檢查或更新提醒。
 
@@ -74,7 +74,7 @@ description: 設定 Antigravity 命令列介面（Command-Line Interface）（ag
    - 表格下方可附帶一句鎖定語系的簡短備援提示（如「若未跳出選單，請直接輸入排序或告知繼續」），避免偶發未觸發選單時使用者卡住。
 2. **同一回合立即呼叫單行 `ask_question`（不可省略或延後到下一回合）**：
    - 從 `<SKILL_DIR>/resources/prompts.json` 讀取 `step4_order_question.<lang>` 直接傳入 `ask_question`。
-   - 輸入規則：純數字或 `t` 前綴為文字、`e` 前綴為 Emoji、`n` 為換行、大小寫不分、未填指標不顯示。取得排序輸入 `order`。
+   - 輸入規則：純數字或 `t` 前綴為文字、`e` 前綴為 Emoji、`nf` 前綴為 Nerd Font、`n` 為換行、大小寫不分、未填指標不顯示。取得排序輸入 `order`。
 
 ### 步驟 5：執行配置腳本
 
@@ -97,7 +97,7 @@ node "<SKILL_DIR>/scripts/test-counters.mjs"
 ### 步驟 7：回報與重新載入提示
 
 依鎖定語系輸出：
-1. **排版順序設定（Order Configuration）**：以程式碼區塊列出**本次設定**（及若有之**先前設定**）的**數字序號版本**（如 `1,e2,n,3`）與**英文識別碼版本**（如 `model-name,e:quota,n,context-used`），供日後貼回步驟 4 沿用。
+1. **排版順序設定（Order Configuration）**：以程式碼區塊列出**本次設定**（及若有之**先前設定**）的**數字序號版本**（如 `1,e2,nf3,n`）與**英文識別碼版本**（如 `model-name,e:quota,nf:git-branch,n`），供日後貼回步驟 4 沿用。
 2. **生效與同步說明**：
    - **已啟用者**：順序、樣式與語系已**即時熱更新**，無須重啟；但若本次是**從舊版（直呼 `statusline-quota.mjs`）首次升級為動態啟動器**（`run-statusline.sh` / `run-statusline.cmd`），因 `statusLine.command` 字串已變更以徹底解決日後升級 Node.js 失效問題，請在 `agy` 輸入腳本輸出的 `/statusline <command>` 或重啟 `agy` CLI 一次完成信任授權，之後升級 Node.js 即自動適應免重設。
    - **初次啟用者**：於 `agy` 輸入腳本輸出的 `/statusline <command>` 立即啟用，或重啟 `agy` CLI。
