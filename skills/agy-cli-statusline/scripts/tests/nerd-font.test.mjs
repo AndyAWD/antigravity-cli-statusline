@@ -155,6 +155,7 @@ test('3. getDisplayWidth counts Nerd Font BMP PUA glyphs as width 1 and preserve
   assert.equal(getDisplayWidth('\uF126'), 1);
   assert.equal(getDisplayWidth('\uEAE1'), 1);
   assert.equal(getDisplayWidth('\uF240 100%'), 6);
+  assert.equal(getDisplayWidth('\uF240  100%'), 7);
   assert.equal(getDisplayWidth('🤖'), 2);
 });
 
@@ -164,12 +165,13 @@ test('4. buildI18nDict renders all 47 keys across 4 locales in nf mode with acti
     for (const key of Object.keys(NERD_FONT_MAP)) {
       const rendered = stripAnsi(nfDict[key]);
       const expectedGlyph = NERD_FONT_MAP[key];
-      assert.ok(rendered.startsWith(`${expectedGlyph} `), `[${lang}] ${key} must start with Nerd Font glyph`);
-      assert.ok(!rendered.slice(expectedGlyph.length + 1).startsWith(':'), `[${lang}] ${key} must not start with colon`);
+      assert.ok(rendered.startsWith(`${expectedGlyph}  `), `[${lang}] ${key} must start with Nerd Font glyph followed by two spaces`);
+      assert.ok(!rendered.slice(expectedGlyph.length + 2).startsWith(' '), `[${lang}] ${key} must not have more than two spaces after glyph`);
+      assert.ok(!rendered.slice(expectedGlyph.length + 2).startsWith(':'), `[${lang}] ${key} must not start with colon`);
       if (key === 'plugin-update') {
         const lines = rendered.split('\n');
         assert.equal(lines.length, 2);
-        assert.ok(lines[0].startsWith(`${NERD_FONT_MAP['plugin-update']} v2.2.0 → v2.2.2`));
+        assert.ok(lines[0].startsWith(`${NERD_FONT_MAP['plugin-update']}  v2.2.0 → v2.2.2`));
         assert.ok(lines[1].startsWith('agy plugin install '));
       }
     }
@@ -178,9 +180,9 @@ test('4. buildI18nDict renders all 47 keys across 4 locales in nf mode with acti
     assert.equal(noUpdate['plugin-update'], '');
   }
 
-  assert.equal(stripAnsi(formatActiveModelDisplay(sampleMetrics, 'zh-tw', 'nf')), `${NERD_FONT_MAP['active-model']} 規劃者 → Gemini 4 Carbon (High)`);
-  assert.equal(stripAnsi(formatActiveModelDisplay({ isOrchestrator: true, activeModelName: '' }, 'us', 'nf')), `${NERD_FONT_MAP['active-model']} Pending`);
-  assert.equal(stripAnsi(formatActiveModelDisplay({ isOrchestrator: false, activeModelName: '' }, 'zh-tw', 'nf')), `${NERD_FONT_MAP['active-model']} 關閉`);
+  assert.equal(stripAnsi(formatActiveModelDisplay(sampleMetrics, 'zh-tw', 'nf')), `${NERD_FONT_MAP['active-model']}  規劃者 → Gemini 4 Carbon (High)`);
+  assert.equal(stripAnsi(formatActiveModelDisplay({ isOrchestrator: true, activeModelName: '' }, 'us', 'nf')), `${NERD_FONT_MAP['active-model']}  Pending`);
+  assert.equal(stripAnsi(formatActiveModelDisplay({ isOrchestrator: false, activeModelName: '' }, 'zh-tw', 'nf')), `${NERD_FONT_MAP['active-model']}  關閉`);
 });
 
 test('5. Tri-state adjacent merge, conflict separation, and R27 text enforcement', () => {
@@ -193,7 +195,7 @@ test('5. Tri-state adjacent merge, conflict separation, and R27 text enforcement
     'quota-bar': 'nf',
     'git-branch': 'emoji'
   });
-  assert.equal(stripAnsi(mixedDict['quota+bar']), `${NERD_FONT_MAP.quota} 100% [██████████]`);
+  assert.equal(stripAnsi(mixedDict['quota+bar']), `${NERD_FONT_MAP.quota}  100% [██████████]`);
   assert.equal(stripAnsi(mixedDict['git-branch']), '🔀 main');
   assert.equal(stripAnsi(mixedDict['model-name']), '模型: Gemini 3.1 Pro');
 
@@ -350,9 +352,9 @@ test('10. CLI E2E: configure-statusline.mjs & statusline-quota.mjs support nf st
     );
     assert.equal(e2eConfiguredNf.code, 0);
     const plainConfiguredNf = stripAnsi(e2eConfiguredNf.stdout).trim();
-    assert.ok(plainConfiguredNf.includes(`${NERD_FONT_MAP['model-name']} Gemini 3.1 Pro`), plainConfiguredNf);
-    assert.ok(plainConfiguredNf.includes(`${NERD_FONT_MAP.quota} 90% [█████████░]`), plainConfiguredNf);
-    assert.ok(plainConfiguredNf.includes(`${NERD_FONT_MAP['git-branch']} feat/cfg-nf`), plainConfiguredNf);
+    assert.ok(plainConfiguredNf.includes(`${NERD_FONT_MAP['model-name']}  Gemini 3.1 Pro`), plainConfiguredNf);
+    assert.ok(plainConfiguredNf.includes(`${NERD_FONT_MAP.quota}  90% [█████████░]`), plainConfiguredNf);
+    assert.ok(plainConfiguredNf.includes(`${NERD_FONT_MAP['git-branch']}  feat/cfg-nf`), plainConfiguredNf);
 
     const resStyleWithOverride = await runScript(
       CONFIGURE_SCRIPT_PATH,
@@ -422,9 +424,9 @@ test('10. CLI E2E: configure-statusline.mjs & statusline-quota.mjs support nf st
       );
       assert.equal(e2eNf.code, 0);
       const plainNf = stripAnsi(e2eNf.stdout).trim();
-      assert.ok(plainNf.includes(`${NERD_FONT_MAP['model-name']} Gemini 3.1 Pro`));
-      assert.ok(plainNf.includes(`${NERD_FONT_MAP.quota} 90% [█████████░]`));
-      assert.ok(plainNf.includes(`${NERD_FONT_MAP['git-branch']} feat/nf`));
+      assert.ok(plainNf.includes(`${NERD_FONT_MAP['model-name']}  Gemini 3.1 Pro`));
+      assert.ok(plainNf.includes(`${NERD_FONT_MAP.quota}  90% [█████████░]`));
+      assert.ok(plainNf.includes(`${NERD_FONT_MAP['git-branch']}  feat/nf`));
     } finally {
       rmRfSync(homeNf);
     }
@@ -465,9 +467,9 @@ test('10. CLI E2E: configure-statusline.mjs & statusline-quota.mjs support nf st
       );
       assert.equal(e2eTri.code, 0);
       const plainTri = stripAnsi(e2eTri.stdout).trim();
-      assert.ok(plainTri.includes(`${NERD_FONT_MAP['model-name']} Gemini 3.1 Pro`));
+      assert.ok(plainTri.includes(`${NERD_FONT_MAP['model-name']}  Gemini 3.1 Pro`));
       assert.ok(plainTri.includes('🔋 90% │ 五小時可用: [█████████░]'));
-      assert.ok(plainTri.includes(`${NERD_FONT_MAP['git-branch']} feat/tri`));
+      assert.ok(plainTri.includes(`${NERD_FONT_MAP['git-branch']}  feat/tri`));
     } finally {
       rmRfSync(homeTri);
     }
@@ -514,10 +516,10 @@ test('11. Antigravity 2.0 StatuslineService renders nf items, exposes nerdFontMa
     assert.equal(snapshot.layout.labelStyle, 'nf');
     assert.equal(Object.keys(snapshot.registry.nerdFontMap).length, 47);
     assert.equal(Object.keys(snapshot.renderedItems.nf).length, 47);
-    assert.equal(snapshot.renderedItems.nf['model-name'].plainText, `${NERD_FONT_MAP['model-name']} Gemini 4 Neon`);
-    assert.equal(snapshot.renderedItems.nf['cli-version'].plainText, `${NERD_FONT_MAP['cli-version']} v1.5.15`);
-    assert.equal(snapshot.renderedItems.nf['app-version'].plainText, `${NERD_FONT_MAP['app-version']} v2.34.0`);
-    assert.ok(snapshot.renderedItems.nf['quota+bar'].plainText.startsWith(`${NERD_FONT_MAP.quota} 85% `));
+    assert.equal(snapshot.renderedItems.nf['model-name'].plainText, `${NERD_FONT_MAP['model-name']}  Gemini 4 Neon`);
+    assert.equal(snapshot.renderedItems.nf['cli-version'].plainText, `${NERD_FONT_MAP['cli-version']}  v1.5.15`);
+    assert.equal(snapshot.renderedItems.nf['app-version'].plainText, `${NERD_FONT_MAP['app-version']}  v2.34.0`);
+    assert.ok(snapshot.renderedItems.nf['quota+bar'].plainText.startsWith(`${NERD_FONT_MAP.quota}  85% `));
 
     const parsedRes = await svc.saveConfig({
       action: 'parse-order-expression',

@@ -65,7 +65,7 @@
 
 - **`ui.footer.itemStyles`**：稀疏字典記錄個別覆寫（如 `{ "quota": "emoji", "git-branch": "nf" }`），未設定者一律強制以文字為預設。
 - **`ui.footer.labelStyle`**：全域標籤樣式（`"text"`、`"emoji"` 或 `"nf"`，無 `itemStyles` 時向後相容套用）。
-- **Emoji / Nerd Font 樣式格式**：以專屬 Emoji（`"emoji"`）或 Nerd Font BMP PUA 圖示（`"nf"`）取代文字標籤與冒號，僅保留單一空白（例如 `🤖 Gemini 3.1 Pro`、`🚀 v1.5.10`、`🧩 v1.11.4`），狀態值仍依 `ui.language` 顯示本地化文字。
+- **Emoji / Nerd Font 樣式格式**：以專屬 Emoji（`"emoji"`）或 Nerd Font BMP PUA 圖示（`"nf"`）取代文字標籤與冒號（例如 `🤖 Gemini 3.1 Pro`、`🚀 v1.5.10`、`🧩 v1.11.4`）；其中 Emoji 模式保留 1 個半形空白，Nerd Font 模式在 CLI 端保留 2 個半形空白（以相容非 Mono 版 Nerd Font 的兩格寬字形繪製，維持與 Emoji 相同的 3 格總前綴寬度），Antigravity 2.0 視覺化面板端則直接以 35 個內嵌向量 SVG 渲染並正規化為單一間距，免除本機字型相依與方塊缺字問題，狀態值仍依 `ui.language` 顯示本地化文字。
 
 ### 版本指標四語系對照
 

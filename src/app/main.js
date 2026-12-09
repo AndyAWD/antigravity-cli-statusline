@@ -16,6 +16,7 @@ import {
   rowsToItems
 } from './drag-rows.js';
 import { getUiStrings } from './i18n.js';
+import { createNfSvgElement } from './nf-icons.js';
 
 const APP_VERSION = typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '2.2.0';
 const app = new App({ name: 'Statusline', version: APP_VERSION }, {});
@@ -166,24 +167,44 @@ const NF_PUA_EXACT_RE = /^[\uE000-\uF8FF]+$/;
 function renderColoredSegments(segments = [], countdownIso = '', isNfStyle = false) {
   const frag = document.createDocumentFragment();
   let lastNonEmptySpan = null;
+  let pendingCollapseAfterNf = false;
   for (const seg of segments) {
     const span = el('span');
     if (isNfStyle && typeof seg.text === 'string' && NF_PUA_TEST_RE.test(seg.text)) {
-      for (const chunk of seg.text.split(NF_PUA_SPLIT_RE)) {
+      for (let chunk of seg.text.split(NF_PUA_SPLIT_RE)) {
         if (!chunk) continue;
         if (NF_PUA_EXACT_RE.test(chunk)) {
-          span.appendChild(el('span', { className: 'nf-glyph', textContent: chunk }));
+          for (const ch of chunk) {
+            const svg = createNfSvgElement(ch);
+            if (svg) {
+              span.appendChild(svg);
+            } else {
+              span.appendChild(el('span', { className: 'nf-glyph', textContent: ch }));
+            }
+          }
+          pendingCollapseAfterNf = true;
         } else {
+          if (pendingCollapseAfterNf) {
+            if (chunk.startsWith('  ')) chunk = chunk.slice(1);
+            pendingCollapseAfterNf = false;
+          }
           span.appendChild(document.createTextNode(chunk));
         }
       }
     } else {
-      span.textContent = seg.text;
+      let txt = typeof seg.text === 'string' ? seg.text : '';
+      if (isNfStyle && pendingCollapseAfterNf && txt.length > 0) {
+        if (txt.startsWith('  ')) txt = txt.slice(1);
+        pendingCollapseAfterNf = false;
+      }
+      span.textContent = txt;
     }
     const mappedColor = mapAnsiColorToThemeVar(seg.color);
     if (mappedColor) span.style.color = mappedColor;
     if (seg.bold) span.style.fontWeight = '700';
-    if (seg.text && seg.text.trim()) lastNonEmptySpan = span;
+    if (seg.text && seg.text.trim() && !(isNfStyle && NF_PUA_EXACT_RE.test(seg.text.trim()))) {
+      lastNonEmptySpan = span;
+    }
     frag.appendChild(span);
   }
   if (countdownIso && lastNonEmptySpan) {

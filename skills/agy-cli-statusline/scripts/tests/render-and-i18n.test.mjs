@@ -649,7 +649,7 @@ async function main() {
     );
 
     const nfDictR26 = buildI18nDict('zh-tw', dummyMetrics, 'nf');
-    assert.strictEqual(stripAnsi(nfDictR26['quota+bar']), `${NERD_FONT_MAP.quota} 88% [████████░░]`);
+    assert.strictEqual(stripAnsi(nfDictR26['quota+bar']), `${NERD_FONT_MAP.quota}  88% [████████░░]`);
 
     // 2. buildI18nDict with itemStyles
     const dictR26 = buildI18nDict('zh-tw', dummyMetrics, 'text', { quota: 'emoji' });
