@@ -159,9 +159,9 @@ async function main() {
       assert.ok(builtPrompts.step4_order_question[locale], `prompts.json step4_order_question must include locale ${locale}`);
     }
 
-    // 驗證 39 項標準指標與 ALL_STANDARD_METRIC_IDS、無額外括號
-    assert.strictEqual(METRICS.length, 39, 'METRICS must contain 39 standard metrics');
-    assert.strictEqual(ALL_STANDARD_METRIC_IDS.length, 39, 'ALL_STANDARD_METRIC_IDS must contain 39 metric IDs');
+    // 驗證 41 項標準指標與 ALL_STANDARD_METRIC_IDS、無額外括號
+    assert.strictEqual(METRICS.length, 41, 'METRICS must contain 41 standard metrics');
+    assert.strictEqual(ALL_STANDARD_METRIC_IDS.length, 41, 'ALL_STANDARD_METRIC_IDS must contain 41 metric IDs');
     assert.deepStrictEqual(
       METRICS.map(m => m.id),
       ALL_STANDARD_METRIC_IDS,
@@ -169,8 +169,10 @@ async function main() {
     );
     assert.strictEqual(ALL_STANDARD_METRIC_IDS[19], 'cache-hit', 'Index 19 (#20) must be cache-hit');
     assert.strictEqual(ALL_STANDARD_METRIC_IDS[20], 'cache-hit-bar', 'Index 20 (#21) must be cache-hit-bar');
-    assert.strictEqual(ALL_STANDARD_METRIC_IDS[28], 'conversation-id', 'Index 28 (#29) must be conversation-id');
-    assert.strictEqual(ALL_STANDARD_METRIC_IDS[29], 'conversation-title', 'Index 29 (#30) must be conversation-title');
+    assert.strictEqual(ALL_STANDARD_METRIC_IDS[21], 'cache-hit-total', 'Index 21 (#22) must be cache-hit-total');
+    assert.strictEqual(ALL_STANDARD_METRIC_IDS[22], 'cache-hit-total-bar', 'Index 22 (#23) must be cache-hit-total-bar');
+    assert.strictEqual(ALL_STANDARD_METRIC_IDS[30], 'conversation-id', 'Index 30 (#31) must be conversation-id');
+    assert.strictEqual(ALL_STANDARD_METRIC_IDS[31], 'conversation-title', 'Index 31 (#32) must be conversation-title');
     assert.strictEqual(METRIC_CATEGORIES.length, 5, 'METRIC_CATEGORIES must contain 5 categories');
 
     for (const locale of SUPPORTED_LOCALES) {
