@@ -4,9 +4,10 @@ import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { hasBOM } from '../../skills/agy-cli-statusline/scripts/lib/core/fs-utils.mjs';
-import { SUPPORTED_LOCALES } from '../../skills/agy-cli-statusline/scripts/lib/metrics/registry.mjs';
+import { NERD_FONT_MAP, SUPPORTED_LOCALES } from '../../skills/agy-cli-statusline/scripts/lib/metrics/registry.mjs';
 import { isDashboardSnapshot, moveBlockInRows, moveRowInRows, rowsEqual } from '../../src/app/drag-rows.js';
 import { APP_UI_STRINGS } from '../../src/app/i18n.js';
+import { NF_ICON_SPECS, NF_SVG_NS, createNfSvgElement } from '../../src/app/nf-icons.js';
 import { computeSrcAppSha256 } from '../build-app.mjs';
 import { StatuslineMcpHandler } from '../mcp/server.mjs';
 
@@ -64,6 +65,8 @@ test('scripts/mcp/statusline-app.html is up-to-date, BOM-free, self-contained, a
   assert.equal(html.includes('deployHooksCheck'), false, 'statusline-app.html must not contain legacy manual deployHooksCheck checkbox');
   assert.equal(html.includes('is-nf-style'), true, 'statusline-app.html must include .is-nf-style CSS/class support');
   assert.equal(html.includes('nf-glyph'), true, 'statusline-app.html must include .nf-glyph span wrapper for Nerd Font PUA glyphs');
+  assert.equal(html.includes('nf-svg'), true, 'statusline-app.html must include .nf-svg inline SVG vector styling');
+  assert.equal(html.includes(NF_SVG_NS), true, 'statusline-app.html must embed inline SVG namespace for Nerd Font icons');
   assert.equal(html.includes('styleNfShort'), true, 'statusline-app.html must include styleNfShort button text');
 
   const mainJs = fs.readFileSync(path.join(ROOT, 'src', 'app', 'main.js'), 'utf8');
@@ -242,4 +245,36 @@ test('isDashboardSnapshot distinguishes full snapshots from save-panel / save-bo
     renderedItems: { text: {}, emoji: {} }
   };
   assert.equal(isDashboardSnapshot(fullSnapshot), true);
+});
+
+test('src/app/nf-icons.js covers all 35 unique NERD_FONT_MAP glyphs and builds valid inline SVGs', () => {
+  const uniqueGlyphs = Array.from(new Set(Object.values(NERD_FONT_MAP)));
+  assert.equal(uniqueGlyphs.length, 35);
+
+  const mockDoc = {
+    createElementNS(ns, tag) {
+      const attrs = {};
+      const children = [];
+      return {
+        ns,
+        tag,
+        attrs,
+        children,
+        setAttribute(k, v) { attrs[k] = v; },
+        appendChild(child) { children.push(child); }
+      };
+    }
+  };
+
+  for (const glyph of uniqueGlyphs) {
+    assert.ok(Array.isArray(NF_ICON_SPECS[glyph]) && NF_ICON_SPECS[glyph].length > 0, `Missing NF_ICON_SPECS for U+${glyph.codePointAt(0).toString(16)}`);
+    const svg = createNfSvgElement(glyph, mockDoc);
+    assert.ok(svg, `createNfSvgElement returned null for U+${glyph.codePointAt(0).toString(16)}`);
+    assert.equal(svg.ns, NF_SVG_NS);
+    assert.equal(svg.tag, 'svg');
+    assert.equal(svg.attrs.class, 'nf-glyph nf-svg');
+    assert.equal(svg.attrs.viewBox, '0 0 24 24');
+    assert.ok(svg.children.length > 0);
+  }
+  assert.equal(createNfSvgElement('X', mockDoc), null);
 });
