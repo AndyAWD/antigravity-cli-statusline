@@ -335,7 +335,7 @@ export class StatuslineService {
     return {
       version: 1,
       hasCustomLayout: Boolean(saved?.hasCustomLayout),
-      layout: saved?.layout || null,
+      layout: saved?.layout ? validateCliLayoutInput(saved.layout) : null,
       layoutSource,
       langOverride,
       prefsMtimeMs: (st && Number.isFinite(st.mtimeMs)) ? Math.round(st.mtimeMs) : 0,
@@ -345,9 +345,43 @@ export class StatuslineService {
     };
   }
 
+  async _collectKnownWorkspacesAsync() {
+    const appSessionsPath = path.join(this.pluginDataDir, 'sessions.json');
+    const cliSessionsPath = path.join(
+      this.homeDir,
+      '.gemini',
+      'antigravity-cli',
+      'plugin_data',
+      'antigravity-cli-statusline',
+      'sessions.json'
+    );
+    const [sessionsData, cliSessionsData] = await Promise.all([
+      readJsonSafeAsync(appSessionsPath),
+      path.resolve(cliSessionsPath) !== path.resolve(appSessionsPath)
+        ? readJsonSafeAsync(cliSessionsPath)
+        : Promise.resolve(null)
+    ]);
+    const knownWorkspaces = [];
+    for (const sourceData of [sessionsData, cliSessionsData]) {
+      for (const sess of Object.values(sourceData?.sessions || {})) {
+        if (!sess || typeof sess !== 'object') continue;
+        if (Array.isArray(sess.workspacePaths)) {
+          for (const wp of sess.workspacePaths) {
+            if (typeof wp === 'string' && wp.trim()) knownWorkspaces.push(wp);
+          }
+        }
+        if (typeof sess.cwd === 'string' && sess.cwd.trim()) {
+          knownWorkspaces.push(sess.cwd);
+        }
+      }
+    }
+    return knownWorkspaces;
+  }
+
   async _writePanelPreferencesAsync(prefs) {
     const p = path.join(this.pluginDataDir, 'panel-preferences.json');
-    await writeFileAndVerifyNoBOM(p, JSON.stringify(prefs, null, 2));
+    const { prefsMtimeMs: _mtime, ...persisted } = prefs;
+    await writeFileAndVerifyNoBOM(p, JSON.stringify(persisted, null, 2));
   }
 
   async _resolveUpdateInfoAsync({ installedVersion, forceCheck = false }) {
@@ -554,10 +588,12 @@ export class StatuslineService {
       activeSession = autoCandidates[0] || (latestId ? makeFallbackSession(latestId) : makeFallbackSession(''));
     }
 
-    const prelimItems = (panelPrefs.hasCustomLayout && panelPrefs.layout && Array.isArray(panelPrefs.layout.items))
-      ? panelPrefs.layout.items
-      : (Array.isArray(baseCliSettings?.ui?.footer?.items) ? baseCliSettings.ui.footer.items : DEFAULT_APP_ITEMS);
-    const prelimHasTitle = prelimItems.includes('conversation-title');
+    const panelLayout = panelPrefs.hasCustomLayout ? panelPrefs.layout : null;
+    const prelimLayout = panelLayout || baseCliSettings?.ui?.footer;
+    const configuredSides = [prelimLayout?.items, prelimLayout?.rightItems].filter(Array.isArray);
+    const prelimHasTitle = configuredSides.length
+      ? configuredSides.some(items => items.includes('conversation-title'))
+      : DEFAULT_APP_ITEMS.includes('conversation-title');
 
     const probeSessionAsync = (sess) => Promise.all([
       this.collectLsTelemetryFn({
@@ -621,7 +657,8 @@ export class StatuslineService {
       : baseCliSettings;
 
     // 決定有效排版與語系（首次智慧繼承 CLI settings.json，嚴格遵守 CLI R27 itemStyles 語意）
-    const cliHasFooter = Array.isArray(cliSettings?.ui?.footer?.items) && cliSettings.ui.footer.items.length > 0;
+    const cliRightItems = Array.isArray(cliSettings?.ui?.footer?.rightItems) ? cliSettings.ui.footer.rightItems : [];
+    const cliHasFooter = (Array.isArray(cliSettings?.ui?.footer?.items) && cliSettings.ui.footer.items.length > 0) || cliRightItems.length > 0;
     const rawCliItemStyles = cliSettings?.ui?.footer?.itemStyles;
     const cliHasSparseItemStyles = Boolean(rawCliItemStyles && typeof rawCliItemStyles === 'object' && !Array.isArray(rawCliItemStyles));
     const inheritedLabelStyle = cliHasSparseItemStyles
@@ -629,7 +666,8 @@ export class StatuslineService {
       : (cliSettings?.ui?.footer?.labelStyle || 'text');
     const cliLayout = validateCliLayoutInput({
       lang: cliSettings?.ui?.language || normalizeLanguage(hostLocale || 'zh-tw'),
-      items: cliHasFooter ? cliSettings.ui.footer.items : DEFAULT_APP_ITEMS,
+      items: cliHasFooter ? (Array.isArray(cliSettings?.ui?.footer?.items) ? cliSettings.ui.footer.items : []) : DEFAULT_APP_ITEMS,
+      rightItems: cliHasFooter ? cliRightItems : [],
       itemStyles: cliHasSparseItemStyles ? rawCliItemStyles : {},
       labelStyle: inheritedLabelStyle,
       timeFormat: cliSettings?.ui?.footer?.timeFormat || 'smart',
@@ -669,7 +707,7 @@ export class StatuslineService {
           : cliLayout);
 
     if (
-      activeLayout.items.includes('conversation-title') &&
+      (activeLayout.items.includes('conversation-title') || (activeLayout.rightItems || []).includes('conversation-title')) &&
       !prelimHasTitle &&
       activeSession.conversationId &&
       !(typeof lsResult?.conversationTitle === 'string' && lsResult.conversationTitle.trim())
@@ -814,7 +852,10 @@ export class StatuslineService {
     });
 
     // 控制只對啟用中指標做昂貴探針（避免無工作區誤掃、避免 Windows 頻繁開 PowerShell）
-    const activeItemsSet = new Set(activeLayout.items.filter(x => x !== 'n'));
+    const activeItemsSet = new Set([
+      ...activeLayout.items,
+      ...(Array.isArray(activeLayout.rightItems) ? activeLayout.rightItems : [])
+    ].filter(x => x !== 'n'));
     if (!hasWorkspace) {
       activeItemsSet.delete('git-branch');
       activeItemsSet.delete('vcs-dirty');
@@ -983,7 +1024,13 @@ export class StatuslineService {
         emojiMap: EMOJI_MAP,
         nerdFontMap: NERD_FONT_MAP
       },
-      orderExpressions: formatOrderExpressions(activeLayout.items, activeLayout.itemStyles, activeLayout.labelStyle)
+      orderExpressions: formatOrderExpressions(
+        activeLayout.items,
+        activeLayout.itemStyles,
+        activeLayout.labelStyle,
+        ALL_STANDARD_METRIC_IDS,
+        activeLayout.rightItems
+      )
     };
 
     return {
@@ -1029,7 +1076,13 @@ export class StatuslineService {
       const parsed = parseOrderAndStyles(String(orderExpression || ''), ALL_STANDARD_METRIC_IDS);
       return {
         parsed,
-        orderExpressions: formatOrderExpressions(parsed.items, parsed.itemStyles, 'text')
+        orderExpressions: formatOrderExpressions(
+          parsed.items,
+          parsed.itemStyles,
+          'text',
+          ALL_STANDARD_METRIC_IDS,
+          parsed.rightItems
+        )
       };
     }
 
@@ -1080,35 +1133,7 @@ export class StatuslineService {
 
     let cliSyncResult = null;
     if (action === 'save-both') {
-      const appSessionsPath = path.join(this.pluginDataDir, 'sessions.json');
-      const cliSessionsPath = path.join(
-        this.homeDir,
-        '.gemini',
-        'antigravity-cli',
-        'plugin_data',
-        'antigravity-cli-statusline',
-        'sessions.json'
-      );
-      const [sessionsData, cliSessionsData] = await Promise.all([
-        readJsonSafeAsync(appSessionsPath),
-        path.resolve(cliSessionsPath) !== path.resolve(appSessionsPath)
-          ? readJsonSafeAsync(cliSessionsPath)
-          : Promise.resolve(null)
-      ]);
-      const knownWorkspaces = [];
-      for (const sourceData of [sessionsData, cliSessionsData]) {
-        for (const sess of Object.values(sourceData?.sessions || {})) {
-          if (!sess || typeof sess !== 'object') continue;
-          if (Array.isArray(sess.workspacePaths)) {
-            for (const wp of sess.workspacePaths) {
-              if (typeof wp === 'string' && wp.trim()) knownWorkspaces.push(wp);
-            }
-          }
-          if (typeof sess.cwd === 'string' && sess.cwd.trim()) {
-            knownWorkspaces.push(sess.cwd);
-          }
-        }
-      }
+      const knownWorkspaces = await this._collectKnownWorkspacesAsync();
       const hookSyncBefore = checkPluginHookSync({
         home: this.homeDir,
         currentPluginDir: this.pluginRootDir,
@@ -1189,7 +1214,13 @@ export class StatuslineService {
       ok: true,
       action,
       layout: validatedLayout,
-      orderExpressions: formatOrderExpressions(validatedLayout.items, validatedLayout.itemStyles, validatedLayout.labelStyle),
+      orderExpressions: formatOrderExpressions(
+        validatedLayout.items,
+        validatedLayout.itemStyles,
+        validatedLayout.labelStyle,
+        ALL_STANDARD_METRIC_IDS,
+        validatedLayout.rightItems
+      ),
       cliSyncResult
     };
   }

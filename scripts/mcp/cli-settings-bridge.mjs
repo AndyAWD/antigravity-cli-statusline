@@ -11,7 +11,7 @@ import {
   normalizeLanguage
 } from '../../skills/agy-cli-statusline/scripts/lib/core/normalize.mjs';
 import { getStatusLineCommand } from '../../skills/agy-cli-statusline/scripts/lib/core/settings.mjs';
-import { formatOrderExpressions } from '../../skills/agy-cli-statusline/scripts/lib/metrics/layout-utils.mjs';
+import { formatOrderExpressions, normalizeRightItems } from '../../skills/agy-cli-statusline/scripts/lib/metrics/layout-utils.mjs';
 import {
   ALL_STANDARD_METRIC_IDS,
   SUPPORTED_LOCALES
@@ -46,7 +46,8 @@ export function validateCliLayoutInput(raw = {}) {
       items.push(trimmed);
     }
   }
-  if (items.filter(x => x !== 'n').length === 0) {
+  const rightItems = normalizeRightItems(raw.rightItems, items);
+  if (items.filter(x => x !== 'n').length === 0 && rightItems.filter(x => x !== 'n').length === 0) {
     items.push('model-name', 'quota', 'context-used', 'memory-usage');
   }
 
@@ -67,7 +68,7 @@ export function validateCliLayoutInput(raw = {}) {
   const parsedBar = parseInt(raw.barLength, 10);
   const barLength = (!isNaN(parsedBar) && parsedBar >= 1 && parsedBar <= 50) ? parsedBar : 10;
 
-  return { lang, items, itemStyles, labelStyle, timeFormat, barLength };
+  return { lang, items, rightItems, itemStyles, labelStyle, timeFormat, barLength };
 }
 
 /**
@@ -107,6 +108,39 @@ export function resolveSafeSystemNodeExecPath(platform = process.platform, execP
   return execPath;
 }
 
+function resolveSettingsSyncTargets({
+  homeDir = os.homedir(),
+  pluginRootDir,
+  workspacePath = '',
+  knownWorkspaces = null
+}) {
+  const targets = [
+    path.join(homeDir, '.gemini', 'settings.json'),
+    path.join(homeDir, '.gemini', 'antigravity-cli', 'settings.json')
+  ];
+
+  const geminiRoot = path.join(homeDir, '.gemini');
+  const normalizedKnown = Array.isArray(knownWorkspaces)
+    ? new Set(knownWorkspaces.filter(w => typeof w === 'string' && w.trim()).map(w => path.resolve(w)))
+    : null;
+  const isWorkspaceAllowed = !normalizedKnown || normalizedKnown.has(path.resolve(workspacePath || ''));
+
+  if (
+    workspacePath &&
+    typeof workspacePath === 'string' &&
+    isWorkspaceAllowed &&
+    !isPathWithinOrEqual(workspacePath, pluginRootDir) &&
+    !isPathWithinOrEqual(workspacePath, geminiRoot)
+  ) {
+    const projGeminiDir = path.join(workspacePath, '.gemini');
+    const projSettingsPath = path.join(projGeminiDir, 'settings.json');
+    if (fs.existsSync(projGeminiDir) || fs.existsSync(projSettingsPath)) {
+      targets.push(projSettingsPath);
+    }
+  }
+  return targets;
+}
+
 /**
  * 原子安全寫入三層 CLI settings.json（僅鎖定白名單目標路徑），並可選同步部署 CLI 掛鉤。
  */
@@ -137,30 +171,7 @@ export function saveCliSettingsAtomicSync({
     }
   }
 
-  const targets = [
-    path.join(homeDir, '.gemini', 'settings.json'),
-    path.join(homeDir, '.gemini', 'antigravity-cli', 'settings.json')
-  ];
-
-  const geminiRoot = path.join(homeDir, '.gemini');
-  const normalizedKnown = Array.isArray(knownWorkspaces)
-    ? new Set(knownWorkspaces.filter(w => typeof w === 'string' && w.trim()).map(w => path.resolve(w)))
-    : null;
-  const isWorkspaceAllowed = !normalizedKnown || normalizedKnown.has(path.resolve(workspacePath || ''));
-
-  if (
-    workspacePath &&
-    typeof workspacePath === 'string' &&
-    isWorkspaceAllowed &&
-    !isPathWithinOrEqual(workspacePath, pluginRootDir) &&
-    !isPathWithinOrEqual(workspacePath, geminiRoot)
-  ) {
-    const projGeminiDir = path.join(workspacePath, '.gemini');
-    const projSettingsPath = path.join(projGeminiDir, 'settings.json');
-    if (fs.existsSync(projGeminiDir) || fs.existsSync(projSettingsPath)) {
-      targets.push(projSettingsPath);
-    }
-  }
+  const targets = resolveSettingsSyncTargets({ homeDir, pluginRootDir, workspacePath, knownWorkspaces });
 
   const results = targets.map(t => updateSingleSettingsAtomicSync(t, validated, {
     statusLineCommand: safeCommand,
@@ -175,6 +186,12 @@ export function saveCliSettingsAtomicSync({
     deployHooks,
     hooksDir,
     results,
-    orderExpressions: formatOrderExpressions(validated.items, validated.itemStyles, validated.labelStyle)
+    orderExpressions: formatOrderExpressions(
+      validated.items,
+      validated.itemStyles,
+      validated.labelStyle,
+      ALL_STANDARD_METRIC_IDS,
+      validated.rightItems
+    )
   };
 }
