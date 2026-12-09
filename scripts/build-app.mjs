@@ -17,6 +17,11 @@ const SHARED_APP_DEPS = [
 ];
 const OUT_HTML_PATH = path.join(ROOT, 'scripts', 'mcp', 'statusline-app.html');
 
+// Hash the same logical text on LF, CRLF and legacy CR checkouts.
+function readUtf8Lf(file) {
+  return fs.readFileSync(file, 'utf8').replace(/\r\n?/g, '\n');
+}
+
 export function computeSrcAppSha256(srcDir = SRC_APP_DIR, extraDeps = SHARED_APP_DEPS) {
   const files = fs.readdirSync(srcDir).sort();
   const hash = createHash('sha256');
@@ -25,7 +30,7 @@ export function computeSrcAppSha256(srcDir = SRC_APP_DIR, extraDeps = SHARED_APP
     if (fs.statSync(full).isFile()) {
       hash.update(f);
       hash.update('\0');
-      hash.update(fs.readFileSync(full));
+      hash.update(readUtf8Lf(full), 'utf8');
       hash.update('\0');
     }
   }
@@ -34,7 +39,7 @@ export function computeSrcAppSha256(srcDir = SRC_APP_DIR, extraDeps = SHARED_APP
     if (fs.existsSync(full) && fs.statSync(full).isFile()) {
       hash.update(relDep);
       hash.update('\0');
-      hash.update(fs.readFileSync(full));
+      hash.update(readUtf8Lf(full), 'utf8');
       hash.update('\0');
     }
   }
@@ -59,7 +64,7 @@ export async function buildAppHtml() {
   });
 
   const jsBundle = result.outputFiles[0].text.replace(/<\/script/gi, '<\\/script');
-  const cssText = fs.readFileSync(path.join(SRC_APP_DIR, 'styles.css'), 'utf8').replace(/<\/style/gi, '<\\/style');
+  const cssText = readUtf8Lf(path.join(SRC_APP_DIR, 'styles.css')).replace(/<\/style/gi, '<\\/style');
   const srcHash = computeSrcAppSha256(SRC_APP_DIR);
 
   const html = [

@@ -309,7 +309,8 @@ test('resolveInstalledCliVersionAsync supports meta fast-path, PATH, fallback pa
 
     // 9. Antigravity 2.0 (hub-*) cold cache with PATH missing must still probe candidate path and populate cache
     const appColdHome = path.join(tmpDir, 'app-cold-home');
-    const appColdBin = path.join(appColdHome, '.local', 'bin', 'agy');
+    // The resolver below simulates Darwin even when the test runs on Windows.
+    const appColdBin = path.posix.join(appColdHome, '.local', 'bin', 'agy');
     fs.mkdirSync(path.dirname(appColdBin), { recursive: true });
     fs.writeFileSync(appColdBin, '#!/bin/sh\necho 1.5.22\n', 'utf8');
     let appColdCalls = 0;

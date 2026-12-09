@@ -41,7 +41,7 @@ export const APP_UI_STRINGS = {
     barLengthLabel: '長條圖格數',
     defaultStyleLabel: '預設樣式',
     importExportLabel: '舊版排序匯入 / 匯出',
-    importPlaceholder: '貼上排序語法（如 1,e2,nf3,n 或 e:model-name,nf:quota,n）',
+    importPlaceholder: '貼上排序語法（如 1,e2,nf3,n,r,e4,e5 或 e:model-name,nf:quota,r,e:pending-input）',
     importBtn: '套用匯入',
     copyIdExpr: '複製識別碼語法',
     copyNumExpr: '複製序號語法',
@@ -88,7 +88,15 @@ export const APP_UI_STRINGS = {
     advancedSectionTitle: '進階參數與舊版排序語法匯入 / 匯出',
     rowItemCount: '{count} 項',
     barSuffix: '長條圖',
-    autoFollowSession: '自動跟隨最新'
+    autoFollowSession: '自動跟隨最新',
+    rightColTitle: '右側垂直欄（r）',
+    rightColEmptyHint: '拖曳狀態區塊至此處加入右側垂直欄（排序語法中 r 之後）',
+    clearRightCol: '清空右側欄',
+    rightColSpacer: '空列佔位 (n)',
+    rightFullWidthNote: '全寬顯示於精簡列底部，不佔右欄槽位',
+    rightUnavailableNote: '尚無顯示值，不佔右欄槽位',
+    addRightSpacer: '＋ 空列佔位',
+    inRightColBadge: '右'
   },
   'zh-cn': {
     appTitle: 'Statusline',
@@ -127,7 +135,7 @@ export const APP_UI_STRINGS = {
     barLengthLabel: '长条图格数',
     defaultStyleLabel: '默认样式',
     importExportLabel: '旧版排序导入 / 导出',
-    importPlaceholder: '粘贴排序语法（如 1,e2,nf3,n 或 e:model-name,nf:quota,n）',
+    importPlaceholder: '粘贴排序语法（如 1,e2,nf3,n,r,e4,e5 或 e:model-name,nf:quota,r,e:pending-input）',
     importBtn: '应用导入',
     copyIdExpr: '复制标识码语法',
     copyNumExpr: '复制序号语法',
@@ -174,7 +182,15 @@ export const APP_UI_STRINGS = {
     advancedSectionTitle: '高级参数与旧版排序语法导入 / 导出',
     rowItemCount: '{count} 项',
     barSuffix: '长条图',
-    autoFollowSession: '自动跟随最新'
+    autoFollowSession: '自动跟随最新',
+    rightColTitle: '右侧垂直列（r）',
+    rightColEmptyHint: '拖拽状态区块到此处加入右侧垂直列（对应排序语法中 r 之后）',
+    clearRightCol: '清空右侧列',
+    rightColSpacer: '空行占位 (n)',
+    rightFullWidthNote: '全宽显示在精简列底部，不占右栏槽位',
+    rightUnavailableNote: '暂无显示值，不占右栏槽位',
+    addRightSpacer: '＋ 空行占位',
+    inRightColBadge: '右'
   },
   'us': {
     appTitle: 'Statusline',
@@ -213,7 +229,7 @@ export const APP_UI_STRINGS = {
     barLengthLabel: 'Bar Width',
     defaultStyleLabel: 'Default Style',
     importExportLabel: 'Import / Export Legacy Order',
-    importPlaceholder: 'Paste order expression (e.g. 1,e2,nf3,n or e:model-name,nf:quota,n)',
+    importPlaceholder: 'Paste order expression (e.g. 1,e2,nf3,n,r,e4,e5 or e:model-name,nf:quota,r,e:pending-input)',
     importBtn: 'Import',
     copyIdExpr: 'Copy ID Order',
     copyNumExpr: 'Copy # Order',
@@ -260,7 +276,15 @@ export const APP_UI_STRINGS = {
     advancedSectionTitle: 'Advanced Settings & Legacy Order Import / Export',
     rowItemCount: '{count}',
     barSuffix: 'Bar',
-    autoFollowSession: 'Auto (Latest)'
+    autoFollowSession: 'Auto (Latest)',
+    rightColTitle: 'Right Column (r)',
+    rightColEmptyHint: 'Drop status blocks here to place them in the right column (after r in the order expression)',
+    clearRightCol: 'Clear Right',
+    rightColSpacer: 'Blank Slot (n)',
+    rightFullWidthNote: 'Shown full-width at the bottom of the strip, outside the right column',
+    rightUnavailableNote: 'No value to show yet; does not occupy a right slot',
+    addRightSpacer: '+ Blank Slot',
+    inRightColBadge: 'R'
   },
   'jp': {
     appTitle: 'Statusline',
@@ -299,7 +323,7 @@ export const APP_UI_STRINGS = {
     barLengthLabel: 'バー幅',
     defaultStyleLabel: '既定スタイル',
     importExportLabel: 'レガシー並び順インポート / エクスポート',
-    importPlaceholder: '並び順構文を貼り付け（例: 1,e2,nf3,n または e:model-name,nf:quota,n）',
+    importPlaceholder: '並び順構文を貼り付け（例: 1,e2,nf3,n,r,e4,e5 または e:model-name,nf:quota,r,e:pending-input）',
     importBtn: 'インポート',
     copyIdExpr: 'ID 構文をコピー',
     copyNumExpr: '番号構文をコピー',
@@ -346,7 +370,15 @@ export const APP_UI_STRINGS = {
     advancedSectionTitle: '詳細設定と旧並び順構文のインポート / エクスポート',
     rowItemCount: '{count} 件',
     barSuffix: 'バー',
-    autoFollowSession: '自動追従（最新）'
+    autoFollowSession: '自動追従（最新）',
+    rightColTitle: '右側縦カラム（r）',
+    rightColEmptyHint: 'ブロックをここにドロップして右側縦カラム（並び順構文の r の後）へ配置',
+    clearRightCol: '右側をクリア',
+    rightColSpacer: '空行スロット (n)',
+    rightFullWidthNote: 'コンパクト表示の下部に全幅で表示（右側スロットは使用しない）',
+    rightUnavailableNote: '表示する値がありません（右側スロットは使用しない）',
+    addRightSpacer: '＋ 空行スロット',
+    inRightColBadge: '右'
   }
 };
 

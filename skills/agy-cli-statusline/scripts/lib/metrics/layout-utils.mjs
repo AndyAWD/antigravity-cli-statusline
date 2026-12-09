@@ -1,6 +1,38 @@
 import { normalizeLabelStyle } from '../core/normalize.mjs';
 import { ADJACENT_PAIRS, ALL_STANDARD_METRIC_IDS } from './registry.mjs';
 
+const STANDARD_METRICS = new Set(ALL_STANDARD_METRIC_IDS);
+
+/**
+ * 正規化單一右側欄：只保留標準指標與內部的空列佔位，左欄優先去重。
+ * @param {unknown} items
+ * @param {Iterable<string>} [leftItems=[]]
+ * @returns {string[]}
+ */
+export function normalizeRightItems(items, leftItems = []) {
+  if (!Array.isArray(items)) return [];
+  const seen = new Set();
+  if (typeof leftItems?.[Symbol.iterator] === 'function') {
+    for (const item of leftItems) {
+      if (typeof item === 'string') seen.add(item.trim().toLowerCase());
+    }
+  }
+
+  const normalized = [];
+  for (const item of items) {
+    if (typeof item !== 'string') continue;
+    const id = item.trim().toLowerCase();
+    if (id === 'n') {
+      normalized.push('n');
+    } else if (STANDARD_METRICS.has(id) && !seen.has(id)) {
+      seen.add(id);
+      normalized.push(id);
+    }
+  }
+  while (normalized.at(-1) === 'n') normalized.pop();
+  return normalized;
+}
+
 /**
  * 計算單一指標的有效顯示樣式（支援嚴格 CLI R27 語意或寬鬆預設退讓）。
  * @param {string} item
@@ -84,35 +116,59 @@ export function groupAdjacentItems(
  * @param {Record<string, string>} [itemStyles={}]
  * @param {string} [labelStyle='text']
  * @param {string[]} [metricIds=ALL_STANDARD_METRIC_IDS]
+ * @param {string[]} [rightItems=[]]
  * @returns {{ idExpression: string, numericExpression: string }}
  */
 export function formatOrderExpressions(
   items = [],
   itemStyles = {},
   labelStyle = 'text',
-  metricIds = ALL_STANDARD_METRIC_IDS
+  metricIds = ALL_STANDARD_METRIC_IDS,
+  rightItems = []
 ) {
-  const idParts = [];
-  const numParts = [];
   const ids = Array.isArray(metricIds) && metricIds.length > 0 ? metricIds : ALL_STANDARD_METRIC_IDS;
   const indexMap = new Map(ids.map((id, idx) => [id, idx + 1]));
 
-  for (const item of items) {
-    if (item === 'n') {
-      idParts.push('n');
-      numParts.push('n');
-      continue;
+  const formatSection = (list) => {
+    const idParts = [];
+    const numParts = [];
+    for (const item of Array.isArray(list) ? list : []) {
+      if (item === 'n' || item === 'newline') {
+        idParts.push('n');
+        numParts.push('n');
+        continue;
+      }
+      const effective = normalizeLabelStyle((itemStyles && itemStyles[item]) ? itemStyles[item] : labelStyle);
+      const prefixId = effective === 'emoji' ? `e:${item}` : (effective === 'nf' ? `nf:${item}` : item);
+      idParts.push(prefixId);
+      const num = indexMap.get(item);
+      if (num) {
+        numParts.push(effective === 'emoji' ? `e${num}` : (effective === 'nf' ? `nf${num}` : String(num)));
+      }
     }
-    const effective = normalizeLabelStyle((itemStyles && itemStyles[item]) ? itemStyles[item] : labelStyle);
-    const prefixId = effective === 'emoji' ? `e:${item}` : (effective === 'nf' ? `nf:${item}` : item);
-    idParts.push(prefixId);
-    const num = indexMap.get(item);
-    if (num) {
-      numParts.push(effective === 'emoji' ? `e${num}` : (effective === 'nf' ? `nf${num}` : String(num)));
-    }
+    return {
+      idStr: idParts.join(', '),
+      numStr: numParts.join(', ')
+    };
+  };
+
+  const left = formatSection(items);
+  const rightList = normalizeRightItems(rightItems, items);
+  if (rightList.length === 0) {
+    return {
+      idExpression: left.idStr,
+      numericExpression: left.numStr
+    };
   }
+
+  const right = formatSection(rightList);
+  const combine = (l, r) => {
+    if (!r) return l;
+    if (!l) return `r, ${r}`;
+    return `${l}, r, ${r}`;
+  };
   return {
-    idExpression: idParts.join(', '),
-    numericExpression: numParts.join(', ')
+    idExpression: combine(left.idStr, right.idStr),
+    numericExpression: combine(left.numStr, right.numStr)
   };
 }

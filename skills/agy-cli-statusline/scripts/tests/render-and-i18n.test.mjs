@@ -1,6 +1,7 @@
 import { mkdirSync, rmSync, writeFileSync } from 'fs';
 import { join } from 'path';
 import assert from 'assert';
+import { test } from 'node:test';
 import {
   buildI18nDict,
   preprocessAdjacentItems,
@@ -15,6 +16,8 @@ import {
   resolveTerminalWidth,
   PLUGIN_REPO_URL
 } from '../statusline-quota.mjs';
+import { buildRightColumnCells } from '../lib/renderers/standard.mjs';
+import { resolveRightEdgeWidth } from '../lib/core/settings.mjs';
 import {
   sanitizeConversationTitle,
   truncateToDisplayWidth
@@ -27,12 +30,86 @@ import {
   RESET
 } from './helpers.mjs';
 
-async function main() {
-  console.log("=== Running render-and-i18n.test.mjs (R8, R16-R27) ===");
+test('narrow terminal uses the same live and cached widths without canvas inversion', () => {
+  const widths = (w, cache = {}) => [
+    resolveTerminalWidth({ terminal_width: w }, cache),
+    resolveRightEdgeWidth({ terminal_width: w }, cache)
+  ];
+  assert.deepStrictEqual(widths(55), [50, 51]);
+  assert.deepStrictEqual(widths(80, { terminalWidth: 55 }), [50, 51]);
+  assert.deepStrictEqual(widths(0, { terminalWidth: 55 }), [50, 51]);
+  assert.deepStrictEqual(widths(80, { terminalWidth: '150' }), [65, 74]);
+  for (let w = 12; w <= 240; w++) {
+    const [left, canvas] = widths(w);
+    assert.ok(left <= canvas, `Left width ${left} must not exceed canvas ${canvas} for terminal width ${w}`);
+  }
+});
 
-  let testsPassed = true;
+test('a leading full-width block does not shift the left wrap index', () => {
+  const leftA = 'a'.repeat(39);
+  const leftB = 'b'.repeat(39);
+  const dict = { update: 'Update notice\ninstall command', a: leftA, b: leftB, r1: 'rightOne', r2: 'rightTwo' };
+  const lines = renderStatusLine(['update', 'a', 'b'], dict, 86, undefined, undefined, 'text', [], ['r1', 'r2'], 90)
+    .map(stripAnsi);
+  assert.strictEqual(lines.length, 4);
+  assert.deepStrictEqual(lines.slice(0, 2), ['Update notice', 'install command']);
+  assert.match(lines[2], /^a+ +│ rightOne$/);
+  assert.match(lines[3], /^b+ +│ rightTwo$/);
+});
 
+test('a left-side n,n spacer does not consume the next right cell', () => {
+  const dict = { a: 'A', b: 'B', r1: 'rightOne', r2: 'rightTwo' };
+  const lines = renderStatusLine(['a', 'n', 'n', 'b'], dict, 80, undefined, undefined, 'text', [], ['r1', 'r2'], 90)
+    .map(stripAnsi);
+  assert.strictEqual(lines.length, 3);
+  assert.match(lines[0], /^A +│ rightOne$/);
+  assert.strictEqual(lines[1].trim(), '');
+  assert.match(lines[2], /^B +│ rightTwo$/);
+});
+
+test('right-side multiline indicators render verbatim at the bottom after ordinary cells', () => {
+  const command = 'agy plugin install fixture';
+  const dict = { a: 'A', r1: 'rightOne', 'plugin-update': `Update notice\n${command}`, help: 'Help\nDetailed help' };
+  for (const width of [90, 30]) {
+    const lines = renderStatusLine(['a'], dict, width, undefined, undefined, 'text', [], ['plugin-update', 'r1', 'help'], width)
+      .map(stripAnsi);
+    assert.strictEqual(lines.slice(0, -4).filter(line => line.includes('rightOne')).length, 1);
+    assert.deepStrictEqual(lines.slice(-4), ['Update notice', command, 'Help', 'Detailed help']);
+  }
+  const rightOnly = renderStatusLine([], dict, 90, undefined, undefined, 'text', [], ['plugin-update'], 90).map(stripAnsi);
+  assert.deepStrictEqual(rightOnly, ['Update notice', command]);
+});
+
+test('a left row too wide to pair leaves the next right cell available when wrapping', () => {
+  const dict = { large: 'X'.repeat(85), a: 'a'.repeat(39), b: 'b'.repeat(39), r1: 'rightOne' };
+  const lines = renderStatusLine(['large', 'n', 'a', 'b'], dict, 86, undefined, undefined, 'text', [], ['r1'], 90)
+    .map(stripAnsi);
+  assert.strictEqual(lines.length, 3);
+  assert.strictEqual(lines[0], dict.large);
+  assert.match(lines[1], /^a+ +│ rightOne$/);
+  assert.strictEqual(lines[2], dict.b);
+});
+
+test('CLI pure-right startup uses the 55-column width persisted by its live predecessor', async () => {
+  const home = makeTempHome({}, {
+    ui: { language: 'us', footer: { labelStyle: 'emoji', items: [], rightItems: ['pending-input'] } }
+  });
   try {
+    const live = await runStatusline({ terminal_width: 55, pending_input_count: 2 }, home);
+    const startup = await runStatusline({ terminal_width: 80, pending_input_count: 2 }, home);
+    assert.strictEqual(live.code, 0, live.stderr);
+    assert.strictEqual(startup.code, 0, startup.stderr);
+    const line = stripAnsi(live.stdout).trimEnd();
+    assert.ok(line.endsWith('│ 📥 2'), line);
+    assert.strictEqual(getDisplayWidth(line), 51);
+    assert.strictEqual(stripAnsi(startup.stdout).trimEnd(), line);
+  } finally {
+    rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  }
+});
+
+test('R8, R16-R30 render, i18n, right column, Nerd Font mix, and cache-hit-total gating suite', async () => {
+  console.log("=== Running render-and-i18n.test.mjs (R8, R16-R30) ===");
     // ----------------------------------------------------
     // Test Case R8: Simplified Chinese (zh-cn) rendering (all 26 indicators)
     // Justification: Verifies that zh-cn renders correct metric labels, status values, and fallback strings across all 26 indicators.
@@ -1272,18 +1349,360 @@ async function main() {
       try { rmSync(homeR29, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); } catch(e) {}
       try { rmSync(homeR29Both, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); } catch(e) {}
     }
-  } catch (err) {
-    console.error("Test execution failed:", err);
-    testsPassed = false;
-  }
 
-  if (testsPassed) {
-    console.log("\n🎉 All render-and-i18n.test.mjs (R8, R16-R27) tests passed successfully!");
-    process.exit(0);
-  } else {
-    console.error("\n❌ Some render-and-i18n.test.mjs (R8, R16-R27) tests failed.");
-    process.exit(1);
-  }
-}
+    // ----------------------------------------------------
+    // Test Case R30: Right-aligned vertical column layout (ui.footer.rightItems) + NF / cache-hit-total
+    // ----------------------------------------------------
+    console.log("\n[Test R30] Verifying right-aligned vertical column layout, alignment, NF/cache-hit-total, edge cases, and E2E probe gating...");
+    assert.strictEqual(resolveRightEdgeWidth({ terminal_width: 150 }, {}), 144, 'resolveRightEdgeWidth >80 must return width - 6');
+    assert.strictEqual(resolveRightEdgeWidth({ terminal_width: 80 }, { terminalWidth: 150 }), 144, 'resolveRightEdgeWidth at startup 80 must fall back to cached terminalWidth - 6');
+    assert.strictEqual(resolveRightEdgeWidth({ terminal_width: 80 }, {}), 74, 'resolveRightEdgeWidth uncached 80 must return 74');
+    // Genuine narrow terminals (<80) MUST ignore stale wide cached terminalWidth!
+    assert.strictEqual(resolveTerminalWidth({ terminal_width: 60 }, { terminalWidth: 150 }), 54, 'Narrow <80 terminal must NOT fall back to stale wide cache');
+    assert.strictEqual(resolveTerminalWidth({ terminal_width: 36 }, { terminalWidth: 150 }), 32, 'Ultra-narrow <40 terminal must NOT clamp above actual terminal width');
+    assert.strictEqual(resolveRightEdgeWidth({ terminal_width: 60 }, { terminalWidth: 150 }), 56, 'Narrow <80 rightEdgeWidth must ignore stale wide cache');
+    assert.strictEqual(resolveRightEdgeWidth({ terminal_width: 36 }, { terminalWidth: 150 }), 32, 'Ultra-narrow <40 rightEdgeWidth must not exceed actual width');
 
-main();
+    const emojiDictR30 = buildI18nDict('zh-cn', mockMetricsR21, 'emoji');
+    const nfDictR30 = buildI18nDict('zh-cn', mockMetricsR21, 'nf');
+    const rightCounters = ['pending-input', 'background-tasks', 'subagents', 'artifacts'];
+    const leftMultiRow = [
+      'model-name', 'agent-profile', 'agent-state', 'n',
+      'context-used', 'context-used-bar', 'token-count', 'token-count-bar', 'n',
+      'project-path', 'git-branch', 'vcs-dirty', 'n',
+      'conversation-id', 'sandbox-status', 'tool-confirmation', 'n',
+      'memory-usage', 'cli-version'
+    ];
+
+    // 1. Standard 5-left x 4-right vertical column: divider │ must sit at identical column across rows 0..3
+    const composedR30 = renderStatusLine(
+      leftMultiRow,
+      emojiDictR30,
+      100,
+      'Gemini 3.1 Pro',
+      undefined,
+      'emoji',
+      [],
+      rightCounters,
+      110
+    );
+    assert.strictEqual(composedR30.length, 5, `Expected 5 lines (5 left rows, 4 right cells), got ${composedR30.length}`);
+    const expectedRightTexts = ['📥 2', '🔄 1', '👥 3', '📄 4'];
+    const dividerCols = [];
+    for (let r = 0; r < 4; r++) {
+      const plain = stripAnsi(composedR30[r]);
+      assert.ok(plain.endsWith(`│ ${expectedRightTexts[r]}`), `Row ${r} must end with "│ ${expectedRightTexts[r]}", got: ${JSON.stringify(plain)}`);
+      assert.strictEqual(getDisplayWidth(plain), 110, `Row ${r} must align flush to canvas width 110, got ${getDisplayWidth(plain)}`);
+      const lastBarIdx = plain.lastIndexOf('│');
+      dividerCols.push(getDisplayWidth(plain.slice(0, lastBarIdx)));
+    }
+    assert.strictEqual(new Set(dividerCols).size, 1, `Right-column vertical divider must align at one exact column, got: ${JSON.stringify(dividerCols)}`);
+    assert.ok(!stripAnsi(composedR30[4]).includes('📄'), 'Row 4 (beyond 4 right items) must render left-only');
+
+    // 1b. Fixed alignment shares a divider position even for the wider fifth cell.
+    const columnAligned5 = renderStatusLine(
+      leftMultiRow,
+      emojiDictR30,
+      100,
+      'Gemini 3.1 Pro',
+      undefined,
+      'emoji',
+      [],
+      [...rightCounters, 'tool-confirmation'],
+      110
+    );
+    assert.strictEqual(columnAligned5.length, 5);
+    const col5Dividers = columnAligned5.map(l => {
+      const p = stripAnsi(l);
+      return getDisplayWidth(p.slice(0, p.lastIndexOf('│')));
+    });
+    assert.strictEqual(new Set(col5Dividers).size, 1, `Single-column layout must align all 5 vertical dividers │ at one exact column, got: ${JSON.stringify(col5Dividers)}`);
+    assert.ok(stripAnsi(columnAligned5[4]).includes('│ 🔔 待确认'), `Row 4 must render tool-confirmation, got: ${stripAnsi(columnAligned5[4])}`);
+    assert.strictEqual(getDisplayWidth(stripAnsi(columnAligned5[4])), 110, 'Widest cell row (🔔 待确认) reaches canvasWidth 110');
+
+    // 1c. Nerd Font right column with double-space spacing and mixed left styles keeps divider │ fixed
+    const nfMixedDict = buildI18nDict('zh-tw', mockMetricsR21, 'text', {
+      'model-name': 'emoji',
+      'pending-input': 'nf',
+      'cache-hit-total': 'nf',
+      'cache-hit-total-bar': 'nf'
+    });
+    const nfRightLines = renderStatusLine(
+      ['model-name', 'n', 'git-branch'],
+      nfMixedDict,
+      100,
+      'Gemini 3.1 Pro',
+      { 'model-name': 'emoji', 'pending-input': 'nf', 'cache-hit-total': 'nf', 'cache-hit-total-bar': 'nf' },
+      'text',
+      [],
+      ['pending-input', 'cache-hit-total', 'cache-hit-total-bar'],
+      110
+    );
+    assert.strictEqual(nfRightLines.length, 2);
+    assert.ok(stripAnsi(nfRightLines[0]).endsWith(`│ ${NERD_FONT_MAP['pending-input']}  2`));
+    assert.ok(stripAnsi(nfRightLines[1]).endsWith(`│ ${NERD_FONT_MAP['cache-hit-total']}  80.0% [████████░░]`));
+    const nfDividers = nfRightLines.map(l => {
+      const p = stripAnsi(l);
+      return getDisplayWidth(p.slice(0, p.lastIndexOf('│')));
+    });
+    assert.strictEqual(new Set(nfDividers).size, 1, `NF right column divider must stay aligned, got: ${JSON.stringify(nfDividers)}`);
+
+    // 2. More right items than left rows -> pads blank left space cleanly to keep column straight
+    const moreRightLines = renderStatusLine(['model-name'], emojiDictR30, 80, 'Gemini 3.1 Pro', undefined, 'emoji', [], rightCounters, 90);
+    assert.strictEqual(moreRightLines.length, 4, 'Must expand to 4 lines when right column has 4 items and left has 1 row');
+    for (let r = 0; r < 4; r++) {
+      const plain = stripAnsi(moreRightLines[r]);
+      assert.ok(plain.endsWith(`│ ${expectedRightTexts[r]}`), `Extra right row ${r} must align with right cell`);
+      assert.strictEqual(getDisplayWidth(plain), 90, `Extra right row ${r} must align to canvas width 90`);
+    }
+
+    // 3. Full-width multi-line block (plugin-update) must NOT have right column cells appended to install command
+    const updateRightLines = renderStatusLine(
+      ['model-name', 'plugin-update', 'mode'],
+      emojiDictR30,
+      90,
+      'Gemini 3.1 Pro',
+      undefined,
+      'emoji',
+      [],
+      ['pending-input', 'background-tasks'],
+      96
+    );
+    const plainUpdateRight = updateRightLines.map(l => stripAnsi(l));
+    assert.ok(plainUpdateRight[0].endsWith('│ 📥 2'), 'Row 0 gets first right cell');
+    assert.ok(plainUpdateRight[1].includes('v1.11.0') && !plainUpdateRight[1].includes('🔄'), 'Update notice line 1 must stay clean without right cell');
+    assert.strictEqual(plainUpdateRight[2], `agy plugin install ${PLUGIN_REPO_URL}`, 'Install command line must NEVER be polluted with right column cell');
+    assert.ok(plainUpdateRight[3].endsWith('│ 🔄 1'), 'Second right cell continues cleanly on row after plugin-update');
+
+    // 4. Right column explicit 'n' spacer skips row 0 and starts right cells on row 1
+    const spacedRightLines = renderStatusLine(
+      ['model-name', 'n', 'git-branch', 'n', 'memory-usage'],
+      emojiDictR30,
+      80,
+      'Gemini 3.1 Pro',
+      undefined,
+      'emoji',
+      [],
+      ['n', 'pending-input', 'background-tasks', 'n'],
+      90
+    );
+    assert.strictEqual(spacedRightLines.length, 3);
+    assert.ok(!stripAnsi(spacedRightLines[0]).includes('📥'), 'Row 0 skipped by leading n spacer in rightItems');
+    assert.ok(stripAnsi(spacedRightLines[1]).endsWith('│ 📥 2'), 'Row 1 receives first right cell');
+    assert.ok(stripAnsi(spacedRightLines[2]).endsWith('│ 🔄 1'), 'Row 2 receives second right cell');
+
+    // 5. Right-only layout (empty left items) renders right column without fallback
+    const rightOnlyLines = renderStatusLine([], emojiDictR30, 80, 'Fallback-RightOnly', undefined, 'emoji', [], ['pending-input', 'artifacts'], 80);
+    assert.strictEqual(rightOnlyLines.length, 2);
+    assert.ok(!stripAnsi(rightOnlyLines[0]).includes('? for shortcuts'), 'Right-only layout must not trigger shortcuts fallback');
+    assert.strictEqual(getDisplayWidth(stripAnsi(rightOnlyLines[0])), 80);
+    assert.ok(stripAnsi(rightOnlyLines[0]).endsWith('│ 📥 2'));
+    assert.ok(stripAnsi(rightOnlyLines[1]).endsWith('│ 📄 4'));
+
+    // 6. Oversized single left line skips right cell collision instead of overflowing terminal width
+    const oversizedDict = {
+      ...emojiDictR30,
+      'project-full-path': `📍 ${'a'.repeat(75)}`
+    };
+    const collisionLines = renderStatusLine(
+      ['project-full-path', 'n', 'memory-usage'],
+      oversizedDict,
+      80,
+      'Gemini 3.1 Pro',
+      undefined,
+      'emoji',
+      [],
+      ['pending-input'],
+      80
+    );
+    assert.strictEqual(collisionLines.length, 2);
+    assert.ok(!stripAnsi(collisionLines[0]).includes('📥'), 'Oversized left row must not collide with right cell');
+    assert.ok(stripAnsi(collisionLines[1]).endsWith('│ 📥 2'), 'Right cell must flow cleanly to next fitting row');
+
+    // 7. Ultra-narrow terminal graceful fallback stacks right items inline below left
+    const textDictR30 = buildI18nDict('zh-cn', mockMetricsR21, 'text');
+    const narrowFallback = renderStatusLine(
+      ['model-name'],
+      textDictR30,
+      30,
+      'Gemini 3.1 Pro',
+      undefined,
+      'text',
+      [],
+      ['pending-input', 'background-tasks'],
+      30
+    );
+    assert.ok(narrowFallback.length >= 2, 'Ultra-narrow terminal must degrade gracefully by stacking right items below');
+    assert.strictEqual(stripAnsi(narrowFallback[0]), '模型: Gemini 3.1 Pro', 'Narrow fallback row 0 must render left-only without crushed right column');
+    assert.ok(narrowFallback.slice(1).map(stripAnsi).join('\n').includes('待处理输入: 2'));
+    assert.ok(narrowFallback.slice(1).map(stripAnsi).join('\n').includes('后台任务: 1'));
+
+    // 8. Adjacent bar pair merges cleanly inside buildRightColumnCells (including cache-hit-total & nf)
+    const mergedRightCells = buildRightColumnCells(['quota', 'quota-bar'], emojiDictR30, undefined, 'emoji');
+    assert.strictEqual(mergedRightCells.length, 1);
+    assert.strictEqual(stripAnsi(mergedRightCells[0]), '🔋 100% [██████████]');
+    const mergedTotalNf = buildRightColumnCells(['cache-hit-total', 'cache-hit-total-bar'], nfDictR30, undefined, 'nf');
+    assert.strictEqual(mergedTotalNf.length, 1);
+    assert.strictEqual(stripAnsi(mergedTotalNf[0]), `${NERD_FONT_MAP['cache-hit-total']}  80.0% [████████░░]`);
+    const splitTotalNfConflict = buildRightColumnCells(
+      ['cache-hit-total', 'cache-hit-total-bar'],
+      nfMixedDict,
+      { 'cache-hit-total': 'nf', 'cache-hit-total-bar': 'text' },
+      'text'
+    );
+    assert.strictEqual(splitTotalNfConflict.length, 2, 'Style conflict on right-side cache-hit-total pair must split cells');
+
+    // 9. E2E statusline-quota.mjs with rightItems activates counter probes and renders side-by-side
+    const homeR30 = makeTempHome({}, {
+      ui: {
+        language: 'zh-cn',
+        footer: {
+          labelStyle: 'text',
+          items: ['model-name', 'n', 'git-branch', 'n', 'memory-usage', 'n', 'cli-version'],
+          rightItems: ['pending-input', 'background-tasks', 'subagents', 'artifacts'],
+          itemStyles: {
+            'model-name': 'emoji',
+            'git-branch': 'emoji',
+            'memory-usage': 'emoji',
+            'cli-version': 'emoji',
+            'pending-input': 'emoji',
+            'background-tasks': 'emoji',
+            'subagents': 'emoji',
+            'artifacts': 'emoji'
+          }
+        }
+      }
+    });
+    try {
+      const resR30 = await runStatusline({
+        model: { display_name: 'Gemini 4 Neon (XHigh)' },
+        vcs: { type: 'git', branch: 'feat/right-col', dirty: false },
+        version: '1.5.22',
+        pending_input_count: 2,
+        task_count: 3,
+        subagents: [{ name: 'r1', status: 'running' }],
+        artifact_count: 4,
+        terminal_width: 140
+      }, homeR30);
+      assert.strictEqual(resR30.code, 0, `R30 E2E failed: ${resR30.stderr}`);
+      const e2eLines = stripAnsi(resR30.stdout).replace(/\r\n/g, '\n').trimEnd().split('\n');
+      assert.strictEqual(e2eLines.length, 4, `Expected 4 E2E lines, got ${e2eLines.length}:\n${e2eLines.join('\n')}`);
+      assert.ok(e2eLines[0].includes('🤖 Gemini 4 Neon (XHigh)') && e2eLines[0].endsWith('│ 📥 2'), `Line 0 mismatch: ${e2eLines[0]}`);
+      assert.ok(e2eLines[1].includes('🔀 feat/right-col') && e2eLines[1].endsWith('│ 🔄 3'), `Line 1 mismatch: ${e2eLines[1]}`);
+      assert.ok(e2eLines[2].includes('💾 ') && e2eLines[2].endsWith('│ 👥 1'), `Line 2 mismatch: ${e2eLines[2]}`);
+      assert.ok(e2eLines[3].includes('🚀 v1.5.22') && e2eLines[3].endsWith('│ 📄 4'), `Line 3 mismatch: ${e2eLines[3]}`);
+      const e2eCols = e2eLines.map(l => getDisplayWidth(l.slice(0, l.lastIndexOf('│'))));
+      assert.strictEqual(new Set(e2eCols).size, 1, `All 4 E2E right-column dividers must align at same column, got: ${JSON.stringify(e2eCols)}`);
+      assert.strictEqual(getDisplayWidth(e2eLines[0]), 134, '140-col terminal rightEdgeWidth must align to 134 cols');
+
+      // 10. E2E narrow window resize AFTER wide window cached (140 -> 45 cols):
+      // Horizontal lines must wrap and right column items must degrade below instead of disappearing!
+      const homeR30Narrow = makeTempHome({}, {
+        ui: {
+          language: 'zh-cn',
+          footer: {
+            labelStyle: 'text',
+            items: ['model-name', 'agent-profile', 'agent-state', 'mode', 'n', 'memory-usage', 'cli-version'],
+            rightItems: ['pending-input', 'background-tasks', 'subagents', 'artifacts', 'account-email'],
+            itemStyles: {
+              'model-name': 'emoji',
+              'agent-profile': 'emoji',
+              'agent-state': 'emoji',
+              'mode': 'emoji',
+              'memory-usage': 'emoji',
+              'cli-version': 'emoji',
+              'pending-input': 'emoji',
+              'background-tasks': 'emoji',
+              'subagents': 'emoji',
+              'artifacts': 'emoji',
+              'account-email': 'emoji'
+            }
+          }
+        }
+      });
+      try {
+        // First run wide (150 cols) to populate account_meta_cache.json with terminalWidth: 150
+        await runStatusline({
+          model: { display_name: 'Gemini 4 Neon (XHigh)' },
+          email: 'dev@example.com',
+          version: '1.5.22',
+          pending_input_count: 2,
+          task_count: 3,
+          subagents: [{ name: 'r1', status: 'running' }],
+          artifact_count: 4,
+          terminal_width: 150
+        }, homeR30Narrow);
+
+        // Now shrink window to ultra-narrow 42 cols!
+        const resNarrow = await runStatusline({
+          model: { display_name: 'Gemini 4 Neon (XHigh)' },
+          email: 'dev@example.com',
+          version: '1.5.22',
+          pending_input_count: 2,
+          task_count: 3,
+          subagents: [{ name: 'r1', status: 'running' }],
+          artifact_count: 4,
+          terminal_width: 42
+        }, homeR30Narrow);
+        assert.strictEqual(resNarrow.code, 0, `R30 Narrow E2E failed: ${resNarrow.stderr}`);
+        const narrowPlain = stripAnsi(resNarrow.stdout).replace(/\r\n/g, '\n').trimEnd();
+        const narrowLines = narrowPlain.split('\n');
+        assert.ok(narrowLines.length >= 4, `Narrow 42-col terminal must wrap left rows and stack right items below, got ${narrowLines.length} lines:\n${narrowPlain}`);
+        for (const nl of narrowLines) {
+          assert.ok(getDisplayWidth(nl) <= 42, `Every line in 42-col narrow terminal must stay <= 42 cols (got ${getDisplayWidth(nl)}): ${nl}`);
+        }
+        assert.ok(narrowPlain.includes('📥 2'), 'Right item pending-input must remain visible in narrow fallback');
+        assert.ok(narrowPlain.includes('🔄 3'), 'Right item background-tasks must remain visible in narrow fallback');
+        assert.ok(narrowPlain.includes('👥 1'), 'Right item subagents must remain visible in narrow fallback');
+        assert.ok(narrowPlain.includes('📄 4'), 'Right item artifacts must remain visible in narrow fallback');
+        assert.ok(narrowPlain.includes('📧 dev@example.com'), 'Right item account-email must remain visible in narrow fallback');
+      } finally {
+        try { rmSync(homeR30Narrow, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); } catch(e) {}
+      }
+
+      // 11. E2E right-only cache-hit-total with nf style activates needsCacheHitTotal across turns
+      const homeR30CacheNf = makeTempHome({}, {
+        ui: {
+          language: 'us',
+          footer: {
+            labelStyle: 'text',
+            items: ['model-name'],
+            rightItems: ['cache-hit-total', 'cache-hit-total-bar'],
+            itemStyles: {
+              'cache-hit-total': 'nf',
+              'cache-hit-total-bar': 'nf'
+            }
+          }
+        }
+      });
+      try {
+        const resT1 = await runStatusline({
+          conversation_id: 'r30-right-total-nf',
+          model: { display_name: 'Gemini 4 Neon' },
+          context_window: { context_window_size: 1000000, current_usage: { input_tokens: 100, cache_read_input_tokens: 900, cache_creation_input_tokens: 0 } },
+          terminal_width: 140
+        }, homeR30CacheNf);
+        assert.strictEqual(resT1.code, 0, resT1.stderr);
+        const lineT1 = stripAnsi(resT1.stdout).trimEnd();
+        assert.ok(lineT1.endsWith(`│ ${NERD_FONT_MAP['cache-hit-total']}  90.0% [█████████░]`), lineT1);
+
+        const resT2 = await runStatusline({
+          conversation_id: 'r30-right-total-nf',
+          model: { display_name: 'Gemini 4 Neon' },
+          context_window: { context_window_size: 1000000, current_usage: { input_tokens: 500, cache_read_input_tokens: 500, cache_creation_input_tokens: 0 } },
+          terminal_width: 140
+        }, homeR30CacheNf);
+        assert.strictEqual(resT2.code, 0, resT2.stderr);
+        const lineT2 = stripAnsi(resT2.stdout).trimEnd();
+        assert.ok(lineT2.endsWith(`│ ${NERD_FONT_MAP['cache-hit-total']}  70.0% [███████░░░]`), lineT2);
+      } finally {
+        try { rmSync(homeR30CacheNf, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); } catch(e) {}
+      }
+
+      console.log("✅ R30 right-aligned vertical column tests passed!");
+    } finally {
+      try { rmSync(homeR30, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); } catch(e) {}
+    }
+
+  console.log("\n🎉 All render-and-i18n.test.mjs (R8, R16-R30) tests passed successfully!");
+});

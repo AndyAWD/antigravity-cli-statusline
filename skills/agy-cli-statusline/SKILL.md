@@ -28,9 +28,9 @@ description: 設定 Antigravity 命令列介面（Command-Line Interface）（ag
 | 全域 | `~/.gemini/settings.json` | 中 |
 | 專案（條件性） | `<workspace>/.gemini/settings.json` | 若存在則覆寫 |
 
-- 語系存於 `ui.language`；全域標籤樣式為 `ui.footer.labelStyle`（`"text"` / `"emoji"` / `"nf"`）；指標順序為 `ui.footer.items`；個別覆寫為 `ui.footer.itemStyles`（未指定者預設文字）；預設採用 `standard` 渲染器。
-- 支援 24-bit 四階配色、相鄰容量長條圖自動合併（樣式衝突時拆分）、智慧換行與無位元組順序記號 UTF-8 寫入（見 [`references/technical-specs.md`](references/technical-specs.md)）。
-- 僅當 `ui.footer.items` 啟用 `plugin-update` 時，互動式 `agy` 啟動會檢查一次 GitHub Release（略過 `agy -p` 非互動模式），版本落後時於指定位置顯示兩行更新提示與 `agy plugin install` 指令；`plugin-version` 則僅顯示狀態列版本號，不觸發網路檢查或更新提醒。
+- 語系存於 `ui.language`，全域標籤樣式為 `ui.footer.labelStyle`（`"text"` / `"emoji"` / `"nf"`）。`ui.footer.items` 指定左側各列；`ui.footer.rightItems` 可指定單一右側垂直欄，豎線固定對齊。`ui.footer.itemStyles` 提供個別樣式覆寫（未指定者預設文字）；預設採用 `standard` 渲染器。
+- 支援 24-bit 四階配色、相鄰容量長條圖自動合併（樣式衝突時拆分）、智慧換行、右側對齊垂直欄與無位元組順序記號 UTF-8 寫入（見 [`references/technical-specs.md`](references/technical-specs.md)）。
+- 僅當 `ui.footer.items` 或 `ui.footer.rightItems` 啟用 `plugin-update` 時，互動式 `agy` 啟動會檢查一次 GitHub Release（略過 `agy -p` 非互動模式），版本落後時於指定位置顯示兩行更新提示與 `agy plugin install` 指令；`plugin-version` 則僅顯示狀態列版本號，不觸發網路檢查或更新提醒。
 
 ## 🌐 語言鎖定規則（Locale Locking — 全域強制）
 
@@ -74,7 +74,7 @@ description: 設定 Antigravity 命令列介面（Command-Line Interface）（ag
    - 表格下方可附帶一句鎖定語系的簡短備援提示（如「若未跳出選單，請直接輸入排序或告知繼續」），避免偶發未觸發選單時使用者卡住。
 2. **同一回合立即呼叫單行 `ask_question`（不可省略或延後到下一回合）**：
    - 從 `<SKILL_DIR>/resources/prompts.json` 讀取 `step4_order_question.<lang>` 直接傳入 `ask_question`。
-   - 輸入規則：純數字或 `t` 前綴為文字、`e` 前綴為 Emoji、`nf` 前綴為 Nerd Font、`n` 為換行、大小寫不分、未填指標不顯示。取得排序輸入 `order`。
+   - 輸入規則：純數字或 `t` 前綴為文字、`e` 前綴為 Emoji、`nf` 前綴為 Nerd Font、`n` 為換行；獨立的 `r` 後為單一右欄（例：`e1, n, nf2, r, e3, e4`）。可用 `r` 開頭只顯示右欄；重複的 `r` 不會新增欄位。大小寫不分，未填指標不顯示。取得排序輸入 `order`。
 
 ### 步驟 5：執行配置腳本
 
