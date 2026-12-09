@@ -204,7 +204,7 @@ In Step 4 of the CLI wizard (or via the order import/export box in Antigravity 2
 - **Style Prefixes**:
   - **Text label style (`text`, default)**: Plain numbers (e.g., `1`), `t` prefix (e.g., `t1`), or plain English IDs (`quota`, `t:quota`) format as localized text labels with colons (e.g., `5-hr Available: 88%`).
   - **Emoji icon style (`emoji`)**: Use an `e` prefix (e.g., `e1`, `e:quota`, case-insensitive) to replace text labels with the indicator's Emoji icon and a single space (e.g., `🔋 88%`), while keeping status values localized.
-  - **Nerd Font icon style (`nf`)**: Use an `nf` prefix (e.g., `nf1`, `nf:quota`, case-insensitive; requires a Nerd Font in your terminal or desktop environment) to replace text labels with compact Nerd Font glyphs and a single space, while keeping status values localized.
+  - **Nerd Font icon style (`nf`)**: Use an `nf` prefix (e.g., `nf1`, `nf:quota`, case-insensitive; CLI requires a Nerd Font in your terminal and uses two spaces to preserve visual gap with proportional glyphs, while Antigravity 2.0 renders built-in inline vector SVGs without font dependencies) to replace text labels with compact Nerd Font icons, while keeping status values localized.
   - **Mix & Match**: Items can be styled independently (e.g., `e1, 15, nf:git-branch, 30`); unformatted items default to text style.
 - **Percentage Bar Graph Merging & Separation**:
   - For the six indicator pairs (`quota` `6`+`7`, `quota-weekly` `10`+`11`, `context-used` `16`+`17`, `token-count` `18`+`19`, `cache-hit` `20`+`21`, `cache-hit-total` `22`+`23`), placing a numeric indicator **adjacent** to its corresponding bar graph (e.g., `6,7`) with matching styles automatically merges them under a single label and progress bar.
