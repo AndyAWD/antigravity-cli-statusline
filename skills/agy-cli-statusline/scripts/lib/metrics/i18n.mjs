@@ -63,16 +63,17 @@ export function formatActiveModelDisplay(m, normLang, style = 'text') {
     ? (NERD_FONT_MAP['active-model'] || '\uF0D0')
     : (EMOJI_MAP['active-model'] || '🪄');
   const iconPrefix = `${WHITE}${iconGlyph}${RESET}`;
+  const iconGap = style === 'nf' ? '  ' : ' ';
 
   if (!isOrchestrator) {
     return isIconStyle
-      ? `${iconPrefix} ${RED}${BOLD}${t.off}${RESET}`
+      ? `${iconPrefix}${iconGap}${RED}${BOLD}${t.off}${RESET}`
       : `${WHITE}${t.prefix}${RESET} ${RED}${BOLD}${t.off}${RESET}`;
   }
 
   if (!modelName) {
     return isIconStyle
-      ? `${iconPrefix} ${GRAY}${BOLD}${t.pending}${RESET}`
+      ? `${iconPrefix}${iconGap}${GRAY}${BOLD}${t.pending}${RESET}`
       : `${WHITE}${t.prefix}${RESET} ${GRAY}${BOLD}${t.pending}${RESET}`;
   }
 
@@ -82,12 +83,12 @@ export function formatActiveModelDisplay(m, normLang, style = 'text') {
     const roleWord = t[role];
     const roleColor = getActiveModelRoleColor(role);
     return isIconStyle
-      ? `${iconPrefix} ${roleColor}${BOLD}${roleWord}${RESET} ${GRAY}→${RESET} ${modelPart}`
+      ? `${iconPrefix}${iconGap}${roleColor}${BOLD}${roleWord}${RESET} ${GRAY}→${RESET} ${modelPart}`
       : `${roleColor}${BOLD}${roleWord}${RESET}${WHITE}:${RESET} ${modelPart}`;
   }
 
   return isIconStyle
-    ? `${iconPrefix} ${modelPart}`
+    ? `${iconPrefix}${iconGap}${modelPart}`
     : `${WHITE}${t.prefix}${RESET} ${modelPart}`;
 }
 
@@ -328,6 +329,7 @@ export function buildI18nDict(lang, m, labelStyle = 'text', itemStyles = undefin
 
   const buildIconDict = (iconMap, styleName) => {
     const out = {};
+    const iconGap = styleName === 'nf' ? '  ' : ' ';
     for (const [key, val] of Object.entries(baseDict)) {
       if (key === 'active-model') {
         out[key] = formatActiveModelDisplay(m, normLang, styleName);
@@ -338,7 +340,7 @@ export function buildI18nDict(lang, m, labelStyle = 'text', itemStyles = undefin
           const cur = formatVersionTag(pluginUpdateCurrentTag) || String(pluginUpdateCurrentTag || '');
           const lat = formatVersionTag(pluginUpdateLatestTag) || String(pluginUpdateLatestTag || '');
           out[key] = [
-            `${YELLOW}${BOLD}${iconMap['plugin-update']} ${cur} → ${lat}${RESET}`,
+            `${YELLOW}${BOLD}${iconMap['plugin-update']}${iconGap}${cur} → ${lat}${RESET}`,
             pluginUpdateLines[1]
           ].join('\n');
         } else {
@@ -351,7 +353,18 @@ export function buildI18nDict(lang, m, labelStyle = 'text', itemStyles = undefin
         const afterWhite = val.slice(WHITE.length);
         const colonIdx = afterWhite.indexOf(':');
         if (colonIdx !== -1) {
-          out[key] = `${WHITE}${icon}${afterWhite.slice(colonIdx + 1)}`;
+          const rest = afterWhite.slice(colonIdx + 1);
+          if (styleName === 'nf') {
+            if (rest.startsWith(' ')) {
+              out[key] = `${WHITE}${icon} ${rest}`;
+            } else if (rest.startsWith(`${RESET} `)) {
+              out[key] = `${WHITE}${icon}${RESET}  ${rest.slice(RESET.length + 1)}`;
+            } else {
+              out[key] = `${WHITE}${icon}  ${rest}`;
+            }
+          } else {
+            out[key] = `${WHITE}${icon}${rest}`;
+          }
           continue;
         }
       }
