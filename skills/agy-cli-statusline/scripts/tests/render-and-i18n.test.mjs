@@ -108,6 +108,49 @@ test('CLI pure-right startup uses the 55-column width persisted by its live pred
   }
 });
 
+test('pure-right layout on narrow terminal keeps vertical alignment whenever right column fits canvas', () => {
+  const dict = {
+    'pending-input': '待處理輸入: 2',
+    'background-tasks': '背景任務: 1',
+    'quota+bar': '剩餘額度: 100% [██████████]'
+  };
+  const leftW = resolveTerminalWidth({ terminal_width: 60 }, {});
+  const canvasW = resolveRightEdgeWidth({ terminal_width: 60 }, {});
+  const lines = renderStatusLine(
+    [],
+    dict,
+    leftW,
+    'Gemini',
+    undefined,
+    'text',
+    [],
+    ['pending-input', 'background-tasks', 'quota', 'quota-bar'],
+    canvasW
+  ).map(stripAnsi);
+  assert.strictEqual(lines.length, 3);
+  const dividerCols = lines.map(l => getDisplayWidth(l.slice(0, l.lastIndexOf('│'))));
+  assert.strictEqual(new Set(dividerCols).size, 1, `All pure-right rows must align │, got ${JSON.stringify(dividerCols)}`);
+  assert.strictEqual(getDisplayWidth(lines[2]), canvasW);
+  assert.ok(lines[0].endsWith('│ 待處理輸入: 2'));
+  assert.ok(lines[1].endsWith('│ 背景任務: 1'));
+  assert.ok(lines[2].endsWith('│ 剩餘額度: 100% [██████████]'));
+
+  // Ultra-narrow canvas smaller than rightBlockWidth still degrades safely without negative padding
+  const ultraNarrow = renderStatusLine(
+    [],
+    dict,
+    20,
+    'Gemini',
+    undefined,
+    'text',
+    [],
+    ['pending-input', 'quota', 'quota-bar'],
+    20
+  ).map(stripAnsi);
+  assert.ok(ultraNarrow.some(l => l.includes('待處理輸入: 2')));
+  assert.ok(ultraNarrow.some(l => l.includes('剩餘額度: 100% [██████████]')));
+});
+
 test('R8, R16-R30 render, i18n, right column, Nerd Font mix, and cache-hit-total gating suite', async () => {
   console.log("=== Running render-and-i18n.test.mjs (R8, R16-R30) ===");
     // ----------------------------------------------------

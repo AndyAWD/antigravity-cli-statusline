@@ -1208,10 +1208,13 @@ function renderMonitorView(root, snap, t) {
       rightItems, itemStyles, labelStyle, snap.registry.adjacentPairs, snap.renderedItems
     );
     const hasRightColumn = rightCells.length > 0;
-    if (hasRightColumn) {
-      container.classList.add('monitor-cards-main');
-    }
-    for (const row of rows) {
+    const leftCardRows = (Array.isArray(snap.layout.items) && snap.layout.items.some(x => x !== 'n' && x !== 'newline'))
+      ? itemsToRows(snap.layout.items)
+      : [];
+    while (leftCardRows.length > 0 && leftCardRows[0].length === 0) leftCardRows.shift();
+    while (leftCardRows.length > 0 && leftCardRows[leftCardRows.length - 1].length === 0) leftCardRows.pop();
+
+    for (const row of leftCardRows) {
       if (row.length === 0) {
         const spacer = el('div');
         spacer.style.height = '6px';
@@ -1240,15 +1243,23 @@ function renderMonitorView(root, snap, t) {
         const card = buildMetricCardElement(rCell.group, snap);
         if (card) rightCardsList.appendChild(card);
       }
-      const rightPanel = el('aside', { className: 'monitor-cards-right' }, [
+      const hasLeftCards = container.childNodes.length > 0;
+      const rightPanel = el('aside', {
+        className: hasLeftCards ? 'monitor-cards-right' : 'monitor-cards-right is-right-only'
+      }, [
         el('div', { className: 'monitor-cards-right-header', textContent: t.rightColTitle }),
         rightCardsList
       ]);
-      const splitWrap = el('div', { className: 'monitor-cards-split' }, [
-        container,
-        rightPanel
-      ]);
-      root.appendChild(splitWrap);
+      if (hasLeftCards) {
+        container.classList.add('monitor-cards-main');
+        const splitWrap = el('div', { className: 'monitor-cards-split' }, [
+          container,
+          rightPanel
+        ]);
+        root.appendChild(splitWrap);
+      } else {
+        root.appendChild(rightPanel);
+      }
     } else {
       root.appendChild(container);
     }

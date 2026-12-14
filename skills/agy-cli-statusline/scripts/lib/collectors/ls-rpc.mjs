@@ -2,6 +2,7 @@ import { promises as fsPromises } from 'node:fs';
 import http from 'node:http';
 import https from 'node:https';
 import path from 'node:path';
+import { readJsonSafeAsync } from '../core/fs-utils.mjs';
 import { isDifferentAccount, normalizeModelName, sanitizeConversationId } from '../core/normalize.mjs';
 import { sanitizeConversationTitle } from '../renderers/ansi.mjs';
 import { inferModelPoolsFromModels, mergeQuotaBuckets, parseModelPools, parsePositiveResetMs } from './quota.mjs';
@@ -860,6 +861,97 @@ export function requestConversation(port, csrfToken, conversationId, host = '127
     }
     return sendConversationRpcOnce(host, port, csrfToken, conversationId, !preferHttps);
   });
+}
+
+function isPidAlive(pid) {
+  const num = Number(pid);
+  if (!Number.isInteger(num) || num <= 0) return false;
+  try {
+    process.kill(num, 0);
+    return true;
+  } catch (err) {
+    return err?.code === 'EPERM';
+  }
+}
+
+/**
+ * 唯讀掃描本機 Antigravity daemon 目錄（如 ~/.gemini/antigravity/daemon 或 ~/.gemini/antigravity-cli/daemon），
+ * 依存活 PID、hub 優先與最新修改時間排序，回傳可供 Language Server RPC 使用的候選端點。
+ * @param {string} daemonDir
+ * @param {{ source?: string, isAppOnly?: boolean, maxRecords?: number }} [options={}]
+ * @returns {Promise<Array<{ lsAddr: string, csrfToken: string, preferHttps: boolean, source: string, isAppOnly: boolean }>>}
+ */
+export async function discoverDaemonCandidatesAsync(daemonDir, options = {}) {
+  if (!daemonDir || typeof daemonDir !== 'string') return [];
+  const source = typeof options?.source === 'string' && options.source ? options.source : 'app_daemon';
+  const isAppOnly = options?.isAppOnly !== undefined ? Boolean(options.isAppOnly) : source === 'app_daemon';
+  const maxRecords = Number.isInteger(options?.maxRecords) && options.maxRecords > 0 ? options.maxRecords : 4;
+
+  let entries;
+  try {
+    entries = await fsPromises.readdir(daemonDir);
+  } catch (_) {
+    return [];
+  }
+
+  const jsonFiles = entries.filter(f => typeof f === 'string' && f.toLowerCase().endsWith('.json'));
+  if (jsonFiles.length === 0) return [];
+
+  const parsedRecords = (await Promise.all(jsonFiles.map(async (file) => {
+    const fullPath = path.join(daemonDir, file);
+    const [data, st] = await Promise.all([
+      readJsonSafeAsync(fullPath),
+      fsPromises.stat(fullPath).catch(() => null)
+    ]);
+    if (!data || typeof data !== 'object' || Array.isArray(data)) return null;
+    const csrfToken = typeof data.csrfToken === 'string' ? data.csrfToken.trim() : '';
+    const httpPort = Number(data.httpPort);
+    const httpsPort = Number(data.httpsPort);
+    const validHttp = Number.isInteger(httpPort) && httpPort > 0 && httpPort <= 65535 ? httpPort : 0;
+    const validHttps = Number.isInteger(httpsPort) && httpsPort > 0 && httpsPort <= 65535 ? httpsPort : 0;
+    if (!csrfToken || (!validHttp && !validHttps)) return null;
+
+    return {
+      file,
+      csrfToken,
+      httpPort: validHttp,
+      httpsPort: validHttps,
+      alive: isPidAlive(data.pid),
+      isHub: /^hub_\d+\.json$/i.test(file),
+      mtimeMs: (st && Number.isFinite(st.mtimeMs)) ? st.mtimeMs : 0
+    };
+  }))).filter(Boolean);
+
+  parsedRecords.sort((a, b) => {
+    const aliveDiff = (b.alive ? 1 : 0) - (a.alive ? 1 : 0);
+    if (aliveDiff !== 0) return aliveDiff;
+    const hubDiff = (b.isHub ? 1 : 0) - (a.isHub ? 1 : 0);
+    if (hubDiff !== 0) return hubDiff;
+    return b.mtimeMs - a.mtimeMs;
+  });
+
+  const out = [];
+  for (const rec of parsedRecords.slice(0, maxRecords)) {
+    if (rec.httpPort > 0) {
+      out.push({
+        lsAddr: `127.0.0.1:${rec.httpPort}`,
+        csrfToken: rec.csrfToken,
+        preferHttps: false,
+        source,
+        isAppOnly
+      });
+    }
+    if (rec.httpsPort > 0 && rec.httpsPort !== rec.httpPort) {
+      out.push({
+        lsAddr: `127.0.0.1:${rec.httpsPort}`,
+        csrfToken: rec.csrfToken,
+        preferHttps: true,
+        source,
+        isAppOnly
+      });
+    }
+  }
+  return out;
 }
 
 export { inferModelPoolsFromModels, parseModelPools };

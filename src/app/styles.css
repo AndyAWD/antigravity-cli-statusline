@@ -395,6 +395,15 @@ body {
   height: 12px;
 }
 
+.monitor-cards-right.is-right-only {
+  width: 100%;
+  max-width: none;
+  border-left: none;
+  border-top: none;
+  padding-left: 0;
+  padding-top: 0;
+}
+
 @media (max-width: 640px) {
   .monitor-cards-split {
     flex-direction: column;
@@ -411,6 +420,10 @@ body {
     display: grid;
     grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
     gap: 8px;
+  }
+  .monitor-cards-right-spacer {
+    grid-column: 1 / -1;
+    height: 4px;
   }
 }
 

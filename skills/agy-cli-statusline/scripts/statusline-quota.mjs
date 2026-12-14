@@ -793,7 +793,7 @@ async function main() {
     const defaultContextFallback = { totalInput: 0, contextSize: 1048576, effectiveTokenCeiling: DEFAULT_COMPACTION_THRESHOLD, usedPctNum: 0, cacheHitRatePct: null, cacheHitTotalRatePct: null };
     const contextInfo = needsContext
       ? await withTimeout(
-          calculateContextUsageAsync(effectiveMeta, conversationId, settings, cache, {
+          calculateContextUsageAsync(effectiveMeta, conversationId, settings, effectiveCache, {
             allowTranscriptFallback: needsCacheHitRate,
             includeCumulativeCacheHit: needsCacheHitTotal
           }),

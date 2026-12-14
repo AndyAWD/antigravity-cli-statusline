@@ -26,7 +26,11 @@ import { manageAccountMetaCacheAsync } from '../lib/collectors/account.mjs';
 import {
   normalizeUsageSnapshot,
   extractMetaCurrentUsage,
-  computeCacheHitRatePure
+  computeCacheHitRatePure,
+  isAlignedUsedPctCliVersion,
+  inferCeilingFromAlignedUsedPct,
+  readFallbackPluginModelLimitsAsync,
+  resolveContextMetricsPure
 } from '../lib/collectors/context.mjs';
 import {
   EXPIRED_RESET_GRACE_MS,
@@ -1558,7 +1562,7 @@ writeFileSync(p, JSON.stringify(next, null, 2), 'utf8');
     }
     console.log("  -> Subtest 8 passed: AGY_TOKEN_CEILING & AGY_CLI_AUTO_COMPACT_OVERRIDE overrides verified.");
 
-    // (9) Layer 3 動態模型目錄對照 (GetAvailableModels 快取) 與 /model 即時切換（含僅設定 token-count 且 meta.model.id === display_name）
+    // (9) Layer 4 動態模型目錄對照 (GetAvailableModels 快取) 與 /model 即時切換（含僅設定 token-count 且 meta.model.id === display_name）
     const catalogLimits = {
       gemini4argonmedium: { limit: 512000, maxTokens: 1048576, slug: 'gemini-4-argon-medium', displayName: 'Gemini 4 Argon (Medium)' },
       gemini4carbon: { limit: 512000, maxTokens: 1048576, slug: 'gemini-4-carbon-disabled', displayName: 'Gemini 4 Carbon' },
@@ -1613,7 +1617,7 @@ writeFileSync(p, JSON.stringify(next, null, 2), 'utf8');
     } finally {
       try { rmSync(homeR33_Catalog, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); } catch (_) {}
     }
-    console.log("  -> Subtest 9 passed: Layer 3 dynamic modelLimits catalog lookup (with token-count-only footer and /model switching) verified.");
+    console.log("  -> Subtest 9 passed: Layer 4 dynamic modelLimits catalog lookup (with token-count-only footer and /model switching) verified.");
 
     // (10) Layer 2 對話執行期 maxContextTokens（區分 Claude 256k vs 840k）、切換模型失效防護與 E2E LS 背景同步
     const homeR33_Runtime = makeTempHome({
@@ -1779,7 +1783,253 @@ writeFileSync(p, JSON.stringify(next, null, 2), 'utf8');
       try { rmSync(homeR33_E2E, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); } catch (_) {}
     }
 
-    console.log("✅ Test R33 passed! (4-layer dynamic ceiling resolution, per-model/per-conversation step-up, modelLimits catalog, runtime maxContextTokens, and overrides all verified)");
+    // (11) Antigravity CLI >= 1.5.30 used_percentage 自動壓縮上限反推（exact / approx）、版本門檻與跨輪 ctx 防污
+    assert.strictEqual(isAlignedUsedPctCliVersion(''), false);
+    assert.strictEqual(isAlignedUsedPctCliVersion(undefined), false);
+    assert.strictEqual(isAlignedUsedPctCliVersion('1.5.29'), false);
+    assert.strictEqual(isAlignedUsedPctCliVersion('1.5.30-beta.1'), false);
+    assert.strictEqual(isAlignedUsedPctCliVersion('1.5.30'), true);
+    assert.strictEqual(isAlignedUsedPctCliVersion('v1.5.30'), true);
+    assert.strictEqual(isAlignedUsedPctCliVersion('1.5.31'), true);
+    assert.strictEqual(isAlignedUsedPctCliVersion('2.0.0'), true);
+
+    // 實測 Neon agy 1.5.30 IEEE-754 全精度反推
+    assert.deepStrictEqual(
+      inferCeilingFromAlignedUsedPct({ totalInput: 163565, usedPctNum: 31.9462890625, contextSize: 1048576, cliVersion: '1.5.30' }),
+      { ceiling: 512000, confidence: 'exact' }
+    );
+    assert.deepStrictEqual(
+      inferCeilingFromAlignedUsedPct({ totalInput: 130242, usedPctNum: 25.437890624999998, contextSize: 1048576, cliVersion: '1.5.30' }),
+      { ceiling: 512000, confidence: 'exact' }
+    );
+    // 支援其他動態伺服器上限（700k / 128k / 1048576）
+    assert.deepStrictEqual(
+      inferCeilingFromAlignedUsedPct({ totalInput: 140000, usedPctNum: (140000 / 700000) * 100, contextSize: 1048576, cliVersion: '1.5.30' }),
+      { ceiling: 700000, confidence: 'exact' }
+    );
+    assert.deepStrictEqual(
+      inferCeilingFromAlignedUsedPct({ totalInput: 334956, usedPctNum: (334956 / 1048576) * 100, contextSize: 1048576, cliVersion: '1.5.30' }),
+      { ceiling: 1048576, confidence: 'exact' }
+    );
+    // agy < 1.5.30（舊版 1M 口徑）不可反推
+    assert.strictEqual(
+      inferCeilingFromAlignedUsedPct({ totalInput: 334956, usedPctNum: 31.943893432617188, contextSize: 1048576, cliVersion: '1.5.29' }),
+      null
+    );
+    // 觸頂 100% clamp 或超出視窗異常資料不可反推
+    assert.strictEqual(
+      inferCeilingFromAlignedUsedPct({ totalInput: 550000, usedPctNum: 100, contextSize: 1048576, cliVersion: '1.5.30' }),
+      null
+    );
+    assert.strictEqual(
+      inferCeilingFromAlignedUsedPct({ totalInput: 200000, usedPctNum: 10, contextSize: 1048576, cliVersion: '1.5.30' }),
+      null
+    );
+    // 四捨五入 1 位小數僅達 approx 信心
+    assert.deepStrictEqual(
+      inferCeilingFromAlignedUsedPct({ totalInput: 163565, usedPctNum: 31.9, contextSize: 1048576, cliVersion: '1.5.30' }),
+      { ceiling: 513000, confidence: 'approx' }
+    );
+
+    // 優先序檢驗：Layer 1 > Layer 2 > Layer 3 (exact) > Layer 4 (catalog) > Layer 5 (approx) > Layer 6 (256k)
+    const exactOverrideStaleCatalog = resolveContextMetricsPure({
+      totalInput: 160000,
+      contextSize: 1048576,
+      usedPctNum: (160000 / 800000) * 100,
+      cliVersion: '1.5.30',
+      modelKeys: ['gemini4neonxhigh'],
+      catalogEntry: { limit: 512000, maxTokens: 1048576 }
+    });
+    assert.strictEqual(exactOverrideStaleCatalog.effectiveTokenCeiling, 800000, 'Layer 3 exact 1.5.30+ used_percentage inference must supersede stale Layer 4 catalog limit');
+
+    const explicitBeatsExact = resolveContextMetricsPure({
+      totalInput: 160000,
+      contextSize: 1048576,
+      usedPctNum: (160000 / 800000) * 100,
+      cliVersion: '1.5.30',
+      settings: { ui: { footer: { tokenCeiling: '400k' } } },
+      modelKeys: ['gemini4neonxhigh'],
+      catalogEntry: { limit: 512000, maxTokens: 1048576 }
+    });
+    assert.strictEqual(explicitBeatsExact.effectiveTokenCeiling, 400000, 'Layer 1 explicit tokenCeiling must beat Layer 3 inference');
+
+    const runtimeBeatsExact = resolveContextMetricsPure({
+      totalInput: 160000,
+      contextSize: 1048576,
+      usedPctNum: (160000 / 800000) * 100,
+      cliVersion: '1.5.30',
+      modelKeys: ['gemini4neonxhigh'],
+      runtimeMaxContextTokens: 640000,
+      runtimeModelKeys: ['Gemini 4 Neon (XHigh)'],
+      catalogEntry: { limit: 512000, maxTokens: 1048576 }
+    });
+    assert.strictEqual(runtimeBeatsExact.effectiveTokenCeiling, 640000, 'Layer 2 runtime maxContextTokens must beat Layer 3 inference');
+
+    const catalogBeatsApprox = resolveContextMetricsPure({
+      totalInput: 163565,
+      contextSize: 1048576,
+      usedPctNum: 31.9,
+      cliVersion: '1.5.30',
+      modelKeys: ['gemini4neonxhigh'],
+      catalogEntry: { limit: 512000, maxTokens: 1048576 }
+    });
+    assert.strictEqual(catalogBeatsApprox.effectiveTokenCeiling, 512000, 'Layer 4 catalog limit must beat Layer 5 approx inference');
+
+    const approxBeatsDefault256k = resolveContextMetricsPure({
+      totalInput: 163565,
+      contextSize: 1048576,
+      usedPctNum: 31.9,
+      cliVersion: '1.5.30',
+      modelKeys: ['gemini4neonxhigh'],
+      catalogEntry: null
+    });
+    assert.strictEqual(approxBeatsDefault256k.effectiveTokenCeiling, 513000, 'Layer 5 approx inference must beat Layer 6 256k fallback');
+
+    // 跨輪 ctx 防污：1.5.29 舊對話被 1.5.30 恢復（idle 0 tokens）不得誤把 1M 舊百分比反推成 1M
+    const homeR33_Aligned = makeTempHome({}, {
+      ui: { language: 'zh-tw', footer: { items: ['context-used', 'token-count'] } }
+    });
+    try {
+      const legacyConvId = 'conv-r33-legacy-1529';
+      writeFileSync(join(homeR33_Aligned, '.gemini', 'tmp', `ctx_${legacyConvId}.json`), JSON.stringify({
+        total_input_tokens: 204709,
+        total_output_tokens: 65463,
+        used_percentage: 19.522571563720703,
+        context_window_size: 1048576
+      }), 'utf8');
+      const legacyRestored = await withHomeEnv(homeR33_Aligned, () => calculateContextUsageAsync(
+        {
+          version: '1.5.30',
+          conversation_id: legacyConvId,
+          model: { id: 'Gemini 4 Neon (XHigh)', display_name: 'Gemini 4 Neon (XHigh)' },
+          context_window: { total_input_tokens: 0, total_output_tokens: 0 }
+        },
+        legacyConvId,
+        {},
+        { modelLimits: { gemini4neonxhigh: { limit: 512000, maxTokens: 1048576 } } }
+      ));
+      assert.strictEqual(legacyRestored.effectiveTokenCeiling, 512000, 'Legacy pre-1.5.30 ctx cache without used_percentage_version must not infer 1M');
+
+      // 1.5.30 寫入後，同模型 idle 保留反推 512k；切換模型至 Claude 時不得沿用 Neon 的 used_percentage 反推
+      const alignedConvId = 'conv-r33-aligned-1530';
+      const alignedTurn1 = await withHomeEnv(homeR33_Aligned, () => calculateContextUsageAsync(
+        {
+          version: '1.5.30',
+          conversation_id: alignedConvId,
+          model: { id: 'Gemini 4 Neon (XHigh)', display_name: 'Gemini 4 Neon (XHigh)' },
+          context_window: { total_input_tokens: 163565, total_output_tokens: 1000, used_percentage: 31.9462890625, context_window_size: 1048576 }
+        },
+        alignedConvId
+      ));
+      assert.strictEqual(alignedTurn1.effectiveTokenCeiling, 512000);
+
+      const alignedIdleSame = await withHomeEnv(homeR33_Aligned, () => calculateContextUsageAsync(
+        {
+          version: '1.5.30',
+          conversation_id: alignedConvId,
+          model: { id: 'Gemini 4 Neon (XHigh)', display_name: 'Gemini 4 Neon (XHigh)' },
+          context_window: { total_input_tokens: 0, total_output_tokens: 0 }
+        },
+        alignedConvId
+      ));
+      assert.strictEqual(alignedIdleSame.effectiveTokenCeiling, 512000, 'Same-model idle turn must keep 1.5.30 inferred ceiling');
+
+      const alignedIdleSwitched = await withHomeEnv(homeR33_Aligned, () => calculateContextUsageAsync(
+        {
+          version: '1.5.30',
+          conversation_id: alignedConvId,
+          model: { id: 'Claude Opus 5.5 (Medium)', display_name: 'Claude Opus 5.5 (Medium)' },
+          context_window: { total_input_tokens: 0, total_output_tokens: 0 }
+        },
+        alignedConvId,
+        {},
+        { modelLimits: { claudeopus55medium: { limit: 256000, maxTokens: 1000000 } } }
+      ));
+      assert.strictEqual(alignedIdleSwitched.effectiveTokenCeiling, 256000, 'Switched-model idle turn must not reuse previous model used_percentage inference');
+
+      // E2E 無快取與無 LS 時，agy 1.5.30 Neon 直接精準呈現 31.9% 與 163.6k / 512.0k
+      const resE2eAligned = await runStatusline({
+        version: '1.5.30',
+        conversation_id: 'conv-r33-e2e-aligned',
+        model: { id: 'Gemini 4 Neon (XHigh)', display_name: 'Gemini 4 Neon (XHigh)' },
+        context_window: { total_input_tokens: 163565, total_output_tokens: 2000, used_percentage: 31.9462890625, context_window_size: 1048576 },
+        terminal_width: 140
+      }, homeR33_Aligned);
+      assert.strictEqual(resE2eAligned.code, 0);
+      const plainAligned = stripAnsi(resE2eAligned.stdout);
+      assert.ok(plainAligned.includes('31.9%'), `E2E 1.5.30 Neon must show 31.9%, got: "${plainAligned.trim()}"`);
+      assert.ok(plainAligned.includes('163.6k / 512.0k'), `E2E 1.5.30 Neon must infer 512.0k without cache, got: "${plainAligned.trim()}"`);
+    } finally {
+      try { rmSync(homeR33_Aligned, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); } catch (_) {}
+    }
+    console.log("  -> Subtest 11 passed: agy >= 1.5.30 used_percentage ceiling inference, precedence, and cross-turn safety verified.");
+
+    // (12) plugin_data/quota_cache.json 唯讀 modelLimits 退讓（擇新合併與帳號隔離）
+    const homeR33_PluginFallback = makeTempHome({
+      email: 'me@example.com',
+      updatedAt: Date.now(),
+      modelLimits: {}
+    }, {
+      ui: { language: 'zh-tw', footer: { items: ['token-count'] } }
+    });
+    try {
+      const appPluginDir = join(homeR33_PluginFallback, '.gemini', 'antigravity', 'plugin_data', 'antigravity-cli-statusline');
+      const cliPluginDir = join(homeR33_PluginFallback, '.gemini', 'antigravity-cli', 'plugin_data', 'antigravity-cli-statusline');
+      mkdirSync(appPluginDir, { recursive: true });
+      mkdirSync(cliPluginDir, { recursive: true });
+
+      // 舊檔 (CLI plugin_data): Neon = 256k；新檔 (App plugin_data): Neon = 512k（同帳號）
+      writeFileSync(join(cliPluginDir, 'quota_cache.json'), JSON.stringify({
+        email: 'me@example.com',
+        modelLimitsUpdatedAt: 1000,
+        modelLimits: {
+          gemini4neonxhigh: { limit: 256000, maxTokens: 1048576, displayName: 'Gemini 4 Neon (XHigh)' },
+          clionlymodel: { limit: 300000, maxTokens: 1048576 }
+        }
+      }), 'utf8');
+      writeFileSync(join(appPluginDir, 'quota_cache.json'), JSON.stringify({
+        email: 'me@example.com',
+        modelLimitsUpdatedAt: 2000,
+        modelLimits: {
+          gemini4neonxhigh: { limit: 512000, maxTokens: 1048576, displayName: 'Gemini 4 Neon (XHigh)' }
+        }
+      }), 'utf8');
+
+      const mergedPluginLimits = await readFallbackPluginModelLimitsAsync(homeR33_PluginFallback, 'me@example.com');
+      assert.strictEqual(mergedPluginLimits.gemini4neonxhigh?.limit, 512000, 'Newer plugin_data quota_cache must win on overlapping modelLimits');
+      assert.strictEqual(mergedPluginLimits.clionlymodel?.limit, 300000, 'Non-overlapping entries from older plugin_data must be preserved');
+
+      // E2E 第 0 輪（無 token 且 real_quota_cache.json modelLimits 為空）仍透過 plugin_data 退讓顯示 0 / 512.0k
+      const resTurn0Fallback = await runStatusline({
+        version: '1.5.29',
+        email: 'me@example.com',
+        conversation_id: 'conv-r33-plugin-fallback-turn0',
+        model: { id: 'Gemini 4 Neon (XHigh)', display_name: 'Gemini 4 Neon (XHigh)' },
+        context_window: { total_input_tokens: 0, context_window_size: 1048576 },
+        terminal_width: 120
+      }, homeR33_PluginFallback);
+      assert.strictEqual(resTurn0Fallback.code, 0);
+      assert.ok(stripAnsi(resTurn0Fallback.stdout).includes('0 / 512.0k'), `Turn 0 Neon must resolve 512.0k from plugin_data fallback! Got: "${stripAnsi(resTurn0Fallback.stdout).trim()}"`);
+
+      // 異帳號隔離：切換至 other@example.com 時不得讀取 me@example.com 的 plugin_data modelLimits
+      const otherAccountLimits = await readFallbackPluginModelLimitsAsync(homeR33_PluginFallback, 'other@example.com');
+      assert.deepStrictEqual(otherAccountLimits, {}, 'Different-account plugin_data modelLimits must be ignored');
+      const resOtherAccount = await runStatusline({
+        version: '1.5.29',
+        email: 'other@example.com',
+        conversation_id: 'conv-r33-plugin-fallback-other',
+        model: { id: 'Gemini 4 Neon (XHigh)', display_name: 'Gemini 4 Neon (XHigh)' },
+        context_window: { total_input_tokens: 0, context_window_size: 1048576 },
+        terminal_width: 120
+      }, homeR33_PluginFallback);
+      assert.strictEqual(resOtherAccount.code, 0);
+      assert.ok(stripAnsi(resOtherAccount.stdout).includes('0 / 256.0k'), `Different-account session must ignore other user's plugin_data fallback! Got: "${stripAnsi(resOtherAccount.stdout).trim()}"`);
+    } finally {
+      try { rmSync(homeR33_PluginFallback, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); } catch (_) {}
+    }
+    console.log("  -> Subtest 12 passed: plugin_data/quota_cache.json read-only modelLimits fallback and account isolation verified.");
+
+    console.log("✅ Test R33 passed! (6-layer dynamic ceiling resolution, per-model/per-conversation step-up, modelLimits catalog, runtime maxContextTokens, agy >= 1.5.30 inference, plugin_data fallback, and overrides all verified)");
 
     // =========================================================================
     // Test Case R35: Orchestrator / Future Model Pool Mapping, Live Countdown Recalculation, and Expired Window Normalization

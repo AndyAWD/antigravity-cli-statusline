@@ -24,6 +24,8 @@ import { getSettingsAsync } from '../../skills/agy-cli-statusline/scripts/lib/co
 import {
   computeCacheHitRatePure,
   extractModelCandidateKeys,
+  isAlignedUsedPctCliVersion,
+  readFallbackPluginModelLimitsAsync,
   resolveBestCumulativeUsage,
   resolveCatalogEntry,
   resolveContextMetricsPure,
@@ -52,6 +54,7 @@ import {
   resolveWeeklyQuota
 } from '../../skills/agy-cli-statusline/scripts/lib/collectors/quota.mjs';
 import { buildI18nDict } from '../../skills/agy-cli-statusline/scripts/lib/metrics/i18n.mjs';
+import { normalizeRightItems } from '../../skills/agy-cli-statusline/scripts/lib/metrics/layout-utils.mjs';
 import { sanitizeConversationTitle } from '../../skills/agy-cli-statusline/scripts/lib/renderers/ansi.mjs';
 import {
   ADJACENT_PAIRS,
@@ -138,10 +141,18 @@ async function computePureContextInfoAsync({
   meta,
   cliSettings = {},
   conversationId = '',
+  homeDir = '',
   pluginDataDir = ''
 }) {
   const modelKeys = extractModelCandidateKeys(meta, fallbackModel);
-  const catalogEntry = resolveCatalogEntry(modelKeys, cache?.modelLimits);
+  let catalogEntry = resolveCatalogEntry(modelKeys, cache?.modelLimits);
+  if ((!catalogEntry || !(typeof catalogEntry.limit === 'number' && catalogEntry.limit > 0)) && modelKeys.length > 0 && homeDir) {
+    const fallbackLimits = await readFallbackPluginModelLimitsAsync(homeDir, cache?.email || '').catch(() => ({}));
+    const fallbackEntry = resolveCatalogEntry(modelKeys, fallbackLimits);
+    if (fallbackEntry && (fallbackEntry.limit > 0 || (!catalogEntry && fallbackEntry.maxTokens > 0))) {
+      catalogEntry = fallbackEntry;
+    }
+  }
   const telemetryCtxSize = Number(runtimeTelemetry?.contextWindowSize || 0) || 0;
   const contextSize = (catalogEntry?.maxTokens > 0)
     ? catalogEntry.maxTokens
@@ -202,9 +213,23 @@ async function computePureContextInfoAsync({
   const convRemembered = Number(stepState?.conversations?.[conversationId]?.[convStepKey] || 0) || 0;
   const modelRemembered = primaryModelKey ? (Number(stepState?.modelCeilings?.[primaryModelKey] || 0) || 0) : 0;
 
+  const rawAlignedPct = Number(runtimeTelemetry?.usedPercentage || 0) || 0;
+  const rawAlignedVersion = typeof runtimeTelemetry?.usedPercentageVersion === 'string'
+    ? runtimeTelemetry.usedPercentageVersion.trim()
+    : '';
+  const rawAlignedModel = typeof runtimeTelemetry?.usedPercentageModel === 'string'
+    ? runtimeTelemetry.usedPercentageModel.trim()
+    : '';
+  const canUseAlignedCliPct = Boolean(
+    rawAlignedPct > 0 &&
+    isAlignedUsedPctCliVersion(rawAlignedVersion) &&
+    (!rawAlignedModel || modelKeys.length === 0 || modelKeys.includes(rawAlignedModel))
+  );
+
   const resolved = resolveContextMetricsPure({
     totalInput,
     contextSize,
+    ...(canUseAlignedCliPct ? { usedPctNum: rawAlignedPct, cliVersion: rawAlignedVersion } : {}),
     settings: cliSettings,
     env: process.env,
     modelKeys,
@@ -657,8 +682,10 @@ export class StatuslineService {
       : baseCliSettings;
 
     // 決定有效排版與語系（首次智慧繼承 CLI settings.json，嚴格遵守 CLI R27 itemStyles 語意）
-    const cliRightItems = Array.isArray(cliSettings?.ui?.footer?.rightItems) ? cliSettings.ui.footer.rightItems : [];
-    const cliHasFooter = (Array.isArray(cliSettings?.ui?.footer?.items) && cliSettings.ui.footer.items.length > 0) || cliRightItems.length > 0;
+    const rawCliItems = Array.isArray(cliSettings?.ui?.footer?.items) ? cliSettings.ui.footer.items : [];
+    const cliRightItems = normalizeRightItems(cliSettings?.ui?.footer?.rightItems, rawCliItems);
+    const cliHasLeftMetric = rawCliItems.some(x => typeof x === 'string' && x.trim() !== '' && x.trim().toLowerCase() !== 'n' && x.trim().toLowerCase() !== 'newline');
+    const cliHasFooter = cliHasLeftMetric || cliRightItems.length > 0;
     const rawCliItemStyles = cliSettings?.ui?.footer?.itemStyles;
     const cliHasSparseItemStyles = Boolean(rawCliItemStyles && typeof rawCliItemStyles === 'object' && !Array.isArray(rawCliItemStyles));
     const inheritedLabelStyle = cliHasSparseItemStyles
@@ -848,6 +875,7 @@ export class StatuslineService {
       meta,
       cliSettings,
       conversationId: activeSession.conversationId || '',
+      homeDir: this.homeDir,
       pluginDataDir: this.pluginDataDir
     });
 

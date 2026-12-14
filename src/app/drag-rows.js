@@ -294,6 +294,10 @@ export function buildStripRows({
     pushLeft(flow);
   }
 
+  // 與 CLI 端 buildLeftFlowEntries 對齊：修剪左欄首尾多餘空白列，避免懸掛 n 造成雙端分裂
+  while (rows.length > 0 && rows[0].kind === 'spacer') rows.shift();
+  while (rows.length > 0 && rows.at(-1).kind === 'spacer') rows.pop();
+
   for (const right of rightCells.slice(rightIndex)) {
     if (right) rows.push({ kind: 'paired', left: [], right });
   }
