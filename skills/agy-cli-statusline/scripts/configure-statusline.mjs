@@ -88,7 +88,14 @@ export function parseOrderAndStyles(orderStr, selectedIds) {
     // 一個貼上的選項以 (id) 結束；後面的選項或 n 仍須繼續解析。
     const rawChunks = sectionStr.split(/[,;\n]+|(?<=\))(?=\s|\()/).map(x => x.trim()).filter(Boolean);
 
-    for (const chunk of rawChunks) {
+    for (let chunk of rawChunks) {
+      // 先剝除括號項目或區塊開頭的獨立換行標記（例如 "(quota) n (pending-input)" 或 "(quota) n e:(pending-input)"）
+      while (/^(?:n|newline)(?=\s|$)/i.test(chunk)) {
+        target.push('n');
+        chunk = chunk.replace(/^(?:n|newline)(?:\s+|$)/i, '').trim();
+      }
+      if (!chunk) continue;
+
       // 檢查此 chunk 是否包含完整選項括號或帶括號之識別碼，例如：
       // "1. 🤖 目前使用的人工智慧模型名稱（model-name）"
       // "e: 1. 🤖 目前使用的人工智慧模型名稱（model-name）"

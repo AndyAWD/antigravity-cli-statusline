@@ -496,7 +496,7 @@ export async function main() {
   const projectPath = join(cwd, '.gemini', 'settings.json');
 
   const layers = {
-    cli: inspectSettings('--- 第 1/3 層：CLI 專屬---', cliPath),
+    cli: inspectSettings('--- 第 1/3 層：CLI 專屬 ---', cliPath),
     global: inspectSettings('--- 第 2/3 層：全域 ---', globalPath),
     project: inspectSettings('--- 第 3/3 層：專案（條件性）---', projectPath),
   };

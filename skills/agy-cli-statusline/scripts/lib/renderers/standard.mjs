@@ -222,14 +222,19 @@ export function renderStatusLine(
   const canvasWidth = Number.isFinite(rightEdgeWidth) && rightEdgeWidth > 0 ? Math.floor(rightEdgeWidth) : baseWidth;
   const rightBlockWidth = measureRightColumn(rightCells);
   const leftWrapWidth = Math.min(baseWidth, canvasWidth - rightBlockWidth - 2);
-  const rightColumn = rightBlockWidth > 0 &&
+  const canPairWithLeft = rightBlockWidth > 0 &&
     leftWrapWidth >= MIN_LEFT_WRAP_FOR_SIDE_BY_SIDE &&
-    rightBlockWidth <= Math.floor(canvasWidth * 0.55)
+    rightBlockWidth <= Math.floor(canvasWidth * 0.55);
+  const rightColumn = canPairWithLeft
     ? { cells: rightCells, leftWrapWidth, leftFitWidth: canvasWidth - rightBlockWidth - 1 }
     : null;
 
   const leftEntries = buildLeftFlowEntries(footerItems, activeDict, baseWidth, itemStyles, defaultStyle, rightColumn);
-  const lines = rightColumn
+  const useRightColumn = Boolean(
+    rightColumn ||
+    (leftEntries.length === 0 && rightBlockWidth > 0 && rightBlockWidth <= canvasWidth)
+  );
+  const lines = useRightColumn
     ? composeSideBySideLines(leftEntries, rightCells, canvasWidth)
     : [...leftEntries.map(e => e.text), ...wrapCellsInline(rightCells, baseWidth)];
   lines.push(...fullWidthLines);

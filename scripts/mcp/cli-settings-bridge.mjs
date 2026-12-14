@@ -47,8 +47,13 @@ export function validateCliLayoutInput(raw = {}) {
     }
   }
   const rightItems = normalizeRightItems(raw.rightItems, items);
-  if (items.filter(x => x !== 'n').length === 0 && rightItems.filter(x => x !== 'n').length === 0) {
-    items.push('model-name', 'quota', 'context-used', 'memory-usage');
+  const hasLeftMetric = items.some(x => x !== 'n');
+  const hasRightMetric = rightItems.some(x => x !== 'n');
+  if (!hasLeftMetric) {
+    items.length = 0;
+    if (!hasRightMetric) {
+      items.push('model-name', 'quota', 'context-used', 'memory-usage');
+    }
   }
 
   const itemStyles = {};

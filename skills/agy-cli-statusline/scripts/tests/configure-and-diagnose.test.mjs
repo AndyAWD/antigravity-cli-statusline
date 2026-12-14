@@ -17,7 +17,7 @@ import {
 } from '../diagnose-statusline.mjs';
 import { isDirectExecution, listMjsFilesRecursiveSync } from '../lib/core/fs-utils.mjs';
 import { compareSemver } from '../lib/core/semver.mjs';
-import { formatOrderExpressions } from '../lib/metrics/layout-utils.mjs';
+import { formatOrderExpressions, normalizeRightItems } from '../lib/metrics/layout-utils.mjs';
 import { runScript, rmRfSync, copyScriptsWithLib } from './helpers.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -1014,6 +1014,20 @@ async function testCase10FiveCategoryTabsAndParenthesisDefense() {
   assert.deepStrictEqual(parseOrderAndStyles('r, (quota) 1. Quota (quota) e:pending-input', pasteIds), {
     items: [], rightItems: ['quota', 'pending-input'], itemStyles: { 'pending-input': 'emoji' }
   });
+  // 無逗號貼上多個括號選項且中間夾 n / newline 時，不可吃掉換行與後方樣式前綴
+  assert.deepStrictEqual(parseOrderAndStyles('r, (quota) n (pending-input)', pasteIds), {
+    items: [], rightItems: ['quota', 'n', 'pending-input'], itemStyles: {}
+  });
+  assert.deepStrictEqual(parseOrderAndStyles('r, (quota) n e:(pending-input)', pasteIds), {
+    items: [], rightItems: ['quota', 'n', 'pending-input'], itemStyles: { 'pending-input': 'emoji' }
+  });
+  assert.deepStrictEqual(parseOrderAndStyles('1. Model (model-name) n 2. Quota (quota)', pasteIds), {
+    items: ['model-name', 'n', 'quota'], rightItems: [], itemStyles: {}
+  });
+  assert.deepStrictEqual(
+    normalizeRightItems(['pending-input', 'newline', 'background-tasks', 'newline']),
+    ['pending-input', 'n', 'background-tasks']
+  );
 
   console.log('✅ 測試情境 10 通過！');
 }
@@ -2521,6 +2535,7 @@ async function testCase21RightColumnOrderAndSettings() {
     }
     const report = await runScript(diagnoseScriptSrc, [], env, { cwd: workspace });
     assert.strictEqual(report.code, 0, report.stderr);
+    assert.match(report.stdout, /--- 第 1\/3 層：CLI 專屬 ---/);
     assert.match(report.stdout, /ui\.footer\.rightItems \(3 項\): pending-input, n, background-tasks/);
     assert.match(report.stdout, /有效 rightItems（3）: pending-input, n, background-tasks/);
     assert.doesNotMatch(report.stdout, /ui\.footer\.items 為空/, '純右欄不應被診斷成空佈局');

@@ -65,6 +65,7 @@ test('src/app/i18n.js covers all SUPPORTED_LOCALES with identical key sets', () 
       assert.ok(APP_UI_STRINGS[locale][k].length > 0, `APP_UI_STRINGS.${locale}.${k} empty`);
     }
     assert.match(APP_UI_STRINGS[locale].importPlaceholder, /,\s*r,\s*e4/);
+    assert.doesNotMatch(APP_UI_STRINGS[locale].importPlaceholder, /,\s*n,\s*r\b/i, 'importPlaceholder must not leave a trailing n right before r');
     assert.match(APP_UI_STRINGS[locale].importPlaceholder, /nf/i);
     for (const k of removedLegacyKeys) {
       assert.equal(k in APP_UI_STRINGS[locale], false, `APP_UI_STRINGS.${locale}.${k} should be removed`);
@@ -111,6 +112,7 @@ test('scripts/mcp/statusline-app.html is up-to-date, BOM-free, self-contained, a
   assert.equal(html.includes('.edit-workspace-split'), true, 'statusline-app.html must include .edit-workspace-split side-by-side editor CSS');
   assert.equal(html.includes('.edit-right-col-box'), true, 'statusline-app.html must include .edit-right-col-box editor CSS');
   assert.equal(html.includes('.edit-right-chips'), true, 'statusline-app.html must include .edit-right-chips vertical column CSS');
+  assert.equal(html.includes('.monitor-cards-right.is-right-only'), true, 'statusline-app.html must include right-only card layout CSS');
   assert.doesNotMatch(html, /\b(?:editRightAlign|editRightCols|is-right-flush)\b/);
 
   const m = html.match(/<!--\s*source-sha256:\s*([a-f0-9]{64})\s*-->/i);
@@ -487,6 +489,31 @@ test('strip separates multiline blocks and left spacers without advancing the ri
   ]);
   assert.equal(plan.rows[1].left[0].group.style, 'nf');
   assert.equal(plan.rows[1].right.group.style, 'nf');
+});
+
+test('strip trims leading and trailing left spacers to match CLI rendering', () => {
+  const renderedItems = {
+    text: makeRenderedItems({
+      'model-name': 'Model: G',
+      'pending-input': 'Pending: 2',
+      'background-tasks': 'Tasks: 1'
+    })
+  };
+  assert.deepEqual(
+    stripRowKeys(buildStripRows({ items: ['n'], rightItems: ['pending-input'], renderedItems })),
+    [['paired', [], 'pending-input']]
+  );
+  assert.deepEqual(
+    stripRowKeys(buildStripRows({ items: ['model-name', 'n'], rightItems: ['pending-input', 'background-tasks'], renderedItems })),
+    [
+      ['paired', ['model-name'], 'pending-input'],
+      ['paired', [], 'background-tasks']
+    ]
+  );
+  assert.deepEqual(
+    stripRowKeys(buildStripRows({ items: ['n', 'model-name', 'n'], rightItems: ['pending-input'], renderedItems })),
+    [['paired', ['model-name'], 'pending-input']]
+  );
 });
 
 function makeRenderedItems(byId) {

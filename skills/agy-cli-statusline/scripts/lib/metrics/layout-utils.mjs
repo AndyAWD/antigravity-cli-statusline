@@ -22,7 +22,7 @@ export function normalizeRightItems(items, leftItems = []) {
   for (const item of items) {
     if (typeof item !== 'string') continue;
     const id = item.trim().toLowerCase();
-    if (id === 'n') {
+    if (id === 'n' || id === 'newline') {
       normalized.push('n');
     } else if (STANDARD_METRICS.has(id) && !seen.has(id)) {
       seen.add(id);
