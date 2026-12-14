@@ -10,6 +10,8 @@
 1. **純 Node.js 跨平台實作**：相容 macOS、Linux 與 Windows（Windows 10 / 11），無需 Python 或外部二進位依賴。
 2. **無 BOM UTF-8 寫檔**：所有 `fs.writeFileSync` 與 `fs.writeFile` 強制指定 `{ encoding: 'utf8' }`，寫入後並檢查與剝除前 3 位元組（`EF BB BF`），防止 Windows UTF-16 或 BOM 污染導致 `agy` 解析崩潰。
 3. **智慧型多行換行（Smart Line Wrapping by Feature）**：讀取 `meta.terminal_width`（或快取／`process.stdout.columns`）計算可用寬度。組合狀態列字串時，若下一個加入的指標會使整行顯示寬度（已剝除 ANSI 控制碼，並將中日韓全形字元與 Emoji 精確計算為 2 格寬度、方塊與框線字元為 1 格）超出終端機寬度，自動將該指標折疊至新行。
+4. **單一右欄（`ui.footer.rightItems`）**：排序式 `e1, n, e2, r, e3, e4` 將最後兩項垂直置於右側，共用最寬儲存格的寬度，豎線 `│` 固定對齊。一般內容列才會配對右側儲存格，左側的全寬區塊與空白分隔列不消耗右側項目。放在右欄的多行內容另列於底部，全寬顯示，不加豎線，以便直接複製指令。窄終端空間不足時右欄在下方續行。
+   - **字元寬度**：框線 `│` 與長條 `█` 以一格計算。舊版中日文主控台或將寬度不明確字元顯示為雙寬的終端機可能讓右欄折行；建議使用 Windows Terminal、iTerm2，或關閉 macOS Terminal.app 相應的雙寬選項。
 
 ---
 

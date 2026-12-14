@@ -5,7 +5,17 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { hasBOM } from '../../skills/agy-cli-statusline/scripts/lib/core/fs-utils.mjs';
 import { NERD_FONT_MAP, SUPPORTED_LOCALES } from '../../skills/agy-cli-statusline/scripts/lib/metrics/registry.mjs';
-import { isDashboardSnapshot, moveBlockInRows, moveRowInRows, rowsEqual } from '../../src/app/drag-rows.js';
+import {
+  buildRightColumnGroups,
+  buildRightColumnSlots,
+  buildStripRows,
+  isDashboardSnapshot,
+  listEqual,
+  moveBlockAcrossLayout,
+  moveBlockInRows,
+  moveRowInRows,
+  rowsEqual
+} from '../../src/app/drag-rows.js';
 import { APP_UI_STRINGS } from '../../src/app/i18n.js';
 import { NF_ICON_SPECS, NF_SVG_NS, createNfSvgElement } from '../../src/app/nf-icons.js';
 import { computeSrcAppSha256 } from '../build-app.mjs';
@@ -27,9 +37,22 @@ test('src/app/i18n.js covers all SUPPORTED_LOCALES with identical key sets', () 
     'dropRowHere',
     'autoUpdateHooksHint',
     'autoUpdateHooksHintNoPrev',
-    'savedBothAndHooksToast'
+    'savedBothAndHooksToast',
+    'rightColTitle',
+    'rightColEmptyHint',
+    'clearRightCol',
+    'rightColSpacer',
+    'rightFullWidthNote',
+    'rightUnavailableNote',
+    'addRightSpacer',
+    'inRightColBadge'
   ];
-  const removedLegacyKeys = ['moveUp', 'moveDown', 'moveLeft', 'moveRight', 'doneEdit', 'deployHooksCheck'];
+  const removedLegacyKeys = [
+    'moveUp', 'moveDown', 'moveLeft', 'moveRight', 'doneEdit', 'deployHooksCheck',
+    'rightAlignLabel', 'rightAlignColumn', 'rightAlignRight', 'rightColLabel',
+    'addRightCol', 'dropNewRightCol', 'dropBetweenRightCols', 'dropRightColHere',
+    'dragRightColTip', 'mergeLeftCol', 'removeRightCol', 'rightColCountSummary'
+  ];
   for (const locale of SUPPORTED_LOCALES) {
     assert.ok(APP_UI_STRINGS[locale], `APP_UI_STRINGS missing locale: ${locale}`);
     assert.deepEqual(
@@ -41,6 +64,8 @@ test('src/app/i18n.js covers all SUPPORTED_LOCALES with identical key sets', () 
       assert.equal(typeof APP_UI_STRINGS[locale][k], 'string', `APP_UI_STRINGS.${locale}.${k} missing`);
       assert.ok(APP_UI_STRINGS[locale][k].length > 0, `APP_UI_STRINGS.${locale}.${k} empty`);
     }
+    assert.match(APP_UI_STRINGS[locale].importPlaceholder, /,\s*r,\s*e4/);
+    assert.match(APP_UI_STRINGS[locale].importPlaceholder, /nf/i);
     for (const k of removedLegacyKeys) {
       assert.equal(k in APP_UI_STRINGS[locale], false, `APP_UI_STRINGS.${locale}.${k} should be removed`);
     }
@@ -82,6 +107,11 @@ test('scripts/mcp/statusline-app.html is up-to-date, BOM-free, self-contained, a
   assert.equal(mainJs.includes("state.editLabelStyle = 'text'"), true, 'main.js order import must reset state.editLabelStyle to text');
   assert.equal(html.includes('breakdownOpen'), true, 'statusline-app.html must include breakdownOpen state');
   assert.equal(html.includes('save-lang'), true, 'statusline-app.html must include save-lang action');
+  assert.equal(html.includes('.strip-grid'), true, 'statusline-app.html must include .strip-grid two-column CSS');
+  assert.equal(html.includes('.edit-workspace-split'), true, 'statusline-app.html must include .edit-workspace-split side-by-side editor CSS');
+  assert.equal(html.includes('.edit-right-col-box'), true, 'statusline-app.html must include .edit-right-col-box editor CSS');
+  assert.equal(html.includes('.edit-right-chips'), true, 'statusline-app.html must include .edit-right-chips vertical column CSS');
+  assert.doesNotMatch(html, /\b(?:editRightAlign|editRightCols|is-right-flush)\b/);
 
   const m = html.match(/<!--\s*source-sha256:\s*([a-f0-9]{64})\s*-->/i);
   assert.ok(m, 'statusline-app.html must embed source-sha256 comment');
@@ -278,3 +308,198 @@ test('src/app/nf-icons.js covers all 35 unique NERD_FONT_MAP glyphs and builds v
   }
   assert.equal(createNfSvgElement('X', mockDoc), null);
 });
+
+test('buildRightColumnGroups and moveBlockAcrossLayout handle cross-side drag, reordering, spacers, and dedup', () => {
+  const pairs = [
+    { val: 'quota', bar: 'quota-bar', merged: 'quota+bar' },
+    { val: 'cache-hit-total', bar: 'cache-hit-total-bar', merged: 'cache-hit-total+bar' }
+  ];
+  const grouped = buildRightColumnGroups(
+    ['pending-input', 'n', 'quota', 'quota-bar', 'cache-hit-total', 'cache-hit-total-bar', 'n'],
+    { 'pending-input': 'emoji', quota: 'emoji', 'quota-bar': 'emoji', 'cache-hit-total': 'nf', 'cache-hit-total-bar': 'nf' },
+    'text',
+    pairs
+  );
+  assert.equal(grouped.length, 4);
+  assert.equal(grouped[0].key, 'pending-input');
+  assert.equal(grouped[1], null);
+  assert.equal(grouped[2].key, 'quota+bar');
+  assert.equal(grouped[3].key, 'cache-hit-total+bar');
+  assert.equal(grouped[3].style, 'nf');
+  assert.deepEqual(buildRightColumnGroups(['n', 'n'], {}, 'text', pairs), []);
+  assert.equal(listEqual(['a', 'b'], ['a', 'b']), true);
+  assert.equal(listEqual(['a', 'b'], ['b', 'a']), false);
+
+  const rows = [['model-name', 'git-branch'], ['memory-usage']];
+  const right = ['pending-input', 'background-tasks'];
+
+  // Left row -> right column end (collapses emptied row)
+  const res1 = moveBlockAcrossLayout(
+    rows,
+    right,
+    { from: 'row', id: 'memory-usage', rowIdx: 1, colIdx: 0 },
+    { kind: 'right-col' }
+  );
+  assert.deepEqual(res1.rows, [['model-name', 'git-branch']]);
+  assert.deepEqual(res1.rightItems, ['pending-input', 'background-tasks', 'memory-usage']);
+
+  // Right column -> reorder before index 0
+  const res2 = moveBlockAcrossLayout(
+    res1.rows,
+    res1.rightItems,
+    { from: 'right', id: 'memory-usage', rightIdx: 2 },
+    { kind: 'right-chip', rightIdx: 0, position: 'before' }
+  );
+  assert.deepEqual(res2.rightItems, ['memory-usage', 'pending-input', 'background-tasks']);
+
+  // Right column -> back into left row before git-branch
+  const res3 = moveBlockAcrossLayout(
+    res2.rows,
+    res2.rightItems,
+    { from: 'right', id: 'pending-input', rightIdx: 1 },
+    { kind: 'chip', rowIdx: 0, colIdx: 1, position: 'before' }
+  );
+  assert.deepEqual(res3.rows, [['model-name', 'pending-input', 'git-branch']]);
+  assert.deepEqual(res3.rightItems, ['memory-usage', 'background-tasks']);
+
+  // Drawer -> right column deduplicates across left & right
+  const res4 = moveBlockAcrossLayout(
+    res3.rows,
+    res3.rightItems,
+    { from: 'drawer', id: 'git-branch' },
+    { kind: 'right-chip', rightIdx: 0, position: 'after' }
+  );
+  assert.deepEqual(res4.rows, [['model-name', 'pending-input']]);
+  assert.deepEqual(res4.rightItems, ['memory-usage', 'git-branch', 'background-tasks']);
+
+  // Spacer 'n' cannot be dragged into left row, can reorder in right column
+  const resSpacerNoop = moveBlockAcrossLayout(
+    [['model-name']],
+    ['n', 'pending-input'],
+    { from: 'right', id: 'n', rightIdx: 0 },
+    { kind: 'row', rowIdx: 0 }
+  );
+  assert.deepEqual(resSpacerNoop.rows, [['model-name']]);
+  assert.deepEqual(resSpacerNoop.rightItems, ['n', 'pending-input']);
+
+  const resSpacerMove = moveBlockAcrossLayout(
+    [['model-name']],
+    ['n', 'pending-input'],
+    { from: 'right', id: 'n', rightIdx: 0 },
+    { kind: 'right-chip', rightIdx: 1, position: 'after' }
+  );
+  assert.deepEqual(resSpacerMove.rightItems, ['pending-input', 'n']);
+});
+
+test('right editor slot numbers share a row only for adjacent value and bar with matching styles (including nf & cache-hit-total)', () => {
+  const pairs = [
+    { val: 'quota', bar: 'quota-bar', merged: 'quota+bar' },
+    { val: 'cache-hit-total', bar: 'cache-hit-total-bar', merged: 'cache-hit-total+bar' }
+  ];
+  const rightItems = ['quota', 'quota-bar', 'n', 'cache-hit-total', 'cache-hit-total-bar', 'n'];
+  const values = makeRenderedItems({
+    quota: 'Quota: 65%', 'quota-bar': '[#####    ]', 'quota+bar': 'Quota: 65% [#####    ]',
+    'cache-hit-total': 'Total Cache Hit: 70.0%', 'cache-hit-total-bar': '[#######   ]',
+    'cache-hit-total+bar': 'Total Cache Hit: 70.0% [#######   ]'
+  });
+  const renderedItems = { text: values, emoji: values, nf: values };
+  const numbers = (...args) => buildRightColumnSlots(...args, pairs, renderedItems).map(({ number }) => number);
+  assert.deepEqual(numbers(rightItems, { 'cache-hit-total': 'nf', 'cache-hit-total-bar': 'nf' }, 'text'), [1, 1, 2, 3, 3, 4]);
+  assert.deepEqual(numbers(rightItems, { 'quota-bar': 'emoji', 'cache-hit-total': 'nf', 'cache-hit-total-bar': 'emoji' }, 'text'), [1, 2, 3, 4, 5, 6]);
+  assert.deepEqual(numbers(['quota-bar', 'n', 'quota'], {}, 'emoji'), [1, 2, 3]);
+});
+
+test('editor right slots exclude full-width and unavailable values without moving their editable chips', () => {
+  const pairs = [{ val: 'quota', bar: 'quota-bar', merged: 'quota+bar' }];
+  const rightItems = [
+    'plugin-update', 'conversation-title', 'tool-confirmation', 'pending-input',
+    'n', 'quota', 'quota-bar', 'n', 'background-tasks'
+  ];
+  const renderedItems = { text: makeRenderedItems({
+    'plugin-update': 'Update available\nagy plugin install test-fixture',
+    'tool-confirmation': '',
+    'pending-input': 'Pending: 2',
+    'quota+bar': 'Quota: 65% [#####    ]',
+    'background-tasks': 'Tasks: 1'
+  }) };
+  const slots = buildRightColumnSlots(rightItems, {}, 'text', pairs, renderedItems);
+  assert.deepEqual(slots.map(({ kind, number, pairedWithNext }) => [kind, number, pairedWithNext]), [
+    ['full', null, false], ['unavailable', null, false], ['unavailable', null, false],
+    ['cell', 1, false], ['spacer', 2, false], ['cell', 3, true], ['cell', 3, false],
+    ['spacer', 4, false], ['cell', 5, false]
+  ]);
+  const plan = buildStripRows({ rightItems, adjacentPairs: pairs, renderedItems });
+  assert.deepEqual(stripRowKeys(plan), [
+    ['paired', [], 'pending-input'], ['paired', [], 'quota+bar'],
+    ['paired', [], 'background-tasks'], ['full', ['plugin-update'], null]
+  ]);
+});
+
+test('strip pure-right display has no synthetic leading spacer and right multiline has no paired row', () => {
+  const snapshot = {
+    items: [],
+    rightItems: ['plugin-update', 'pending-input'],
+    renderedItems: { text: makeRenderedItems({
+      'plugin-update': 'Update available\nagy plugin install test-fixture',
+      'pending-input': 'Pending: 2'
+    }) }
+  };
+  const plan = buildStripRows(snapshot);
+  assert.equal(plan.hasRightColumn, true);
+  assert.deepEqual(stripRowKeys(plan), [
+    ['paired', [], 'pending-input'],
+    ['full', ['plugin-update'], null]
+  ]);
+  assert.match(plan.rows[1].left[0].itemData.plainText, /\nagy plugin install/);
+  assert.deepEqual(stripRowKeys(buildStripRows({
+    ...snapshot, rightItems: ['plugin-update']
+  })), [['full', ['plugin-update'], null]]);
+});
+
+test('strip separates multiline blocks and left spacers without advancing the right slot, and preserves nf style', () => {
+  const pairs = [{ val: 'cache-hit-total', bar: 'cache-hit-total-bar', merged: 'cache-hit-total+bar' }];
+  const plan = buildStripRows({
+    items: ['plugin-update', 'model-name', 'n', 'n', 'git-branch', 'n', 'memory-usage'],
+    rightItems: ['cache-hit-total', 'cache-hit-total-bar', 'n', 'background-tasks', 'conversation-title'],
+    itemStyles: { 'model-name': 'nf', 'cache-hit-total': 'nf', 'cache-hit-total-bar': 'nf' },
+    adjacentPairs: pairs,
+    renderedItems: {
+      text: makeRenderedItems({
+        'plugin-update': 'Update available\nagy plugin install test-fixture',
+        'git-branch': 'Git: test',
+        'memory-usage': 'Mem: 60 MB',
+        'background-tasks': 'Tasks: 0',
+        'conversation-title': 'Title\nsecond line'
+      }),
+      nf: makeRenderedItems({
+        'model-name': '\uEE0D  Model-nf',
+        'cache-hit-total+bar': '\uF080  70.0% [#######   ]'
+      })
+    }
+  });
+  assert.deepEqual(stripRowKeys(plan), [
+    ['full', ['plugin-update'], null],
+    ['paired', ['model-name'], 'cache-hit-total+bar'],
+    ['spacer', [], null],
+    ['full', ['git-branch'], null],
+    ['paired', ['memory-usage'], 'background-tasks'],
+    ['full', ['conversation-title'], null]
+  ]);
+  assert.equal(plan.rows[1].left[0].group.style, 'nf');
+  assert.equal(plan.rows[1].right.group.style, 'nf');
+});
+
+function makeRenderedItems(byId) {
+  return Object.fromEntries(Object.entries(byId).map(([id, plainText]) => [id, {
+    plainText,
+    segments: [{ text: plainText }]
+  }]));
+}
+
+function stripRowKeys(plan) {
+  return plan.rows.map(({ kind, left = [], right }) => [
+    kind,
+    left.map(({ group }) => group.key),
+    right?.group.key || null
+  ]);
+}

@@ -148,24 +148,42 @@ export async function getSettingsAsync(meta, options = {}) {
 }
 
 /**
- * 計算狀態列可用渲染寬度（優先取 meta.terminal_width，啟動預設值 80 時退回快取寬度）。
+ * CLI 啟動時的 80 不代表實際視窗寬度，不能蓋掉先前量到的值。
+ */
+export function isObservedTerminalWidth(width) {
+  return Number.isFinite(width) && width > 0 && width !== 80;
+}
+
+function resolveRawTerminalWidth(meta, cachedAccount) {
+  const rawWidth = meta?.terminal_width;
+  if (isObservedTerminalWidth(rawWidth)) return rawWidth;
+  const cachedWidth = cachedAccount?.terminalWidth;
+  if (isObservedTerminalWidth(cachedWidth)) return cachedWidth;
+  return rawWidth === 80 ? 80 : process.stdout?.columns || 135;
+}
+
+/**
+ * 計算狀態列左側可用渲染寬度，啟動時優先採用上一次實際量到的寬度。
  * @param {object} [meta]
  * @param {object} [cachedAccount={}]
  * @returns {number}
  */
 export function resolveTerminalWidth(meta, cachedAccount = {}) {
-  const rawWidth = typeof meta?.terminal_width === 'number' ? meta.terminal_width : 0;
-  if (rawWidth > 80) {
-    return Math.max(40, rawWidth - 15);
-  }
-  if (cachedAccount?.terminalWidth && cachedAccount.terminalWidth > 80) {
-    return Math.max(40, cachedAccount.terminalWidth - 15);
-  }
-  if (rawWidth > 0) {
-    return Math.max(40, rawWidth - 15);
-  }
-  const fallbackCols = process.stdout?.columns || 135;
-  return Math.max(40, fallbackCols - 15);
+  const width = resolveRawTerminalWidth(meta, cachedAccount);
+  if (width >= 80) return Math.max(40, width - 15);
+  const margin = Math.min(8, Math.max(4, Math.floor(width * 0.1)));
+  return Math.max(12, width - margin);
+}
+
+/**
+ * 計算狀態列右側垂直欄位對齊之畫布總寬度（貼近終端右緣同時保留邊界緩衝，避免誤折行）。
+ * @param {object} [meta]
+ * @param {object} [cachedAccount={}]
+ * @returns {number}
+ */
+export function resolveRightEdgeWidth(meta, cachedAccount = {}) {
+  const width = resolveRawTerminalWidth(meta, cachedAccount);
+  return width >= 80 ? Math.max(40, width - 6) : Math.max(12, width - 4);
 }
 
 /**

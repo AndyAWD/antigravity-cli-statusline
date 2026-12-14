@@ -13,6 +13,7 @@ import {
   readAnnotationTitleAsync
 } from '../../skills/agy-cli-statusline/scripts/lib/collectors/ls-rpc.mjs';
 import { parseMetricRenderPayload } from '../mcp/ansi-segments.mjs';
+import { validateCliLayoutInput } from '../mcp/cli-settings-bridge.mjs';
 import { collectLsTelemetryAsync, requestConversation, resetLsTelemetryMemoryCache } from '../mcp/ls-telemetry.mjs';
 import { StatuslineMcpHandler } from '../mcp/server.mjs';
 import { isOutdatedCliHookSync, StatuslineService } from '../mcp/statusline-service.mjs';
@@ -1666,6 +1667,17 @@ test('StatuslineService gates conversation-title, renders Session/📝 cleanly, 
     assert.equal(snapEmpty.snapshot.renderedItems.text['conversation-title'].valueSegments[0]?.color, '#6e7b8f');
     assert.equal(snapEmpty.snapshot.renderedItems.emoji['conversation-title'].plainText, '📝 None');
 
+    // A pure right-hand CLI layout must request the title on the first probe, not a second RPC.
+    fs.writeFileSync(cliSettingsPath, JSON.stringify({
+      ui: { language: 'us', footer: { rightItems: ['conversation-title'] } }
+    }), 'utf8');
+    observedFlags.length = 0;
+    const rightOnly = await svc.getDashboardSnapshot({ conversationId: 'conv-right', hostLocale: 'us', forceRefresh: true });
+    assert.deepEqual(observedFlags, [true]);
+    assert.deepEqual(rightOnly.snapshot.layout.items, []);
+    assert.deepEqual(rightOnly.snapshot.layout.rightItems, ['conversation-title']);
+    assert.equal(rightOnly.snapshot.renderedItems.text['conversation-title'].valueText, 'fix: auth bug');
+
     // Disabled metric in footer -> includeConversationTitle: false
     fs.writeFileSync(cliSettingsPath, JSON.stringify({
       ui: { language: 'us', footer: { labelStyle: 'text', items: ['model-name'] } }
@@ -3118,4 +3130,82 @@ test('StatuslineService computes cacheHitTotalRate, cumulativeUsage, renamed lab
     resetLsTelemetryMemoryCache();
     fs.rmSync(tmpHome, { recursive: true, force: true });
   }
+});
+
+test('validateCliLayoutInput, parse-order-expression, and save-both preserve rightItems with CLI R27 contract and nf/cache-hit-total', async () => {
+  const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-mcp-rightcol-'));
+  const pluginData = path.join(tmpHome, 'plugin_data');
+  try {
+    const validated = validateCliLayoutInput({
+      lang: 'zh-cn',
+      items: ['model-name', 'n', 'git-branch'],
+      rightItems: ['pending-input', 'background-tasks', 'git-branch', 'cache-hit-total', 'cache-hit-total-bar', 'artifacts', 'n'],
+      rightAlign: 'right',
+      itemStyles: {
+        'model-name': 'emoji',
+        'git-branch': 'emoji',
+        'pending-input': 'emoji',
+        'background-tasks': 'emoji',
+        'cache-hit-total': 'nf',
+        'cache-hit-total-bar': 'nf',
+        'artifacts': 'emoji'
+      },
+      labelStyle: 'text'
+    });
+    assert.deepEqual(validated.items, ['model-name', 'n', 'git-branch']);
+    assert.deepEqual(validated.rightItems, ['pending-input', 'background-tasks', 'cache-hit-total', 'cache-hit-total-bar', 'artifacts']);
+    assert.equal(Object.hasOwn(validated, 'rightAlign'), false);
+
+    const svc = new StatuslineService({
+      homeDir: tmpHome,
+      pluginRootDir: ROOT,
+      pluginDataDir: pluginData,
+      fetchReleaseFn: async () => ({ ok: true, latestVersion: '2.3.1', latestTag: 'v2.3.1' })
+    });
+
+    const parsedRes = await svc.saveConfig({
+      action: 'parse-order-expression',
+      orderExpression: 'e:model-name, n, e:git-branch, r, e:pending-input, nf:cache-hit-total, nf:cache-hit-total-bar, e:artifacts'
+    });
+    assert.deepEqual(parsedRes.parsed.items, ['model-name', 'n', 'git-branch']);
+    assert.deepEqual(parsedRes.parsed.rightItems, ['pending-input', 'cache-hit-total', 'cache-hit-total-bar', 'artifacts']);
+    assert.equal(
+      parsedRes.orderExpressions.idExpression,
+      'e:model-name, n, e:git-branch, r, e:pending-input, nf:cache-hit-total, nf:cache-hit-total-bar, e:artifacts'
+    );
+
+    const saveRes = await svc.saveConfig({
+      action: 'save-both',
+      layout: validated,
+      deployHooks: false
+    });
+    assert.equal(saveRes.ok, true);
+    const cliSettings = JSON.parse(
+      fs.readFileSync(path.join(tmpHome, '.gemini', 'antigravity-cli', 'settings.json'), 'utf8')
+    );
+    assert.deepEqual(cliSettings.ui.footer.items, ['model-name', 'n', 'git-branch']);
+    assert.deepEqual(cliSettings.ui.footer.rightItems, ['pending-input', 'background-tasks', 'cache-hit-total', 'cache-hit-total-bar', 'artifacts']);
+    assert.equal(cliSettings.ui.footer.itemStyles['pending-input'], 'emoji');
+    assert.equal(cliSettings.ui.footer.itemStyles['cache-hit-total'], 'nf');
+    assert.equal(cliSettings.ui.footer.itemStyles['cache-hit-total-bar'], 'nf');
+    assert.equal(cliSettings.ui.footer.itemStyles['artifacts'], 'emoji');
+
+    const snapRes = await svc.getDashboardSnapshot({ hostLocale: 'zh-cn', forceRefresh: true });
+    assert.deepEqual(snapRes.snapshot.layout.rightItems, ['pending-input', 'background-tasks', 'cache-hit-total', 'cache-hit-total-bar', 'artifacts']);
+    assert.ok(snapRes.snapshot.orderExpressions.idExpression.includes(', r, e:pending-input, e:background-tasks, nf:cache-hit-total, nf:cache-hit-total-bar, e:artifacts'));
+  } finally {
+    fs.rmSync(tmpHome, { recursive: true, force: true });
+  }
+});
+
+test('saving panel preferences keeps filesystem metadata out of the JSON and never creates CLI settings', async t => {
+  const homeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-prefs-only-'));
+  t.after(() => fs.rmSync(homeDir, { recursive: true, force: true }));
+  const pluginDataDir = path.join(homeDir, 'plugin_data');
+  const svc = new StatuslineService({ homeDir, pluginRootDir: ROOT, pluginDataDir });
+  await svc.saveConfig({ action: 'save-prefs', panelPrefs: { viewDensity: 'strip' } });
+  const saved = JSON.parse(fs.readFileSync(path.join(pluginDataDir, 'panel-preferences.json'), 'utf8'));
+  assert.equal(saved.viewDensity, 'strip');
+  assert.equal(Object.hasOwn(saved, 'prefsMtimeMs'), false);
+  assert.equal(fs.existsSync(path.join(homeDir, '.gemini', 'antigravity-cli', 'settings.json')), false);
 });

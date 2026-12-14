@@ -115,9 +115,11 @@
 
 - `ui.language` 可為 `zh-tw` / `zh-cn` / `us` / `jp`
 - `ui.footer.labelStyle` 可為 `"text"`（預設，顯示文字標籤與冒號，如 `模型: Gemini 3.1 Pro`）、`"emoji"`（以專屬 Emoji 取代文字標籤並省略冒號，如 `🤖 Gemini 3.1 Pro`）或 `"nf"`（以 Nerd Font 圖示取代文字標籤並省略冒號，需終端機安裝 Nerd Font，如 `nf-fa-robot` (`U+EE0D`) + 空白 + `Gemini 3.1 Pro`）
-- `ui.footer.items` 為英文識別碼陣列，順序決定狀態列顯示順序
+- `ui.footer.items` 為英文識別碼陣列，順序決定狀態列主左側顯示順序
+- `ui.footer.rightItems`（選用）是單一右欄的一維陣列，只包含標準指標 ID 或內部的 `n` 空列佔位；尾端 `n` 會被修剪，沒有有效指標時不儲存此鍵。各列的 `│` 固定對齊。
+- 排序式以獨立的 `r` 切換至右欄，例如 `e:model-name, n, e:git-branch, r, e:pending-input`。以 `r` 開頭可只顯示右欄（`items: []`）；第二個以後的 `r` 不再切欄。`r` 不是樣式前綴。
 - 支援的識別碼（共 41 項）：`model-name` / `agent-profile` / `agent-state` / `mode` / `active-model` / `quota` / `quota-bar` / `quota-reset-countdown` / `quota-reset-time` / `quota-weekly` / `quota-weekly-bar` / `quota-weekly-countdown` / `quota-weekly-reset-time` / `plan-tier` / `account-email` / `context-used` / `context-used-bar` / `token-count` / `token-count-bar` / `cache-hit` / `cache-hit-bar` / `cache-hit-total` / `cache-hit-total-bar` / `project-path` / `project-full-path` / `git-branch` / `vcs-dirty` / `vcs-type` / `memory-usage` / `cli-version` / `conversation-id` / `conversation-title` / `sandbox-status` / `tool-confirmation` / `pending-input` / `background-tasks` / `subagents` / `artifacts` / `plugin-version` / `plugin-update` / `app-version`
-- 特殊識別碼：`n` 或 `newline` 用於強制換行（可重複出現）
+- 特殊識別碼：左側 `items` 中的 `n`（也接受 `newline`）強制換行；右側 `rightItems` 中的 `n` 表示留空一列。
 - 自訂設定：
   - `ui.footer.labelStyle`：標籤顯示樣式（`"text"`、`"emoji"` 或 `"nf"`，預設 `"text"`）
   - `ui.footer.barLength`：長條圖格數（預設 `10`）

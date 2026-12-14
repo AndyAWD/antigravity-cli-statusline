@@ -11,6 +11,7 @@ import {
   writeFileSyncAndVerifyNoBOM
 } from './fs-utils.mjs';
 import { discoverInstalledPluginSync, readPluginManifestFromDirSync } from './plugin-manifest.mjs';
+import { normalizeRightItems } from '../metrics/layout-utils.mjs';
 import { normalizeLabelStyle } from './normalize.mjs';
 import { safeRemoveSync } from './safe-cleanup.mjs';
 import { compareSemver } from './semver.mjs';
@@ -425,10 +426,15 @@ export function maybeAutoSyncCliHooksSync(options = {}) {
  * @param {string[]} items
  * @param {Record<string, string>} [itemStyles={}]
  * @param {string} [labelStyle='text']
+ * @param {string[]} [rightItems=[]]
  * @returns {{ labelStyle: 'text'|'emoji'|'nf', itemStyles?: Record<string, 'emoji'|'nf'> }}
  */
-export function normalizeR27FooterStyles(items = [], itemStyles = {}, labelStyle = 'text') {
-  const activeMetrics = (Array.isArray(items) ? items : []).filter(x => x !== 'n');
+export function normalizeR27FooterStyles(items = [], itemStyles = {}, labelStyle = 'text', rightItems = []) {
+  const combined = [
+    ...(Array.isArray(items) ? items : []),
+    ...(Array.isArray(rightItems) ? rightItems : [])
+  ];
+  const activeMetrics = combined.filter(x => x !== 'n' && x !== 'newline');
   const rawOverrides = itemStyles || {};
   const normDefault = normalizeLabelStyle(labelStyle);
   if (normDefault === 'emoji' || normDefault === 'nf') {
@@ -482,13 +488,25 @@ export function updateSingleSettingsAtomicSync(settingsPath, config, options = {
   delete settings.ui.labelStyle;
 
   settings.ui.footer.items = config.items;
+  const rightItems = normalizeRightItems(config.rightItems, config.items);
+  if (rightItems.length > 0) {
+    settings.ui.footer.rightItems = rightItems;
+  } else {
+    delete settings.ui.footer.rightItems;
+  }
+  delete settings.ui.footer.rightAlign; // 清除已廢止的多模式欄位
   if (config.timeFormat) settings.ui.footer.timeFormat = config.timeFormat;
   if (config.barLength && !isNaN(config.barLength) && config.barLength > 0) {
     settings.ui.footer.barLength = config.barLength;
   }
 
   if (options.useR27StyleNormalization) {
-    const normalizedStyles = normalizeR27FooterStyles(config.items, config.itemStyles, config.labelStyle || 'text');
+    const normalizedStyles = normalizeR27FooterStyles(
+      config.items,
+      config.itemStyles,
+      config.labelStyle || 'text',
+      rightItems
+    );
     settings.ui.footer.labelStyle = normalizedStyles.labelStyle;
     if (normalizedStyles.itemStyles !== undefined) {
       settings.ui.footer.itemStyles = normalizedStyles.itemStyles;

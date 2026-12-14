@@ -285,6 +285,265 @@ body {
   flex-shrink: 0;
 }
 
+/* 右側垂直欄：精簡列雙欄對齊格線 */
+.strip-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) fit-content(60%);
+  row-gap: 8px;
+  column-gap: 0;
+  align-items: stretch;
+}
+
+.strip-grid-full {
+  grid-column: 1 / -1;
+}
+
+.strip-grid-left {
+  background: var(--bg-2);
+  border: 1px solid var(--bd-2);
+  border-right: none;
+  border-radius: 6px 0 0 6px;
+  padding: 6px 12px 6px 10px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px;
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+
+.strip-grid-left.is-empty {
+  background: var(--bg-2);
+}
+
+.strip-grid-right {
+  background: var(--bg-2);
+  border: 1px solid var(--bd-2);
+  border-left: none;
+  border-radius: 0 6px 6px 0;
+  padding: 6px 10px 6px 0;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px;
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  min-width: 0;
+}
+
+.strip-right-divider {
+  color: var(--fg-3);
+  margin-right: 6px;
+  user-select: none;
+  flex-shrink: 0;
+}
+
+.strip-right-cell {
+  min-width: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 440px) {
+  .strip-grid {
+    grid-template-columns: minmax(0, 1fr) fit-content(50%);
+  }
+}
+
+/* 右側垂直欄：卡片流分欄配置 */
+.monitor-cards-split {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+}
+
+.monitor-cards-main {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.monitor-cards-right {
+  flex: 0 0 auto;
+  min-width: 156px;
+  max-width: 240px;
+  border-left: 1px solid var(--bd-2);
+  padding-left: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.monitor-cards-right-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--fg-2);
+  padding: 0 2px;
+}
+
+.monitor-cards-right-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.monitor-cards-right-spacer {
+  height: 12px;
+}
+
+@media (max-width: 640px) {
+  .monitor-cards-split {
+    flex-direction: column;
+  }
+  .monitor-cards-right {
+    width: 100%;
+    max-width: none;
+    border-left: none;
+    border-top: 1px solid var(--bd-2);
+    padding-left: 0;
+    padding-top: 10px;
+  }
+  .monitor-cards-right-list {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+    gap: 8px;
+  }
+}
+
+/* 編輯態左右雙欄工作區與右側垂直單列區塊 */
+.edit-workspace-split {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 288px;
+  gap: 12px;
+  align-items: stretch;
+}
+
+.edit-left-col {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.edit-right-col-box {
+  margin-top: 20px;
+  background: var(--bg-2);
+  border: 1.5px dashed var(--bd-1);
+  border-radius: 8px;
+  padding: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  transition: border-color 0.12s ease, background-color 0.12s ease, opacity 0.12s ease;
+}
+
+.edit-right-col-box.drop-active {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.rows-container.is-dragging-row .edit-right-col-box {
+  opacity: 0.45;
+  pointer-events: none;
+}
+
+.edit-right-col-header {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 11px;
+  color: var(--fg-2);
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--bd-2);
+}
+
+.edit-right-col-header-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.edit-right-chips {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  flex: 1;
+  min-height: 80px;
+}
+
+.edit-right-chips .chip {
+  width: 100%;
+}
+
+.edit-right-chips .chip .chip-title {
+  flex: 1;
+}
+
+.edit-right-chips .chip.drop-before::before,
+.edit-right-chips .chip.drop-after::after {
+  left: 0;
+  right: 0;
+  width: auto;
+  height: 3px;
+  top: auto;
+  bottom: auto;
+}
+
+.edit-right-chips .chip.drop-before::before {
+  top: -6px;
+}
+
+.edit-right-chips .chip.drop-after::after {
+  bottom: -6px;
+}
+
+.edit-right-chips .chip-merge-link {
+  align-self: center;
+  margin: -4px 0;
+}
+
+.edit-right-empty-hint {
+  font-size: 11px;
+  color: var(--fg-2);
+  line-height: 1.5;
+  padding: 12px 6px;
+  text-align: center;
+}
+
+@media (max-width: 720px) {
+  .edit-workspace-split {
+    grid-template-columns: 1fr;
+  }
+  .edit-right-col-box {
+    margin-top: 10px;
+  }
+}
+
+.edit-right-slot-num {
+  font-size: 10px;
+  font-weight: 700;
+  color: var(--fg-3);
+  background: var(--bg-3);
+  border-radius: 4px;
+  padding: 1px 4px;
+  flex-shrink: 0;
+}
+
+.chip.chip-spacer {
+  border-style: dashed;
+  color: var(--fg-2);
+}
+
+.drawer-item-badge.is-right-col {
+  color: var(--accent);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+
 /* 就地分列拖曳編輯樣式 */
 .edit-guide-bar {
   display: flex;

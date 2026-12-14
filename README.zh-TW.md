@@ -212,6 +212,7 @@ antigravity-cli-statusline/
   - 長條圖預設長度為 10 格（`[████████░░]`，可透過 `ui.footer.barLength` 自訂），絕對重置時間格式可透過 `ui.footer.timeFormat` 設定。
 - **換行與分區間隔**：
   - **強制換行（`n`）**：插入 `n` 在指定位置換行；連續插入 `n,n` 可產生一行空白分隔行。
+  - **單一右側垂直欄（`ui.footer.rightItems`）**：排序時在第一個右欄指標前加上獨立的 `r`，例如 `e:model-name, n, e:git-branch, r, e:pending-input, e:background-tasks`。每列的 `│` 固定對齊，終端寬度不足時右欄改在下方續行。`│` 與 `█` 以一格計算；建議使用 Windows Terminal、iTerm2 等現代 UTF-8 終端機，或在 macOS Terminal.app 關閉將寬度不明確字元視為雙寬的選項。
   - **自動智慧折行**：當指標總長度超出終端機或 2.0 面板寬度時，會以完整指標為單位自動折疊至下一行。
 - **動態色彩變換**：
   - 狀態列採用 24-bit truecolor 四階柔和配色（`#57caff` 藍色 → `#5cdb6d` 綠色 → `#ffd427` 黃色 → `#ff7daf` 粉紅色），依據額度剩餘比例或脈絡消耗比例動態變色；不同模型家族亦套用專屬品牌識別色。

@@ -7,11 +7,15 @@ import { formatResetTime } from '../../skills/agy-cli-statusline/scripts/lib/col
 import { formatOrderExpressions } from '../../skills/agy-cli-statusline/scripts/lib/metrics/layout-utils.mjs';
 import { ANSI_HEX_PALETTE, getPercentageTier } from '../../skills/agy-cli-statusline/scripts/lib/renderers/ansi.mjs';
 import {
+  buildRightColumnSlots,
+  buildStripRows,
   groupRowWithAdjacentMerges,
   isDashboardSnapshot,
   itemsToRows,
-  moveBlockInRows,
+  listEqual,
+  moveBlockAcrossLayout,
   moveRowInRows,
+  resolveRenderedRightCells,
   rowsEqual,
   rowsToItems
 } from './drag-rows.js';
@@ -28,6 +32,7 @@ const state = {
   tab: 'monitor', // 'monitor' | 'prefs'
   editMode: false,
   editRows: [],
+  editRightItems: [],
   editItemStyles: {},
   editLabelStyle: 'text',
   editTimeFormat: 'smart',
@@ -218,6 +223,7 @@ function renderColoredSegments(segments = [], countdownIso = '', isNfStyle = fal
 function cloneEditSnapshot() {
   return {
     editRows: state.editRows.map(r => [...r]),
+    editRightItems: [...state.editRightItems],
     editItemStyles: { ...state.editItemStyles },
     editLabelStyle: state.editLabelStyle,
     editLang: state.editLang
@@ -235,6 +241,7 @@ function undoEdit() {
   if (!state.editMode || state.editHistory.length === 0) return;
   const prev = state.editHistory.pop();
   state.editRows = prev.editRows;
+  state.editRightItems = Array.isArray(prev.editRightItems) ? [...prev.editRightItems] : [];
   state.editItemStyles = prev.editItemStyles;
   state.editLabelStyle = prev.editLabelStyle;
   if (prev.editLang) state.editLang = prev.editLang;
@@ -243,6 +250,7 @@ function undoEdit() {
 
 function syncEditDraftFromSnapshot(snap) {
   state.editRows = itemsToRows(snap.layout.items);
+  state.editRightItems = Array.isArray(snap.layout.rightItems) ? [...snap.layout.rightItems] : [];
   state.editItemStyles = { ...(snap.layout.itemStyles || {}) };
   state.editLabelStyle = snap.layout.labelStyle || 'text';
   state.editTimeFormat = snap.layout.timeFormat || 'smart';
@@ -322,6 +330,7 @@ async function saveConfigAction(action, extra = {}) {
   const layout = {
     lang: state.editLang,
     items: rowsToItems(state.editRows),
+    rightItems: state.editRightItems,
     itemStyles: state.editItemStyles,
     labelStyle: state.editLabelStyle,
     timeFormat: state.editTimeFormat,
@@ -375,7 +384,10 @@ function startDrag(ev, payload) {
   let scrollRafId = null;
   const containerEl = document.querySelector('.rows-container');
 
-  const isEffectiveBlockDrop = (candidate) => !rowsEqual(moveBlockInRows(state.editRows, payload, candidate), state.editRows);
+  const isEffectiveBlockDrop = (candidate) => {
+    const next = moveBlockAcrossLayout(state.editRows, state.editRightItems, payload, candidate);
+    return !rowsEqual(next.rows, state.editRows) || !listEqual(next.rightItems, state.editRightItems);
+  };
 
   const updateHitTarget = (clientX, clientY) => {
     clearDropVisuals();
@@ -385,6 +397,29 @@ function startDrag(ev, payload) {
     if (!hit) return;
 
     if (payload.dragKind === 'block') {
+      const rightChipEl = hit.closest('[data-drop-kind="right-chip"]');
+      if (rightChipEl) {
+        if (payload.sourceEl && rightChipEl === payload.sourceEl) return;
+        const rightIdx = parseInt(rightChipEl.getAttribute('data-right-idx') || '0', 10);
+        const rect = rightChipEl.getBoundingClientRect();
+        const position = clientY < (rect.top + rect.height / 2) ? 'before' : 'after';
+        const candidate = { kind: 'right-chip', rightIdx, position };
+        if (isEffectiveBlockDrop(candidate)) {
+          rightChipEl.classList.add(position === 'before' ? 'drop-before' : 'drop-after');
+          currentDropTarget = candidate;
+        }
+        return;
+      }
+
+      const rightColEl = hit.closest('[data-drop-kind="right-col"]');
+      if (rightColEl) {
+        const candidate = { kind: 'right-col' };
+        if (isEffectiveBlockDrop(candidate)) {
+          rightColEl.classList.add('drop-active');
+          currentDropTarget = candidate;
+        }
+        return;
+      }
       const chipEl = hit.closest('[data-drop-kind="chip"]');
       if (chipEl) {
         if (payload.sourceEl && chipEl === payload.sourceEl) return;
@@ -591,19 +626,260 @@ function startDrag(ev, payload) {
 }
 
 function applyDrop(payload, dropTarget) {
-  let nextRows;
   if (payload.dragKind === 'row' && dropTarget.kind === 'row-slot') {
-    nextRows = moveRowInRows(state.editRows, payload.rowIdx, dropTarget.insertRowIdx);
-  } else if (payload.dragKind === 'block') {
-    nextRows = moveBlockInRows(state.editRows, payload, dropTarget);
-  } else {
+    const nextRows = moveRowInRows(state.editRows, payload.rowIdx, dropTarget.insertRowIdx);
+    if (rowsEqual(nextRows, state.editRows)) return;
+    pushEditUndoSnapshot();
+    state.editRows = nextRows;
+    render();
     return;
   }
 
-  if (rowsEqual(nextRows, state.editRows)) return;
-  pushEditUndoSnapshot();
-  state.editRows = nextRows;
-  render();
+  if (payload.dragKind === 'block') {
+    const next = moveBlockAcrossLayout(state.editRows, state.editRightItems, payload, dropTarget);
+    if (rowsEqual(next.rows, state.editRows) && listEqual(next.rightItems, state.editRightItems)) {
+      return;
+    }
+    pushEditUndoSnapshot();
+    state.editRows = next.rows;
+    state.editRightItems = next.rightItems;
+    render();
+  }
+}
+
+function buildMetricCardElement(g, snap) {
+  const itemData = snap.renderedItems?.[g.style]?.[g.key] || snap.renderedItems?.text?.[g.key];
+  if (!itemData || !itemData.plainText) return null;
+
+  const card = el('div', { className: 'metric-card' });
+  const hasSeparateLabel = Boolean(itemData.label && g.style === 'text');
+  if (hasSeparateLabel) {
+    card.appendChild(el('div', { className: 'metric-card-label', textContent: itemData.label }));
+  }
+  const displaySegments = hasSeparateLabel && Array.isArray(itemData.valueSegments)
+    ? itemData.valueSegments
+    : itemData.segments;
+  const valEl = el('div', {
+    className: g.style === 'nf' ? 'metric-card-val is-nf-style' : 'metric-card-val'
+  }, [
+    renderColoredSegments(displaySegments, getCountdownIsoForKey(g.key, snap), g.style === 'nf')
+  ]);
+  card.appendChild(valEl);
+
+  let barPct = null;
+  if (g.key.startsWith('quota-weekly')) barPct = snap.quotas.weekly.remainingPct;
+  else if (g.key === 'quota' || g.key === 'quota-bar' || g.key === 'quota+bar') barPct = snap.quotas.shortTerm.remainingPct;
+  else if (g.key.startsWith('context-used')) barPct = snap.context.usedPct;
+  else if (g.key.startsWith('token-count')) barPct = snap.context.tokenPct ?? snap.context.usedPct;
+  else if (g.key.startsWith('cache-hit-total') && typeof snap.context?.cacheHitTotalRate === 'number') {
+    barPct = snap.context.cacheHitTotalRate;
+  }
+  else if (g.key.startsWith('cache-hit') && typeof snap.context?.cacheHitRate === 'number') {
+    barPct = snap.context.cacheHitRate;
+  }
+
+  if (barPct !== null) {
+    const fillPct = Math.max(0, Math.min(100, barPct));
+    const isUsage = g.key.startsWith('context-used') || g.key.startsWith('token-count');
+    const colorPct = isUsage ? (100 - fillPct) : fillPct;
+    const fill = el('div', { className: 'progress-fill' });
+    fill.style.width = `${fillPct}%`;
+    fill.style.background = getTierColor(colorPct);
+    card.appendChild(el('div', { className: 'progress-track' }, [fill]));
+  }
+  return card;
+}
+
+function renderEditRightColumnBox(snap, t) {
+  const rightList = Array.isArray(state.editRightItems) ? state.editRightItems : [];
+  const nonSpacerCount = rightList.filter(id => id !== 'n').length;
+  const box = el('div', {
+    className: 'edit-right-col-box',
+    'data-drop-kind': 'right-col'
+  });
+
+  const header = el('div', { className: 'edit-right-col-header' }, [
+    el('div', { className: 'topbar-group' }, [
+      el('span', { className: 'edit-row-title', textContent: t.rightColTitle }),
+      el('span', { className: 'edit-row-count', textContent: t.rowItemCount.replace('{count}', String(nonSpacerCount)) })
+    ]),
+    el('div', { className: 'edit-right-col-header-row' }, [
+      el('button', {
+        className: 'btn btn-sm',
+        textContent: t.addRightSpacer,
+        onClick: () => {
+          pushEditUndoSnapshot();
+          state.editRightItems.push('n');
+          render();
+        }
+      }),
+      rightList.length > 0
+        ? el('button', {
+            className: 'btn btn-sm',
+            textContent: t.clearRightCol,
+            onClick: () => {
+              pushEditUndoSnapshot();
+              state.editRightItems = [];
+              render();
+            }
+          })
+        : null
+    ])
+  ]);
+
+  const chipsWrap = el('div', { className: 'edit-right-chips' });
+  if (rightList.length === 0) {
+    chipsWrap.appendChild(el('span', {
+      className: 'edit-right-empty-hint',
+      textContent: t.rightColEmptyHint
+    }));
+  } else {
+    const slots = buildRightColumnSlots(
+      rightList, state.editItemStyles, state.editLabelStyle, snap.registry.adjacentPairs, snap.renderedItems
+    );
+    rightList.forEach((id, rIdx) => {
+      const { kind, number, pairedWithNext } = slots[rIdx];
+      const note = kind === 'full' ? t.rightFullWidthNote : (kind === 'unavailable' ? t.rightUnavailableNote : undefined);
+      const slotBadge = el('span', {
+        className: 'edit-right-slot-num',
+        textContent: number === null ? (kind === 'full' ? '↳' : '—') : `#${number}`,
+        'data-slot-kind': kind,
+        title: note,
+        'aria-label': note
+      });
+      if (id === 'n') {
+        const spacerChip = el('div', {
+          className: 'chip chip-spacer',
+          'data-drop-kind': 'right-chip',
+          'data-right-idx': String(rIdx),
+          title: t.rightColSpacer
+        });
+        spacerChip.addEventListener('pointerdown', (ev) => {
+          if (ev.button !== 0) return;
+          if (ev.target?.closest?.('button, input, select, textarea, a, label')) return;
+          startDrag(ev, {
+            dragKind: 'block',
+            from: 'right',
+            id: 'n',
+            rightIdx: rIdx,
+            sourceEl: spacerChip,
+            label: t.rightColSpacer
+          });
+        });
+        spacerChip.appendChild(el('span', { className: 'chip-handle', textContent: '⋮⋮' }));
+        spacerChip.appendChild(slotBadge);
+        spacerChip.appendChild(el('span', { className: 'chip-title', textContent: t.rightColSpacer }));
+        spacerChip.appendChild(el('button', {
+          className: 'chip-remove-btn',
+          textContent: '×',
+          title: t.removeBlock,
+          onClick: () => {
+            pushEditUndoSnapshot();
+            state.editRightItems.splice(rIdx, 1);
+            render();
+          }
+        }));
+        chipsWrap.appendChild(spacerChip);
+        return;
+      }
+
+      const emoji = snap.registry.emojiMap[id] || '•';
+      const effectiveStyle = state.editItemStyles[id] || state.editLabelStyle;
+      const renderedInfo = snap.renderedItems?.text?.[id];
+      const metricDef = snap.registry.metrics.find(m => m.id === id);
+      const isBarMetric = snap.registry.adjacentPairs.some(p => p.bar === id);
+      const sameLangAsSnap = state.editLang === snap.layout?.lang;
+      let shortTitle;
+      if (sameLangAsSnap && renderedInfo?.label) {
+        shortTitle = isBarMetric ? `${renderedInfo.label} ${t.barSuffix}` : renderedInfo.label;
+      } else {
+        shortTitle = metricDef?.descriptions?.[state.editLang] || metricDef?.descriptions?.us || id;
+      }
+      const liveVal = renderedInfo?.valueText || renderedInfo?.plainText || '';
+
+      const chip = el('div', {
+        className: 'chip',
+        'data-drop-kind': 'right-chip',
+        'data-right-idx': String(rIdx),
+        title: liveVal ? `${id} · ${liveVal}` : id
+      });
+
+      chip.addEventListener('pointerdown', (ev) => {
+        if (ev.button !== 0) return;
+        if (ev.target?.closest?.('button, input, select, textarea, a, label')) return;
+        startDrag(ev, {
+          dragKind: 'block',
+          from: 'right',
+          id,
+          rightIdx: rIdx,
+          sourceEl: chip,
+          label: `${emoji} ${shortTitle}`
+        });
+      });
+
+      chip.appendChild(el('span', { className: 'chip-handle', textContent: '⋮⋮' }));
+      chip.appendChild(slotBadge);
+      chip.appendChild(el('span', { className: 'chip-title', textContent: `${emoji} ${shortTitle}` }));
+      chip.appendChild(el('span', { className: 'style-seg' }, [
+        el('button', {
+          className: `style-seg-btn ${effectiveStyle === 'text' ? 'is-active' : ''}`,
+          textContent: t.styleTextShort,
+          title: t.styleSwitchToText,
+          onClick: () => {
+            if (effectiveStyle === 'text') return;
+            pushEditUndoSnapshot();
+            state.editItemStyles[id] = 'text';
+            render();
+          }
+        }),
+        el('button', {
+          className: `style-seg-btn ${effectiveStyle === 'emoji' ? 'is-active' : ''}`,
+          textContent: '😊',
+          title: t.styleSwitchToEmoji,
+          onClick: () => {
+            if (effectiveStyle === 'emoji') return;
+            pushEditUndoSnapshot();
+            state.editItemStyles[id] = 'emoji';
+            render();
+          }
+        }),
+        el('button', {
+          className: `style-seg-btn ${effectiveStyle === 'nf' ? 'is-active' : ''}`,
+          textContent: t.styleNfShort,
+          title: t.styleSwitchToNf,
+          onClick: () => {
+            if (effectiveStyle === 'nf') return;
+            pushEditUndoSnapshot();
+            state.editItemStyles[id] = 'nf';
+            render();
+          }
+        })
+      ]));
+      chip.appendChild(el('button', {
+        className: 'chip-remove-btn',
+        textContent: '×',
+        title: t.removeBlock,
+        onClick: () => {
+          pushEditUndoSnapshot();
+          state.editRightItems.splice(rIdx, 1);
+          render();
+        }
+      }));
+
+      chipsWrap.appendChild(chip);
+      if (pairedWithNext) {
+        chipsWrap.appendChild(el('span', {
+          className: 'chip-merge-link',
+          textContent: '🔗',
+          title: t.mergePairTip
+        }));
+      }
+    });
+  }
+
+  box.appendChild(header);
+  box.appendChild(chipsWrap);
+  return box;
 }
 
 function renderMonitorView(root, snap, t) {
@@ -650,8 +926,10 @@ function renderMonitorView(root, snap, t) {
       })
     ]));
 
+    const leftCol = el('div', { className: 'edit-left-col' });
+
     rows.forEach((row, rIdx) => {
-      container.appendChild(el('div', {
+      leftCol.appendChild(el('div', {
         className: 'drop-slot-between',
         'data-drop-kind': 'between-rows',
         'data-row': String(rIdx)
@@ -833,10 +1111,10 @@ function renderMonitorView(root, snap, t) {
 
       rowBox.appendChild(header);
       rowBox.appendChild(chipsWrap);
-      container.appendChild(rowBox);
+      leftCol.appendChild(rowBox);
     });
 
-    container.appendChild(el('div', {
+    leftCol.appendChild(el('div', {
       className: 'drop-slot-between drop-slot-between-tail',
       'data-drop-kind': 'between-rows',
       'data-row': String(rows.length)
@@ -844,13 +1122,13 @@ function renderMonitorView(root, snap, t) {
       el('span', { className: 'drop-label-row', textContent: t.dropRowHere })
     ]));
 
-    container.appendChild(el('div', {
+    leftCol.appendChild(el('div', {
       className: 'drop-new-row',
       'data-drop-kind': 'new-row',
       textContent: t.dropNewRow
     }));
 
-    container.appendChild(el('div', { className: 'topbar-group' }, [
+    leftCol.appendChild(el('div', { className: 'topbar-group' }, [
       el('button', {
         className: 'btn btn-sm',
         textContent: t.addEmptyRow,
@@ -862,96 +1140,123 @@ function renderMonitorView(root, snap, t) {
       })
     ]));
 
+    const workspaceSplit = el('div', { className: 'edit-workspace-split' }, [
+      leftCol,
+      renderEditRightColumnBox(snap, t)
+    ]);
+    container.appendChild(workspaceSplit);
+
     root.appendChild(container);
     renderEditorDrawer(root, snap, t);
     return;
   }
 
-  // 監控態：完全依使用者分列與 n 換行渲染
-  for (const row of rows) {
-    if (row.length === 0) {
-      const spacer = el('div');
-      spacer.style.height = '6px';
-      container.appendChild(spacer);
-      continue;
-    }
+  const rightItems = Array.isArray(snap.layout.rightItems) ? snap.layout.rightItems : [];
 
-    const groups = groupRowWithAdjacentMerges(row, itemStyles, labelStyle, snap.registry.adjacentPairs);
-    if (density === 'strip') {
-      const stripFlow = el('div', { className: 'strip-flow' });
-      for (const g of groups) {
-        const itemData = snap.renderedItems?.[g.style]?.[g.key] || snap.renderedItems?.text?.[g.key];
-        if (!itemData?.segments?.length || !itemData.plainText) continue;
-        const isMultiline = itemData.plainText.includes('\n');
-        const contentEl = el('span', {
-          className: g.style === 'nf' ? 'strip-item-content is-nf-style' : 'strip-item-content'
-        }, [
-          renderColoredSegments(itemData.segments, getCountdownIsoForKey(g.key, snap), g.style === 'nf')
-        ]);
-        const itemEl = el('span', {
-          className: isMultiline ? 'strip-item strip-item-multiline' : 'strip-item'
-        }, [contentEl]);
-        stripFlow.appendChild(itemEl);
+  if (density === 'strip') {
+    const plan = buildStripRows({
+      items: snap.layout.items,
+      rightItems,
+      itemStyles,
+      labelStyle,
+      adjacentPairs: snap.registry.adjacentPairs,
+      renderedItems: snap.renderedItems
+    });
+    const strip = plan.hasRightColumn ? el('div', { className: 'strip-grid' }) : container;
+    const fullClass = plan.hasRightColumn ? ' strip-grid-full' : '';
+    const renderMetric = ({ group, itemData }) =>
+      renderColoredSegments(itemData.segments, getCountdownIsoForKey(group.key, snap), group.style === 'nf');
+    const renderFlow = (metrics) => el('div', { className: 'strip-flow-clip' }, [
+      el('div', { className: 'strip-flow' }, metrics.map(metric =>
+        el('span', {
+          className: metric.itemData.plainText.includes('\n') ? 'strip-item strip-item-multiline' : 'strip-item'
+        }, [el('span', {
+          className: metric.group.style === 'nf' ? 'strip-item-content is-nf-style' : 'strip-item-content'
+        }, [renderMetric(metric)])])
+      ))
+    ]);
+
+    for (const entry of plan.rows) {
+      if (entry.kind === 'spacer') {
+        const spacer = el('div', { className: fullClass.trim() });
+        spacer.style.height = '6px';
+        strip.appendChild(spacer);
+      } else if (entry.kind === 'paired') {
+        const hasLeft = entry.left.length > 0;
+        strip.appendChild(el('div', { className: hasLeft ? 'strip-grid-left' : 'strip-grid-left is-empty' }, [
+          hasLeft ? renderFlow(entry.left) : null
+        ]));
+        strip.appendChild(el('div', { className: 'strip-grid-right' }, [
+          el('span', { className: 'strip-right-divider', textContent: '│' }),
+          el('span', {
+            className: entry.right.group.style === 'nf' ? 'strip-right-cell is-nf-style' : 'strip-right-cell'
+          }, [renderMetric(entry.right)])
+        ]));
+      } else {
+        const [only] = entry.left;
+        const content = plan.hasRightColumn && entry.left.length === 1 && only.itemData.plainText.includes('\n')
+          ? el('span', {
+              className: only.group.style === 'nf' ? 'strip-item-content is-nf-style' : 'strip-item-content'
+            }, [renderMetric(only)])
+          : renderFlow(entry.left);
+        strip.appendChild(el('div', { className: 'strip-row' + fullClass }, [content]));
       }
-      if (stripFlow.childNodes.length > 0) {
-        const strip = el('div', { className: 'strip-row' }, [
-          el('div', { className: 'strip-flow-clip' }, [stripFlow])
-        ]);
-        container.appendChild(strip);
+    }
+    if (plan.hasRightColumn) container.appendChild(strip);
+  } else {
+    const rightCells = resolveRenderedRightCells(
+      rightItems, itemStyles, labelStyle, snap.registry.adjacentPairs, snap.renderedItems
+    );
+    const hasRightColumn = rightCells.length > 0;
+    if (hasRightColumn) {
+      container.classList.add('monitor-cards-main');
+    }
+    for (const row of rows) {
+      if (row.length === 0) {
+        const spacer = el('div');
+        spacer.style.height = '6px';
+        container.appendChild(spacer);
+        continue;
       }
-    } else {
+
+      const groups = groupRowWithAdjacentMerges(row, itemStyles, labelStyle, snap.registry.adjacentPairs);
       const rowGrid = el('div', { className: 'row-cards' });
       for (const g of groups) {
-        const itemData = snap.renderedItems?.[g.style]?.[g.key] || snap.renderedItems?.text?.[g.key];
-        if (!itemData || !itemData.plainText) continue;
-
-        const card = el('div', { className: 'metric-card' });
-        const hasSeparateLabel = Boolean(itemData.label && g.style === 'text');
-        if (hasSeparateLabel) {
-          card.appendChild(el('div', { className: 'metric-card-label', textContent: itemData.label }));
-        }
-        const displaySegments = hasSeparateLabel && Array.isArray(itemData.valueSegments)
-          ? itemData.valueSegments
-          : itemData.segments;
-        const valEl = el('div', {
-          className: g.style === 'nf' ? 'metric-card-val is-nf-style' : 'metric-card-val'
-        }, [
-          renderColoredSegments(displaySegments, getCountdownIsoForKey(g.key, snap), g.style === 'nf')
-        ]);
-        card.appendChild(valEl);
-
-        // 若為進度條相關指標，附上原生平滑進度條
-        let barPct = null;
-        if (g.key.startsWith('quota-weekly')) barPct = snap.quotas.weekly.remainingPct;
-        else if (g.key === 'quota' || g.key === 'quota-bar' || g.key === 'quota+bar') barPct = snap.quotas.shortTerm.remainingPct;
-        else if (g.key.startsWith('context-used')) barPct = snap.context.usedPct;
-        else if (g.key.startsWith('token-count')) barPct = snap.context.tokenPct ?? snap.context.usedPct;
-        else if (g.key.startsWith('cache-hit-total') && typeof snap.context?.cacheHitTotalRate === 'number') {
-          barPct = snap.context.cacheHitTotalRate;
-        }
-        else if (g.key.startsWith('cache-hit') && typeof snap.context?.cacheHitRate === 'number') {
-          barPct = snap.context.cacheHitRate;
-        }
-
-        if (barPct !== null) {
-          const fillPct = Math.max(0, Math.min(100, barPct));
-          const isUsage = g.key.startsWith('context-used') || g.key.startsWith('token-count');
-          const colorPct = isUsage ? (100 - fillPct) : fillPct;
-          const fill = el('div', { className: 'progress-fill' });
-          fill.style.width = `${fillPct}%`;
-          fill.style.background = getTierColor(colorPct);
-          card.appendChild(el('div', { className: 'progress-track' }, [fill]));
-        }
-
-        rowGrid.appendChild(card);
+        const card = buildMetricCardElement(g, snap);
+        if (card) rowGrid.appendChild(card);
       }
       if (rowGrid.childNodes.length > 0) {
         container.appendChild(rowGrid);
       }
     }
+
+    if (hasRightColumn) {
+      const rightCardsList = el('div', { className: 'monitor-cards-right-list' });
+      for (const rCell of rightCells) {
+        if (rCell === null) {
+          rightCardsList.appendChild(el('div', { className: 'monitor-cards-right-spacer' }));
+          continue;
+        }
+        const card = buildMetricCardElement(rCell.group, snap);
+        if (card) rightCardsList.appendChild(card);
+      }
+      const rightPanel = el('aside', { className: 'monitor-cards-right' }, [
+        el('div', { className: 'monitor-cards-right-header', textContent: t.rightColTitle }),
+        rightCardsList
+      ]);
+      const splitWrap = el('div', { className: 'monitor-cards-split' }, [
+        container,
+        rightPanel
+      ]);
+      root.appendChild(splitWrap);
+    } else {
+      root.appendChild(container);
+    }
   }
 
-  root.appendChild(container);
+  if (density === 'strip') {
+    root.appendChild(container);
+  }
 
   // 可收合 tokenBreakdown 明細抽屜（含視覺堆疊條與 usage 摘要；同對話串流真空期退讓記憶體快照防閃滅）
   const activeConvId = snap.session?.conversationId || '';
@@ -1029,7 +1334,8 @@ function renderMonitorView(root, snap, t) {
 
 function renderDrawerCategories(catsContainer, snap, t) {
   catsContainer.innerHTML = '';
-  const usedIds = new Set(rowsToItems(state.editRows).filter(x => x !== 'n'));
+  const leftUsedIds = new Set(rowsToItems(state.editRows).filter(x => x !== 'n'));
+  const rightUsedIds = new Set((state.editRightItems || []).filter(x => x !== 'n'));
   const q = state.searchQuery.trim().toLowerCase();
 
   for (const cat of snap.registry.categories) {
@@ -1046,19 +1352,26 @@ function renderDrawerCategories(catsContainer, snap, t) {
     const grid = el('div', { className: 'cat-grid' });
     for (const m of catMetrics) {
       const desc = m.descriptions?.[state.editLang] || m.descriptions?.us || m.id;
-      const active = usedIds.has(m.id);
+      const inLeft = leftUsedIds.has(m.id);
+      const inRight = rightUsedIds.has(m.id);
+      const active = inLeft || inRight;
       const toggleMetric = () => {
         pushEditUndoSnapshot();
         if (active) {
-          const nextRows = [];
-          for (const r of state.editRows) {
-            const had = r.length > 0;
-            const filtered = r.filter(x => x !== m.id);
-            if (!had || filtered.length > 0) {
-              nextRows.push(filtered);
+          if (inLeft) {
+            const nextRows = [];
+            for (const r of state.editRows) {
+              const had = r.length > 0;
+              const filtered = r.filter(x => x !== m.id);
+              if (!had || filtered.length > 0) {
+                nextRows.push(filtered);
+              }
             }
+            state.editRows = nextRows.length > 0 ? nextRows : [[]];
           }
-          state.editRows = nextRows.length > 0 ? nextRows : [[]];
+          if (inRight) {
+            state.editRightItems = state.editRightItems.filter(x => x !== m.id);
+          }
         } else {
           if (state.editRows.length === 0) state.editRows.push([]);
           state.editRows[state.editRows.length - 1].push(m.id);
@@ -1066,6 +1379,7 @@ function renderDrawerCategories(catsContainer, snap, t) {
         render();
       };
 
+      const badgeText = inRight ? `│${t.inRightColBadge}` : (inLeft ? '✓' : '＋');
       const itemWrap = el('div', {
         className: `drawer-item ${active ? 'is-active' : ''}`,
         role: 'button',
@@ -1097,7 +1411,7 @@ function renderDrawerCategories(catsContainer, snap, t) {
       }, [
         el('span', { className: 'chip-handle', textContent: '⋮⋮' }),
         el('span', { className: 'drawer-item-label', textContent: `${m.emoji} ${desc}` }),
-        el('span', { className: 'drawer-item-badge', textContent: active ? '✓' : '＋' })
+        el('span', { className: inRight ? 'drawer-item-badge is-right-col' : 'drawer-item-badge', textContent: badgeText })
       ]);
       grid.appendChild(itemWrap);
     }
@@ -1132,6 +1446,7 @@ function renderEditorDrawer(root, snap, t) {
           ['context-used', 'context-used-bar', 'token-count'],
           ['git-branch', 'vcs-dirty', 'agent-state']
         ];
+        state.editRightItems = [];
         render();
       }
     }),
@@ -1142,6 +1457,7 @@ function renderEditorDrawer(root, snap, t) {
         pushEditUndoSnapshot();
         const all = snap.registry.metrics.map(m => m.id);
         state.editRows = [all.slice(0, 8), all.slice(8, 18), all.slice(18, 28), all.slice(28)];
+        state.editRightItems = [];
         render();
       }
     })
@@ -1210,9 +1526,10 @@ function renderEditorDrawer(root, snap, t) {
       onClick: async () => {
         const res = await saveConfigAction('parse-order-expression', { orderExpression: importInput.value });
         const parsed = res?.structuredContent?.parsed;
-        if (parsed?.items?.length) {
+        if (parsed?.items?.length || parsed?.rightItems?.length) {
           pushEditUndoSnapshot();
-          state.editRows = itemsToRows(parsed.items);
+          state.editRows = itemsToRows(parsed.items || []);
+          state.editRightItems = Array.isArray(parsed.rightItems) ? [...parsed.rightItems] : [];
           state.editItemStyles = { ...(parsed.itemStyles || {}) };
           state.editLabelStyle = 'text';
           render();
@@ -1223,7 +1540,7 @@ function renderEditorDrawer(root, snap, t) {
       className: 'btn btn-sm',
       textContent: t.copyIdExpr,
       onClick: () => {
-        const expr = formatOrderExpressions(rowsToItems(state.editRows), state.editItemStyles, state.editLabelStyle, snap.registry.metrics.map(m => m.id));
+        const expr = formatOrderExpressions(rowsToItems(state.editRows), state.editItemStyles, state.editLabelStyle, snap.registry.metrics.map(m => m.id), state.editRightItems);
         copyTextWithFallback(expr.idExpression, t);
       }
     }),
@@ -1231,7 +1548,7 @@ function renderEditorDrawer(root, snap, t) {
       className: 'btn btn-sm',
       textContent: t.copyNumExpr,
       onClick: () => {
-        const expr = formatOrderExpressions(rowsToItems(state.editRows), state.editItemStyles, state.editLabelStyle, snap.registry.metrics.map(m => m.id));
+        const expr = formatOrderExpressions(rowsToItems(state.editRows), state.editItemStyles, state.editLabelStyle, snap.registry.metrics.map(m => m.id), state.editRightItems);
         copyTextWithFallback(expr.numericExpression, t);
       }
     })

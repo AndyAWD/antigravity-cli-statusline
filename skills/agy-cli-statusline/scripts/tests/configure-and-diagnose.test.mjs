@@ -17,6 +17,7 @@ import {
 } from '../diagnose-statusline.mjs';
 import { isDirectExecution, listMjsFilesRecursiveSync } from '../lib/core/fs-utils.mjs';
 import { compareSemver } from '../lib/core/semver.mjs';
+import { formatOrderExpressions } from '../lib/metrics/layout-utils.mjs';
 import { runScript, rmRfSync, copyScriptsWithLib } from './helpers.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -999,6 +1000,20 @@ async function testCase10FiveCategoryTabsAndParenthesisDefense() {
   const resNfSpaceNewline = parseOrderAndStyles('nf model-name n quota', testIds);
   assert.deepStrictEqual(resNfSpaceNewline.items, ['model-name', 'n', 'quota']);
   assert.deepStrictEqual(resNfSpaceNewline.itemStyles, { 'model-name': 'nf' });
+
+  // 14. Full-width outer brackets and pasted option labels may also arrive without commas.
+  assert.deepStrictEqual(parseOrderAndStyles('［ｒ，ｅ１］', testIds), {
+    items: [], rightItems: ['model-name'], itemStyles: { 'model-name': 'emoji' }
+  });
+  assert.deepStrictEqual(parseOrderAndStyles('［ｒ，ｎｆ１］', testIds), {
+    items: [], rightItems: ['model-name'], itemStyles: { 'model-name': 'nf' }
+  });
+  const pasteIds = ['model-name', 'quota', 'pending-input'];
+  assert.deepStrictEqual(parseOrderAndStyles('r, (quota) (pending-input)', pasteIds).rightItems, ['quota', 'pending-input']);
+  assert.deepStrictEqual(parseOrderAndStyles('r, (quota) n pending-input', pasteIds).rightItems, ['quota', 'n', 'pending-input']);
+  assert.deepStrictEqual(parseOrderAndStyles('r, (quota) 1. Quota (quota) e:pending-input', pasteIds), {
+    items: [], rightItems: ['quota', 'pending-input'], itemStyles: { 'pending-input': 'emoji' }
+  });
 
   console.log('✅ 測試情境 10 通過！');
 }
@@ -2383,11 +2398,161 @@ async function runAllTests() {
     await testCase18CheckPluginHookSyncAudit5();
     await testCase19PanelPreferencesCliSync();
     await testCase20DynamicNodeLauncherAdaptationAndDiagnostics();
+    await testCase21RightColumnOrderAndSettings();
     console.log('\n🎉 所有跨平台整合測試皆已成功通過！');
     process.exit(0);
   } catch (error) {
     console.error('\n❌ 測試執行失敗:', error);
     process.exit(1);
+  }
+}
+
+// ==========================================
+// 測試情境 21：單一右側欄的 r 語法、Nerd Font / 累計快取混搭與三層診斷
+// ==========================================
+async function testCase21RightColumnOrderAndSettings() {
+  console.log('\n--- 執行測試情境 21：單一右側欄的 r 語法、Nerd Font 混搭與三層診斷 ---');
+  const ids = ['model-name', 'git-branch', 'quota', 'cache-hit-total', 'cache-hit-total-bar', 'pending-input', 'background-tasks'];
+  const both = parseOrderAndStyles('e1, n, e2, Ｒ, e6, n, r, e7, n, n', ids);
+  assert.deepStrictEqual(both, {
+    items: ['model-name', 'n', 'git-branch'],
+    rightItems: ['pending-input', 'n', 'background-tasks'],
+    itemStyles: {
+      'model-name': 'emoji',
+      'git-branch': 'emoji',
+      'pending-input': 'emoji',
+      'background-tasks': 'emoji'
+    }
+  }, 'r 應切換至單一右側欄，重複 r 不切回，保留內部 n 並裁除尾部 n');
+
+  const only = parseOrderAndStyles('ｒ e6 e7 n', ids);
+  assert.deepStrictEqual(only.items, []);
+  assert.deepStrictEqual(only.rightItems, ['pending-input', 'background-tasks']);
+  assert.deepStrictEqual(parseOrderAndStyles('e1, e6, r, e6, e7', ids).rightItems, ['background-tasks']);
+  assert.deepStrictEqual(parseOrderAndStyles('e1, r, n, n', ids).rightItems, []);
+
+  assert.deepStrictEqual(parseOrderAndStyles('r 3. Quota (quota)', ids), {
+    items: [],
+    rightItems: ['quota'],
+    itemStyles: {}
+  });
+  assert.deepStrictEqual(parseOrderAndStyles('e1 r e: 3. Quota (quota)', ids), {
+    items: ['model-name'],
+    rightItems: ['quota'],
+    itemStyles: { 'model-name': 'emoji', 'quota': 'emoji' }
+  });
+  assert.deepStrictEqual(parseOrderAndStyles('r nf 3. Quota (quota)', ids), {
+    items: [],
+    rightItems: ['quota'],
+    itemStyles: { 'quota': 'nf' }
+  });
+  assert.deepStrictEqual(parseOrderAndStyles('［ｒ，ｎｆ：ｃａｃｈｅ－ｈｉｔ－ｔｏｔａｌ］', ids), {
+    items: [],
+    rightItems: ['cache-hit-total'],
+    itemStyles: { 'cache-hit-total': 'nf' }
+  });
+  for (const token of ['|', '｜', '│', '┃', '¦', 'right', 'r:e6', 'r6']) {
+    const parsed = parseOrderAndStyles(`e1, ${token}, e7`, ids);
+    assert.deepStrictEqual(parsed.items, ['model-name', 'background-tasks']);
+    assert.deepStrictEqual(parsed.rightItems, [], `${token} 不得切換側欄`);
+  }
+
+  const expr = formatOrderExpressions(both.items, both.itemStyles, 'text', ids, both.rightItems);
+  assert.strictEqual(expr.idExpression, 'e:model-name, n, e:git-branch, r, e:pending-input, n, e:background-tasks');
+  assert.strictEqual(expr.numericExpression, 'e1, n, e2, r, e6, n, e7');
+  for (const exp of [expr.idExpression, expr.numericExpression]) {
+    assert.deepStrictEqual(parseOrderAndStyles(exp, ids), both);
+  }
+  const nfRoundTrip = parseOrderAndStyles('nf:model-name, r, nf:cache-hit-total, nf:cache-hit-total-bar', ids);
+  const nfExpr = formatOrderExpressions(nfRoundTrip.items, nfRoundTrip.itemStyles, 'text', ids, nfRoundTrip.rightItems);
+  assert.strictEqual(nfExpr.idExpression, 'nf:model-name, r, nf:cache-hit-total, nf:cache-hit-total-bar');
+  assert.strictEqual(nfExpr.numericExpression, 'nf1, r, nf4, nf5');
+  assert.deepStrictEqual(parseOrderAndStyles(nfExpr.idExpression, ids), nfRoundTrip);
+  assert.deepStrictEqual(parseOrderAndStyles(nfExpr.numericExpression, ids), nfRoundTrip);
+
+  assert.deepStrictEqual(formatOrderExpressions(only.items, only.itemStyles, 'text', ids, only.rightItems), {
+    idExpression: 'r, e:pending-input, e:background-tasks',
+    numericExpression: 'r, e6, e7'
+  });
+  assert.deepStrictEqual(formatOrderExpressions(['model-name'], {}, 'text', ids, ['n', '|', ['quota'], 'unknown']), {
+    idExpression: 'model-name',
+    numericExpression: '1'
+  }, '無合法指標的右欄不應產生 r');
+
+  const sandbox = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-test-case21-'));
+  try {
+    const workspace = path.join(sandbox, 'workspace');
+    const settingsPaths = [
+      path.join(sandbox, '.gemini', 'antigravity-cli', 'settings.json'),
+      path.join(sandbox, '.gemini', 'settings.json'),
+      path.join(workspace, '.gemini', 'settings.json')
+    ];
+    for (const p of settingsPaths) {
+      fs.mkdirSync(path.dirname(p), { recursive: true });
+      fs.writeFileSync(p, JSON.stringify({ ui: { footer: { rightAlign: 'right' } } }));
+    }
+
+    const env = { HOME: sandbox, USERPROFILE: sandbox, LOCALAPPDATA: sandbox };
+    const configure = (order, extraArgs = []) => runScript(
+      configureScriptSrc,
+      ['--lang', 'zh-cn', '--selected', JSON.stringify(ids), '--order', order, '--workspace', workspace, ...extraArgs],
+      env,
+      { cwd: workspace }
+    );
+    const readFooters = () => settingsPaths.map(p => JSON.parse(fs.readFileSync(p, 'utf8')).ui.footer);
+
+    // 驗證 --style nf 與右欄混搭 R27 正規化（全部為 nf 時不寫 itemStyles，只設 labelStyle: 'nf'）
+    const nfAllRes = await configure('nf1, r, nf:cache-hit-total, nf:cache-hit-total-bar', ['--style', 'nf']);
+    assert.strictEqual(nfAllRes.code, 0, nfAllRes.stderr);
+    for (const footer of readFooters()) {
+      assert.deepStrictEqual(footer.items, ['model-name']);
+      assert.deepStrictEqual(footer.rightItems, ['cache-hit-total', 'cache-hit-total-bar']);
+      assert.strictEqual(footer.labelStyle, 'nf');
+      assert.ok(!Object.hasOwn(footer, 'itemStyles'), '全體樣式與全域 nf 一致時不應寫冗長 itemStyles');
+    }
+
+    const apply = await configure('r, e:pending-input, n, e:background-tasks, n');
+    assert.strictEqual(apply.code, 0, apply.stderr);
+    for (const footer of readFooters()) {
+      assert.deepStrictEqual(footer.items, []);
+      assert.deepStrictEqual(footer.rightItems, ['pending-input', 'n', 'background-tasks']);
+      assert.deepStrictEqual(footer.itemStyles, { 'pending-input': 'emoji', 'background-tasks': 'emoji' });
+      assert.ok(!Object.hasOwn(footer, 'rightAlign'), '重設右欄時不再保留舊版對齊選項');
+    }
+    const report = await runScript(diagnoseScriptSrc, [], env, { cwd: workspace });
+    assert.strictEqual(report.code, 0, report.stderr);
+    assert.match(report.stdout, /ui\.footer\.rightItems \(3 項\): pending-input, n, background-tasks/);
+    assert.match(report.stdout, /有效 rightItems（3）: pending-input, n, background-tasks/);
+    assert.doesNotMatch(report.stdout, /ui\.footer\.items 為空/, '純右欄不應被診斷成空佈局');
+
+    // A valid project-only column overrides an empty CLI layout, as in the actual hook.
+    const cliPrefs = JSON.parse(fs.readFileSync(settingsPaths[0], 'utf8'));
+    cliPrefs.ui.footer = { items: [], rightItems: [] };
+    fs.writeFileSync(settingsPaths[0], JSON.stringify(cliPrefs));
+    const projectReport = await runScript(diagnoseScriptSrc, [], env, { cwd: workspace });
+    assert.strictEqual(projectReport.code, 0, projectReport.stderr);
+    assert.match(projectReport.stdout, /有效 rightItems（3）: pending-input, n, background-tasks/);
+    assert.doesNotMatch(projectReport.stdout, /皆為空 → 腳本會走退讓模式/);
+
+    const clear = await configure('e1, e2, r, n, n');
+    assert.strictEqual(clear.code, 0, clear.stderr);
+    for (const footer of readFooters()) {
+      assert.deepStrictEqual(footer.items, ['model-name', 'git-branch']);
+      assert.ok(!Object.hasOwn(footer, 'rightItems'), '空右欄應刪除設定鍵');
+      assert.ok(!Object.hasOwn(footer, 'rightAlign'));
+    }
+
+    for (const p of settingsPaths) {
+      const s = JSON.parse(fs.readFileSync(p, 'utf8'));
+      s.ui.footer.items = [];
+      fs.writeFileSync(p, JSON.stringify(s));
+    }
+    const emptyReport = await runScript(diagnoseScriptSrc, [], env, { cwd: workspace });
+    assert.strictEqual(emptyReport.code, 0, emptyReport.stderr);
+    assert.match(emptyReport.stdout, /ui\.footer\.items.*rightItems.*為空/);
+    console.log('✅ 測試情境 21 通過！');
+  } finally {
+    rmRfSync(sandbox);
   }
 }
 

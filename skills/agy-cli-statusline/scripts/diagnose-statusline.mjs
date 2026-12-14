@@ -21,6 +21,8 @@ import {
   getSharedUpdateCachePath
 } from './lib/collectors/plugin-update.mjs';
 import { compareSemver } from './lib/core/semver.mjs';
+import { getSettingsAsync } from './lib/core/settings.mjs';
+import { normalizeRightItems } from './lib/metrics/layout-utils.mjs';
 import {
   discoverInstalledPluginSync,
   readPluginManifestFromDirSync
@@ -69,11 +71,19 @@ function describeStatusLine(sl) {
 }
 
 function describeFooterItems(ui) {
-  const items = ui?.footer?.items;
-  if (!items) return dim('  （此層無 ui.footer.items）');
-  if (!Array.isArray(items)) return alert(`  ui.footer.items 非陣列：${JSON.stringify(items)}`);
-  if (items.length === 0) return warn('  ui.footer.items 為空陣列');
-  return `  ui.footer.items (${items.length} 項): ${items.join(', ')}`;
+  const { items, rightItems } = ui?.footer ?? {};
+  const describe = (field, value) => {
+    const name = `ui.footer.${field}`;
+    if (value === undefined) return dim(`  （此層無 ${name}）`);
+    if (!Array.isArray(value)) return alert(`  ${name} 非陣列：${JSON.stringify(value)}`);
+    return `  ${name} (${value.length} 項): ${value.join(', ')}`;
+  };
+  const lines = [describe('items', items)];
+  if (rightItems !== undefined) lines.push(describe('rightItems', rightItems));
+  if (Array.isArray(items) && items.length === 0 && normalizeRightItems(rightItems).length === 0) {
+    lines.push(dim('  （此層未配置指標；有效排版見下方診斷結論）'));
+  }
+  return lines.join('\n');
 }
 
 function inspectSettings(label, filePath) {
@@ -398,7 +408,7 @@ function inspectPluginHookSync(syncResult) {
   }
 }
 
-function diagnose(layers, syncResult, hooksDir) {
+function diagnose(layers, syncResult, hooksDir, footer) {
   console.log(`\n${head('--- 診斷結論 ---')}`);
   const findings = [];
 
@@ -408,9 +418,11 @@ function diagnose(layers, syncResult, hooksDir) {
 
   const effectiveCmd = cli?.statusLine?.command ?? project?.statusLine?.command ?? global?.statusLine?.command;
   const effectiveEnabled = cli?.statusLine?.enabled ?? project?.statusLine?.enabled ?? global?.statusLine?.enabled;
-  const effectiveItems = cli?.ui?.footer?.items ?? project?.ui?.footer?.items ?? global?.ui?.footer?.items;
-  const effectiveLabelStyle = cli?.ui?.footer?.labelStyle ?? project?.ui?.footer?.labelStyle ?? global?.ui?.footer?.labelStyle ?? 'text';
-  const effectiveItemStyles = cli?.ui?.footer?.itemStyles ?? project?.ui?.footer?.itemStyles ?? global?.ui?.footer?.itemStyles;
+  const effectiveItems = Array.isArray(footer.items) ? footer.items : [];
+  const effectiveRightItems = normalizeRightItems(footer.rightItems, effectiveItems);
+  const hasLayout = effectiveItems.length > 0 || effectiveRightItems.length > 0;
+  const effectiveLabelStyle = footer.labelStyle || 'text';
+  const effectiveItemStyles = footer.itemStyles;
 
   if (cli && 'statusLine' in cli && (cli.statusLine?.command === '' || cli.statusLine?.command === undefined)) {
     findings.push(alert('CLI 專屬層的 statusLine.command 為空或缺失 → agy CLI 不會呼叫 hook → 狀態列空白'));
@@ -426,14 +438,15 @@ function diagnose(layers, syncResult, hooksDir) {
       findings.push('   → 建議：執行 /antigravity-cli-statusline:agy-cli-statusline 重新設定，改為無版號動態啟動器（run-statusline.sh / run-statusline.cmd）以自動適應 Node.js 升級');
     } else if (effectiveEnabled === false) {
       findings.push(warn('statusLine.enabled 為 false → 可用 /statusline 重新啟用'));
-    } else if (!effectiveItems || effectiveItems.length === 0) {
-      findings.push(warn('ui.footer.items 為空 → 腳本會走退讓模式，只顯示 "? for shortcuts | 模型名"'));
+    } else if (!hasLayout) {
+      findings.push(warn('ui.footer.items 與 ui.footer.rightItems 皆為空 → 腳本會走退讓模式，只顯示 "? for shortcuts | 模型名"'));
     } else {
       findings.push(ok('三層合併後狀態列設定看似完整。'));
       findings.push(`   有效 command: ${effectiveCmd}`);
       findings.push(`   有效 labelStyle: ${effectiveLabelStyle}`);
       findings.push(`   有效 itemStyles: ${JSON.stringify(effectiveItemStyles)}`);
       findings.push(`   有效 items（${effectiveItems.length}）: ${effectiveItems.join(', ')}`);
+      findings.push(`   有效 rightItems（${effectiveRightItems.length}）: ${effectiveRightItems.join(', ')}`);
       findings.push(dim('   建議升級為無版號動態啟動器（run-statusline.sh / run-statusline.cmd），以免未來升級 Node.js 時路徑失效'));
     }
   } else if (effectiveCmd && ((effectiveCmd.includes('run-statusline.sh') && !existsSync(join(hooksDir, 'run-statusline.sh'))) || (effectiveCmd.includes('run-statusline.cmd') && !existsSync(join(hooksDir, 'run-statusline.cmd'))))) {
@@ -441,14 +454,15 @@ function diagnose(layers, syncResult, hooksDir) {
     findings.push('   → 建議：執行 /antigravity-cli-statusline:agy-cli-statusline 重新部署動態啟動器');
   } else if (effectiveEnabled === false) {
     findings.push(warn('statusLine.enabled 為 false → 可用 /statusline 重新啟用'));
-  } else if (!effectiveItems || effectiveItems.length === 0) {
-    findings.push(warn('ui.footer.items 為空 → 腳本會走退讓模式，只顯示 "? for shortcuts | 模型名"'));
+  } else if (!hasLayout) {
+    findings.push(warn('ui.footer.items 與 ui.footer.rightItems 皆為空 → 腳本會走退讓模式，只顯示 "? for shortcuts | 模型名"'));
   } else {
     findings.push(ok('三層合併後狀態列設定看似完整。'));
     findings.push(`   有效 command: ${effectiveCmd}`);
     findings.push(`   有效 labelStyle: ${effectiveLabelStyle}`);
     findings.push(`   有效 itemStyles: ${JSON.stringify(effectiveItemStyles)}`);
     findings.push(`   有效 items（${effectiveItems.length}）: ${effectiveItems.join(', ')}`);
+    findings.push(`   有效 rightItems（${effectiveRightItems.length}）: ${effectiveRightItems.join(', ')}`);
     findings.push(dim('   若仍看不到狀態列，請確認：(a) Node.js 是否可在 agy 環境中執行 (b) hook 檔案是否存在'));
   }
 
@@ -466,7 +480,7 @@ function diagnose(layers, syncResult, hooksDir) {
   findings.forEach(f => console.log(f));
 }
 
-export function main() {
+export async function main() {
   const home = os.homedir();
   const cwd = process.cwd();
 
@@ -482,7 +496,7 @@ export function main() {
   const projectPath = join(cwd, '.gemini', 'settings.json');
 
   const layers = {
-    cli: inspectSettings('--- 第 1/3 層：CLI 專屬（最高優先級）---', cliPath),
+    cli: inspectSettings('--- 第 1/3 層：CLI 專屬---', cliPath),
     global: inspectSettings('--- 第 2/3 層：全域 ---', globalPath),
     project: inspectSettings('--- 第 3/3 層：專案（條件性）---', projectPath),
   };
@@ -491,7 +505,9 @@ export function main() {
   inspectHookFiles(hooksDir);
   const syncResult = checkPluginHookSync({ home, hooksDir, workspacePath: cwd });
   inspectPluginHookSync(syncResult);
-  diagnose(layers, syncResult, hooksDir);
+  // 排版由 hook 讀取：使用同一個三層解析器，不逐欄拼接不同層級的配置。
+  const effective = await getSettingsAsync({ cwd }, { homeDir: home });
+  diagnose(layers, syncResult, hooksDir, effective.ui?.footer || {});
 
   console.log(`\n${dim('將以上完整輸出複製貼給 AI 代理，協助判斷根因。')}\n`);
 }
@@ -501,5 +517,5 @@ export function isDirectExecution(options = {}) {
 }
 
 if (isDirectExecution()) {
-  main();
+  main().catch(err => { console.error(err); process.exitCode = 1; });
 }

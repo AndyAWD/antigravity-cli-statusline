@@ -26,6 +26,7 @@ import {
   getSettingsAsync,
   readStdin,
   resolveProjectPath,
+  resolveRightEdgeWidth,
   resolveTerminalWidth
 } from './lib/core/settings.mjs';
 import { manageAccountMetaCacheAsync } from './lib/collectors/account.mjs';
@@ -76,6 +77,7 @@ import {
   formatSecondsToCountdown
 } from './lib/collectors/time-format.mjs';
 import { buildI18nDict, formatPluginUpdateNoticeLines } from './lib/metrics/i18n.mjs';
+import { normalizeRightItems } from './lib/metrics/layout-utils.mjs';
 import { ADJACENT_PAIRS, EMOJI_MAP, NERD_FONT_MAP } from './lib/metrics/registry.mjs';
 import { getDisplayWidth, renderBarGraph, sanitizeConversationTitle, stripAnsi } from './lib/renderers/ansi.mjs';
 import { getRenderer } from './lib/renderers/index.mjs';
@@ -362,6 +364,7 @@ async function main() {
     ]);
     let cachedAccount = initialCachedAccount;
     const termWidth = resolveTerminalWidth(meta, cachedAccount);
+    const rightEdgeWidth = resolveRightEdgeWidth(meta, cachedAccount);
     latestTermWidth = termWidth;
 
     let fallbackModel = 'Gemini 3.5 Flash (High)';
@@ -370,8 +373,11 @@ async function main() {
     fallbackModel = resolveEffectiveCliModel(meta, settings, null, fallbackModel);
     latestFallbackModel = fallbackModel;
 
+    const footerItems = Array.isArray(settings?.ui?.footer?.items) ? settings.ui.footer.items : [];
+    const rightItems = normalizeRightItems(settings?.ui?.footer?.rightItems, footerItems);
+
     // 退讓模式
-    if (!settings?.ui?.footer?.items || !Array.isArray(settings.ui.footer.items) || settings.ui.footer.items.length === 0) {
+    if (footerItems.length === 0 && rightItems.length === 0) {
       renderedAndExiting = true;
       clearTimeout(hardWatchdog);
       const leftText = '? for shortcuts';
@@ -382,8 +388,8 @@ async function main() {
     }
 
     const lang = normalizeLanguage(settings?.ui?.language || 'zh-tw');
-    const footerItems = settings.ui.footer.items;
-    const footerItemsSet = new Set(footerItems);
+    const allConfiguredItems = [...footerItems, ...rightItems];
+    const footerItemsSet = new Set(allConfiguredItems);
     const projectPath = resolveProjectPath(meta);
     let hookSyncPromise = Promise.resolve();
     try {
@@ -411,16 +417,16 @@ async function main() {
       footerItems: footerItemsSet,
       workspacePath: projectPath
     });
-    const needsQuotaOrAccount = footerItems.some(
+    const needsQuotaOrAccount = allConfiguredItems.some(
       item => typeof item === 'string' && (item.startsWith('quota') || item === 'plan-tier' || item === 'account-email')
     );
-    const needsCacheHitRate = footerItems.some(
+    const needsCacheHitRate = allConfiguredItems.some(
       item => typeof item === 'string' && item.startsWith('cache-hit')
     );
-    const needsCacheHitTotal = footerItems.some(
+    const needsCacheHitTotal = allConfiguredItems.some(
       item => typeof item === 'string' && item.startsWith('cache-hit-total')
     );
-    const needsContextCeiling = footerItems.some(
+    const needsContextCeiling = allConfiguredItems.some(
       item => typeof item === 'string' && (item.startsWith('context-used') || item.startsWith('token-count'))
     );
     const needsContext = needsContextCeiling || needsCacheHitRate;
@@ -909,15 +915,17 @@ async function main() {
     if (renderer) {
       renderer({
         footerItems,
+        rightItems,
         activeDict,
         termWidth,
+        rightEdgeWidth,
         fallbackModel,
         itemStyles: rawItemStyles,
         defaultStyle: labelStyle,
         extraLines
       });
     } else {
-      renderStatusLine(footerItems, activeDict, termWidth, fallbackModel, rawItemStyles, labelStyle, extraLines);
+      renderStatusLine(footerItems, activeDict, termWidth, fallbackModel, rawItemStyles, labelStyle, extraLines, rightItems, rightEdgeWidth);
     }
   } catch (err) {
     renderedAndExiting = true;

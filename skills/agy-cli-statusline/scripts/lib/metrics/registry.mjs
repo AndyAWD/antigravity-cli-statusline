@@ -630,7 +630,7 @@ export const LOCALE_WIZARD_META = {
       },
       step4_table: {
         title:
-          '📋 **目前已選取的狀態列指標（共 N 項）** — *於下方 Write-in 輸入序號或代碼（如 `2, e1, nf:quota, n`；純數字/`t` 為文字、`e` 為 Emoji、`nf` 為 Nerd Font、`n` 為換行）：*',
+          '📋 **目前已選取的狀態列指標（共 N 項）** — *於下方 Write-in 輸入序號或代碼（如 `2, e1, nf:quota, n, r, e:pending-input`；純數字/`t` 為文字、`e` 為 Emoji、`nf` 為 Nerd Font、`n` 為換行、獨立的 `r` 後為右側垂直欄）：*',
         header: '| # | 指標名稱（識別碼） | # | 指標名稱（識別碼） | # | 指標名稱（識別碼） |'
       },
       step4_order_question: {
@@ -669,7 +669,7 @@ export const LOCALE_WIZARD_META = {
       },
       step4_table: {
         title:
-          '📋 **目前已选取的状态栏指标（共 N 项）** — *于下方 Write-in 输入序号或代码（如 `2, e1, nf:quota, n`；纯数字/`t` 为文字、`e` 为 Emoji、`nf` 为 Nerd Font、`n` 为换行）：*',
+          '📋 **目前已选取的状态栏指标（共 N 项）** — *于下方 Write-in 输入序号或代码（如 `2, e1, nf:quota, n, r, e:pending-input`；纯数字/`t` 为文字、`e` 为 Emoji、`nf` 为 Nerd Font、`n` 为换行、独立的 `r` 后为右侧垂直栏）：*',
         header: '| # | 指标名称（标识码） | # | 指标名称（标识码） | # | 指标名称（标识码） |'
       },
       step4_order_question: {
@@ -708,7 +708,7 @@ export const LOCALE_WIZARD_META = {
       },
       step4_table: {
         title:
-          '📋 **Currently Selected Metrics (Total N)** — *Enter comma-separated numbers/IDs in Write-in below (e.g. `2, e1, nf:quota, n`; number/`t`=text, `e`=Emoji, `nf`=Nerd Font, `n`=line break):*',
+          '📋 **Currently Selected Metrics (Total N)** — *Enter comma-separated numbers/IDs in Write-in below (e.g. `2, e1, nf:quota, n, r, e:pending-input`; number/`t`=text, `e`=Emoji, `nf`=Nerd Font, `n`=line break, standalone `r`=single right column):*',
         header: '| # | Metric (ID) | # | Metric (ID) | # | Metric (ID) |'
       },
       step4_order_question: {
@@ -747,7 +747,7 @@ export const LOCALE_WIZARD_META = {
       },
       step4_table: {
         title:
-          '📋 **現在選択中の指標（全 N 項目）** — *下の Write-in に番号またはIDをカンマ区切りで入力（例: `2, e1, nf:quota, n`；数字/`t`=テキスト、`e`=絵文字、`nf`=Nerd Font、`n`=改行）：*',
+          '📋 **現在選択中の指標（全 N 項目）** — *下の Write-in に番号またはIDをカンマ区切りで入力（例: `2, e1, nf:quota, n, r, e:pending-input`；数字/`t`=テキスト、`e`=絵文字、`nf`=Nerd Font、`n`=改行、独立した `r` 以降は右端の縦一列）：*',
         header: '| # | 指標名（ID） | # | 指標名（ID） | # | 指標名（ID） |'
       },
       step4_order_question: {

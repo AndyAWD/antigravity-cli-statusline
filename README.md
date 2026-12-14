@@ -212,6 +212,7 @@ In Step 4 of the CLI wizard (or via the order import/export box in Antigravity 2
   - Default bar length is 10 blocks (`[████████░░]`, configurable via `ui.footer.barLength`), and reset time format is configurable via `ui.footer.timeFormat`.
 - **Line Wrapping & Spacing**:
   - **Manual line breaks (`n`)**: Insert `n` to force a newline at that position; consecutive `n,n` inserts a blank line separator.
+  - **Single right column (`ui.footer.rightItems`)**: In the sort expression, put the standalone `r` before the first right-hand metric, e.g. `e:model-name, n, e:git-branch, r, e:pending-input, e:background-tasks`. All `│` dividers align; on narrow terminals the right column flows below the left. For CJK terminals, use Windows Terminal or iTerm2, or disable double-width ambiguous characters in macOS Terminal.app: `│` and `█` are measured as one cell.
   - **Smart automatic wrapping**: Automatically wraps whole indicators to the next line when total width exceeds the terminal or 2.0 panel width.
 - **Dynamic Color Shifts**:
   - 24-bit truecolor four-tier palette (`#57caff` Blue → `#5cdb6d` Green → `#ffd427` Yellow → `#ff7daf` Pink) shifts based on remaining quota or context pressure; each AI model family also applies its brand color.
