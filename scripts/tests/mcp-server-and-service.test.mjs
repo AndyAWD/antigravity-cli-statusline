@@ -585,7 +585,7 @@ test('StatuslineService shares resolveContextMetricsPure and guards Layer-2 mode
     });
 
     const res = await svc.getDashboardSnapshot({ conversationId: 'conv-switch' });
-    assert.equal(res.snapshot.context.effectiveCeiling, 200000, 'Must skip mismatched Layer-2 runtime ceiling and resolve Layer-3 catalog limit');
+    assert.equal(res.snapshot.context.effectiveCeiling, 200000, 'Must skip mismatched Layer-2 runtime ceiling and resolve Layer-4 catalog limit');
   } finally {
     fs.rmSync(tmpHome, { recursive: true, force: true });
   }
@@ -3208,4 +3208,125 @@ test('saving panel preferences keeps filesystem metadata out of the JSON and nev
   assert.equal(saved.viewDensity, 'strip');
   assert.equal(Object.hasOwn(saved, 'prefsMtimeMs'), false);
   assert.equal(fs.existsSync(path.join(homeDir, '.gemini', 'antigravity-cli', 'settings.json')), false);
+});
+
+test('validateCliLayoutInput and StatuslineService normalize spacer-only left items and invalid rightItems cleanly', async t => {
+  const pureRight = validateCliLayoutInput({ items: ['n', 'newline'], rightItems: ['pending-input', 'newline', 'background-tasks'] });
+  assert.deepEqual(pureRight.items, []);
+  assert.deepEqual(pureRight.rightItems, ['pending-input', 'n', 'background-tasks']);
+
+  const allSpacers = validateCliLayoutInput({ items: ['n'], rightItems: ['newline'] });
+  assert.deepEqual(allSpacers.items, ['model-name', 'quota', 'context-used', 'memory-usage']);
+  assert.deepEqual(allSpacers.rightItems, []);
+
+  const homeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-invalid-right-'));
+  t.after(() => fs.rmSync(homeDir, { recursive: true, force: true }));
+  const cliDir = path.join(homeDir, '.gemini', 'antigravity-cli');
+  fs.mkdirSync(cliDir, { recursive: true });
+  fs.writeFileSync(path.join(cliDir, 'settings.json'), JSON.stringify({
+    ui: { language: 'us', footer: { items: [], rightItems: ['n', 'unknown-metric'] } }
+  }), 'utf8');
+  const svc = new StatuslineService({
+    homeDir,
+    pluginRootDir: ROOT,
+    pluginDataDir: path.join(homeDir, 'plugin_data'),
+    fetchReleaseFn: async () => ({ ok: true, latestVersion: '2.3.1', latestTag: 'v2.3.1' })
+  });
+  const snap = await svc.getDashboardSnapshot({ hostLocale: 'us', forceRefresh: true });
+  assert.equal(snap.snapshot.layout.items.length, 12, 'Invalid rightItems-only CLI settings must fall back to DEFAULT_APP_ITEMS');
+  assert.deepEqual(snap.snapshot.layout.rightItems, []);
+});
+
+test('collectLsTelemetryAsync preserves plugin_data modelLimits when newer cli_cache lacks modelLimits (same account only)', async t => {
+  const homeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-ls-catalog-merge-'));
+  t.after(() => fs.rmSync(homeDir, { recursive: true, force: true }));
+  const pluginDataDir = path.join(homeDir, 'plugin_data');
+  const tmpDir = path.join(homeDir, '.gemini', 'tmp');
+  fs.mkdirSync(pluginDataDir, { recursive: true });
+  fs.mkdirSync(tmpDir, { recursive: true });
+
+  const now = Date.now();
+  fs.writeFileSync(path.join(pluginDataDir, 'quota_cache.json'), JSON.stringify({
+    email: 'same@example.com',
+    updatedAt: now - 10000,
+    modelLimitsUpdatedAt: now - 10000,
+    modelLimits: {
+      gemini4neonxhigh: { limit: 512000, maxTokens: 1048576, displayName: 'Gemini 4 Neon (XHigh)' }
+    },
+    modelPools: { gemini4neonxhigh: 'gemini' }
+  }), 'utf8');
+  fs.writeFileSync(path.join(tmpDir, 'real_quota_cache.json'), JSON.stringify({
+    email: 'same@example.com',
+    updatedAt: now,
+    shortTerm: { gemini: { remaining_percentage: 85 } },
+    modelLimits: {},
+    modelPools: {}
+  }), 'utf8');
+
+  const resSame = await collectLsTelemetryAsync({ homeDir, pluginDataDir, env: {} });
+  assert.equal(resSame.telemetryStatus.source, 'cli_cache');
+  assert.equal(resSame.cache.shortTerm.gemini.remaining_percentage, 85);
+  assert.equal(resSame.cache.modelLimits.gemini4neonxhigh?.limit, 512000, 'Must backfill plugin_data modelLimits into newer cli_cache');
+  assert.equal(resSame.cache.modelPools.gemini4neonxhigh, 'gemini', 'Must backfill plugin_data modelPools into newer cli_cache');
+
+  // 異帳號不可合併
+  fs.writeFileSync(path.join(tmpDir, 'real_quota_cache.json'), JSON.stringify({
+    email: 'other@example.com',
+    updatedAt: now + 5000,
+    shortTerm: { gemini: { remaining_percentage: 99 } },
+    modelLimits: {}
+  }), 'utf8');
+  const resOther = await collectLsTelemetryAsync({ homeDir, pluginDataDir, env: {} });
+  assert.deepEqual(resOther.cache.modelLimits, {}, 'Different-account plugin_data modelLimits must not merge into cli_cache');
+});
+
+test('StatuslineService resolves agy >= 1.5.30 CLI ctx aligned used_percentage ceiling when catalog is absent', async t => {
+  const homeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-svc-aligned-1530-'));
+  t.after(() => fs.rmSync(homeDir, { recursive: true, force: true }));
+  const pluginDataDir = path.join(homeDir, 'plugin_data');
+  const tmpDir = path.join(homeDir, '.gemini', 'tmp');
+  const convId = 'conv-cli-aligned-1530';
+  fs.mkdirSync(pluginDataDir, { recursive: true });
+  fs.mkdirSync(tmpDir, { recursive: true });
+
+  fs.writeFileSync(path.join(pluginDataDir, 'sessions.json'), JSON.stringify({
+    version: 1,
+    latestConversationId: convId,
+    sessions: {
+      [convId]: {
+        conversationId: convId,
+        product: 'antigravity-cli',
+        modelName: 'Gemini 4 Neon (XHigh)',
+        updatedAt: Date.now()
+      }
+    }
+  }), 'utf8');
+  fs.writeFileSync(path.join(tmpDir, `ctx_${convId}.json`), JSON.stringify({
+    total_input_tokens: 163565,
+    total_output_tokens: 5000,
+    used_percentage: 31.9462890625,
+    used_percentage_version: '1.5.30',
+    used_percentage_model: 'gemini4neonxhigh',
+    context_window_size: 1048576
+  }), 'utf8');
+
+  const svc = new StatuslineService({
+    homeDir,
+    pluginRootDir: ROOT,
+    pluginDataDir,
+    fetchReleaseFn: async () => ({ ok: true, latestVersion: '2.3.1', latestTag: 'v2.3.1' }),
+    collectLsTelemetryFn: async ({ conversationId }) => collectLsTelemetryAsync({
+      homeDir,
+      pluginDataDir,
+      conversationId,
+      sessionProduct: 'antigravity-cli',
+      env: {}
+    })
+  });
+
+  const res = await svc.getDashboardSnapshot({ conversationId: convId, hostLocale: 'zh-tw', forceRefresh: true });
+  assert.equal(res.snapshot.context.effectiveCeiling, 512000, 'Must infer 512k ceiling from agy 1.5.30 aligned used_percentage');
+  assert.equal(res.snapshot.context.usedPct, 31.9);
+  assert.equal(res.snapshot.context.tokenPct, 31.9);
+  assert.equal(res.snapshot.renderedItems.text['token-count'].valueText, '163.6k / 512.0k');
 });

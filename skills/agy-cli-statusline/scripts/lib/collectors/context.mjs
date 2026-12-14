@@ -3,8 +3,9 @@ import { dirname, join } from 'path';
 import os from 'os';
 import { DEFAULT_COMPACTION_THRESHOLD, STEP_UP_INTERMEDIATE_THRESHOLD } from '../core/constants.mjs';
 import { readJsonSafeAsync, writeFileAndVerifyNoBOM } from '../core/fs-utils.mjs';
-import { normalizeModelName, sanitizeConversationId } from '../core/normalize.mjs';
+import { isDifferentAccount, normalizeModelName, sanitizeConversationId } from '../core/normalize.mjs';
 import { withTimeout } from '../core/process-utils.mjs';
+import { compareSemver } from '../core/semver.mjs';
 import {
   addUsageToCumulative,
   isSameTurnUsage,
@@ -131,8 +132,122 @@ export function computeSteppedCeiling(totalInput, contextSize, baseCeiling = DEF
   return Math.max(clampedBase, cap);
 }
 
+export const ALIGNED_USED_PCT_MIN_CLI_VERSION = '1.5.30';
+const MIN_INFERRED_COMPACTION_CEILING = 16000;
+
 /**
- * 純函式：依 4 層優先序計算脈絡用量百分比與有效權杖上限，並回傳第 4 層步進自癒持久化建議。
+ * 判斷 Antigravity CLI 版本是否已達 v1.5.30（該版本起 statusLine context_window.used_percentage
+ * 改為對齊目前生效之自動壓縮上限，而非模型原始 context_window_size）。
+ * @param {unknown} version
+ * @returns {boolean}
+ */
+export function isAlignedUsedPctCliVersion(version) {
+  if (typeof version !== 'string' || !version.trim()) return false;
+  const cmp = compareSemver(version, ALIGNED_USED_PCT_MIN_CLI_VERSION);
+  return cmp !== null && cmp >= 0;
+}
+
+/**
+ * 僅在 Antigravity CLI >= 1.5.30 時，透過已對齊自動壓縮上限的 context_window.used_percentage
+ * 與 total_input_tokens 反推目前生效的自動壓縮門檻。
+ * - exact：IEEE-754 雙精度反算與整數誤差 <= 0.01 且正向回推吻合（第 3 層，優先於可能陳舊的模型目錄快取）。
+ * - approx：百分比遭四捨五入（1–2 位小數）時之合理貼齊推估（第 5 層，僅於第 2–4 層均未命中時替代預設 256k）。
+ * @param {{ totalInput?: number, usedPctNum?: number, contextSize?: number, cliVersion?: string }} [params={}]
+ * @returns {{ ceiling: number, confidence: 'exact'|'approx' }|null}
+ */
+export function inferCeilingFromAlignedUsedPct({
+  totalInput = 0,
+  usedPctNum = 0,
+  contextSize = 0,
+  cliVersion = ''
+} = {}) {
+  if (!isAlignedUsedPctCliVersion(cliVersion)) return null;
+  const safeTotalInput = Number(totalInput);
+  const safeUsedPct = Number(usedPctNum);
+  const safeContextSize = (typeof contextSize === 'number' && Number.isFinite(contextSize) && contextSize > 0)
+    ? contextSize
+    : 0;
+  if (!Number.isFinite(safeTotalInput) || safeTotalInput <= 0) return null;
+  if (!Number.isFinite(safeUsedPct) || safeUsedPct <= 0 || safeUsedPct >= 99.95) return null;
+
+  const raw = (safeTotalInput * 100) / safeUsedPct;
+  if (!Number.isFinite(raw) || raw < MIN_INFERRED_COMPACTION_CEILING) return null;
+  if (safeContextSize > 0 && raw > safeContextSize * 1.02) return null;
+
+  const pctStr = String(safeUsedPct);
+  const dotIdx = pctStr.indexOf('.');
+  const hasHighPrecision = /e-/i.test(pctStr) || (dotIdx !== -1 && (pctStr.length - dotIdx - 1) > 2);
+
+  const rounded = Math.round(raw);
+  const inExactBounds = rounded >= MIN_INFERRED_COMPACTION_CEILING && (safeContextSize <= 0 || rounded <= safeContextSize);
+  const withinIntTolerance = Math.abs(raw - rounded) <= 0.01;
+  const forwardOk = inExactBounds && Math.abs(((safeTotalInput / rounded) * 100) - safeUsedPct) <= 1e-6;
+  const looksStructuredCeiling = (safeContextSize > 0 && rounded === safeContextSize) ||
+    rounded % 1000 === 0 ||
+    rounded % 1024 === 0;
+
+  if (
+    inExactBounds &&
+    withinIntTolerance &&
+    forwardOk &&
+    (hasHighPrecision || (looksStructuredCeiling && (safeUsedPct >= 1 || safeTotalInput >= 1000)))
+  ) {
+    return { ceiling: rounded, confidence: 'exact' };
+  }
+
+  if (safeTotalInput >= 1000 && safeUsedPct >= 1 && safeUsedPct < 99.5) {
+    let snapped = Math.round(raw / 1000) * 1000;
+    if (safeContextSize > 0 && Math.abs(raw - safeContextSize) / safeContextSize <= 0.015) {
+      snapped = safeContextSize;
+    }
+    if (safeContextSize > 0) {
+      snapped = Math.min(safeContextSize, snapped);
+    }
+    if (
+      snapped >= MIN_INFERRED_COMPACTION_CEILING &&
+      Math.abs(((safeTotalInput / snapped) * 100) - safeUsedPct) <= 0.25
+    ) {
+      return { ceiling: snapped, confidence: 'approx' };
+    }
+  }
+
+  return null;
+}
+
+/**
+ * 唯讀讀取同外掛位於 plugin_data 之 quota_cache.json，依更新時間由舊至新合併非異帳號之 modelLimits 目錄。
+ * 用於 CLI real_quota_cache.json 缺少 modelLimits 時之第 4 層唯讀退讓。
+ * @param {string} homeDir
+ * @param {string} [metaEmail='']
+ * @returns {Promise<Record<string, object>>}
+ */
+export async function readFallbackPluginModelLimitsAsync(homeDir, metaEmail = '') {
+  if (!homeDir || typeof homeDir !== 'string') return {};
+  const candidatePaths = [
+    join(homeDir, '.gemini', 'antigravity-cli', 'plugin_data', 'antigravity-cli-statusline', 'quota_cache.json'),
+    join(homeDir, '.gemini', 'antigravity', 'plugin_data', 'antigravity-cli-statusline', 'quota_cache.json')
+  ];
+  const docs = await Promise.all(candidatePaths.map(p => readJsonSafeAsync(p)));
+  const validSources = [];
+  for (const doc of docs) {
+    if (!doc || typeof doc !== 'object' || Array.isArray(doc)) continue;
+    if (!doc.modelLimits || typeof doc.modelLimits !== 'object' || Array.isArray(doc.modelLimits)) continue;
+    if (Object.keys(doc.modelLimits).length === 0) continue;
+    if (isDifferentAccount(doc.email, metaEmail)) continue;
+    const ts = Number(doc.modelLimitsUpdatedAt || doc.lsUpdatedAt || doc.updatedAt || 0) || 0;
+    validSources.push({ ts, modelLimits: doc.modelLimits });
+  }
+  if (validSources.length === 0) return {};
+  validSources.sort((a, b) => a.ts - b.ts);
+  const merged = {};
+  for (const src of validSources) {
+    Object.assign(merged, src.modelLimits);
+  }
+  return merged;
+}
+
+/**
+ * 純函式：依 6 層優先序計算脈絡用量百分比與有效權杖上限，並回傳第 6 層步進自癒持久化建議。
  * 供 CLI 與 Antigravity 2.0 共用，完全不碰檔案系統。
  * @param {object} params
  * @returns {{
@@ -148,6 +263,7 @@ export function resolveContextMetricsPure({
   totalInput = 0,
   contextSize = 1048576,
   usedPctNum = 0,
+  cliVersion = '',
   nativeLimit = undefined,
   settings = {},
   env = process.env,
@@ -173,13 +289,12 @@ export function resolveContextMetricsPure({
   let effectiveTokenCeiling = null;
   let stepUpdate = null;
 
-  // 第 1 層：(1a) contextWindow 原生擴充欄位嗅探
+  // 第 1 層：contextWindow 原生擴充欄位嗅探與外部設定檔／環境變數覆寫
   const parsedNative = parseCeilingValue(nativeLimit, safeContextSize, false);
   if (parsedNative !== null) {
     effectiveTokenCeiling = parsedNative;
   }
 
-  // 第 1 層：(1b) 外部設定檔與環境變數覆寫 (settings / AGY_TOKEN_CEILING / AGY_CLI_AUTO_COMPACT_OVERRIDE)
   if (effectiveTokenCeiling === null) {
     const overrideSources = [
       { raw: settings?.ui?.footer?.tokenCeiling, allowPercent: false },
@@ -214,13 +329,31 @@ export function resolveContextMetricsPure({
     }
   }
 
-  // 第 3 層：動態模型目錄對照（來自 GetAvailableModels 快取 modelLimits）
+  // 第 3 層：Antigravity CLI >= 1.5.30 原生對齊壓縮上限之 used_percentage 精確反推（優先於可能陳舊的模型目錄快取）
+  const inferredFromUsedPct = effectiveTokenCeiling === null
+    ? inferCeilingFromAlignedUsedPct({
+        totalInput: safeTotalInput,
+        usedPctNum: Number(usedPctNum) || 0,
+        contextSize: safeContextSize,
+        cliVersion
+      })
+    : null;
+  if (effectiveTokenCeiling === null && inferredFromUsedPct?.confidence === 'exact') {
+    effectiveTokenCeiling = computeSteppedCeiling(safeTotalInput, safeContextSize, inferredFromUsedPct.ceiling);
+  }
+
+  // 第 4 層：動態模型目錄對照（來自 GetAvailableModels 快取 modelLimits 與 plugin_data 唯讀退讓）
   if (effectiveTokenCeiling === null && catalogEntry && typeof catalogEntry.limit === 'number' && catalogEntry.limit > 0) {
     const catalogBase = safeContextSize > 0 ? Math.min(safeContextSize, catalogEntry.limit) : catalogEntry.limit;
     effectiveTokenCeiling = computeSteppedCeiling(safeTotalInput, safeContextSize, catalogBase);
   }
 
-  // 第 4 層：無連線與無快取時退回 256k 基準，並僅針對單一模型／單一對話破頂步進自癒（256k -> 512k -> contextSize）
+  // 第 5 層：Antigravity CLI >= 1.5.30 used_percentage 近似反推（第 2–4 層均未命中時替代預設 256k）
+  if (effectiveTokenCeiling === null && inferredFromUsedPct?.confidence === 'approx') {
+    effectiveTokenCeiling = computeSteppedCeiling(safeTotalInput, safeContextSize, inferredFromUsedPct.ceiling);
+  }
+
+  // 第 6 層：無連線、無目錄且無法反推時退回 256k 基準，並僅針對單一模型／單一對話破頂步進自癒（256k -> 512k -> contextSize）
   if (effectiveTokenCeiling === null) {
     const baseDefault = Math.min(safeContextSize, DEFAULT_COMPACTION_THRESHOLD);
     const primaryModelKey = modelKeys[0] || '';
@@ -448,7 +581,7 @@ function updateCtxCacheAsync(ctxCachePath, patch) {
 }
 
 /**
- * 計算目前對話的脈絡用量、有效權杖上限與快取命中率（依序套用 4 層解析與單一對話／模型步進自癒）。
+ * 計算目前對話的脈絡用量、有效權杖上限與快取命中率（依序套用 6 層解析與單一對話／模型步進自癒）。
  * @param {object} meta
  * @param {string} conversationId
  * @param {object} [settings={}]
@@ -463,10 +596,17 @@ export async function calculateContextUsageAsync(meta, conversationId, settings 
   const ctxCachePath = join(homeDir, '.gemini', 'tmp', `ctx_${safeConvId}.json`);
   const cachedCtx = await readJsonSafeAsync(ctxCachePath);
 
+  const currentModelKeys = extractModelCandidateKeys(meta);
+  const primaryModelKey = currentModelKeys[0] || '';
+  const rawMetaVersion = typeof meta?.version === 'string'
+    ? meta.version.trim()
+    : (meta?.version ? String(meta.version).trim() : '');
+
   let totalInput = contextWindow.total_input_tokens || 0;
   let totalOutput = contextWindow.total_output_tokens || 0;
   let usedPctNum = contextWindow.used_percentage || 0;
   let contextSize = contextWindow.context_window_size || 0;
+  let effectiveUsedPctVersion = '';
 
   const nativeLimitSniffed = contextWindow.compaction_threshold ??
     contextWindow.compaction_token_limit ??
@@ -485,12 +625,22 @@ export async function calculateContextUsageAsync(meta, conversationId, settings 
       if (cachedCtx.compaction_threshold !== undefined && contextWindow.compaction_threshold === undefined) {
         contextWindow.compaction_threshold = cachedCtx.compaction_threshold;
       }
+      const cachedPctModel = typeof cachedCtx.used_percentage_model === 'string' ? cachedCtx.used_percentage_model : '';
+      const pctModelMatches = !cachedPctModel || !primaryModelKey || cachedPctModel === primaryModelKey;
+      if (pctModelMatches && typeof cachedCtx.used_percentage_version === 'string') {
+        effectiveUsedPctVersion = cachedCtx.used_percentage_version;
+      }
     }
   } else {
+    effectiveUsedPctVersion = rawMetaVersion;
     ctxPatch.total_input_tokens = totalInput;
     ctxPatch.total_output_tokens = totalOutput;
     ctxPatch.used_percentage = usedPctNum;
     ctxPatch.context_window_size = contextSize;
+    ctxPatch.used_percentage_version = rawMetaVersion;
+    if (primaryModelKey) {
+      ctxPatch.used_percentage_model = primaryModelKey;
+    }
     const resolvedCompaction = nativeLimitSniffed !== undefined ? nativeLimitSniffed : contextWindow.compaction_threshold;
     if (resolvedCompaction !== undefined) {
       ctxPatch.compaction_threshold = resolvedCompaction;
@@ -614,14 +764,30 @@ export async function calculateContextUsageAsync(meta, conversationId, settings 
     cacheHitTotal = computeCacheHitRatePure(resolvedCumulativeUsage);
   }
 
-  const currentModelKeys = extractModelCandidateKeys(meta);
-  const catalogEntry = resolveCatalogEntry(currentModelKeys, cache?.modelLimits);
+  let catalogEntry = resolveCatalogEntry(currentModelKeys, cache?.modelLimits);
+  if (
+    (!catalogEntry || !(typeof catalogEntry.limit === 'number' && catalogEntry.limit > 0)) &&
+    currentModelKeys.length > 0 &&
+    options?.allowPluginModelLimitsFallback !== false
+  ) {
+    const metaEmail = typeof (meta?.email || meta?.account?.email) === 'string'
+      ? (meta.email || meta.account.email).trim()
+      : (typeof cache?.email === 'string' ? cache.email.trim() : '');
+    const fallbackLimits = await withTimeout(
+      readFallbackPluginModelLimitsAsync(homeDir, metaEmail),
+      80,
+      {}
+    );
+    const fallbackEntry = resolveCatalogEntry(currentModelKeys, fallbackLimits);
+    if (fallbackEntry && (fallbackEntry.limit > 0 || (!catalogEntry && fallbackEntry.maxTokens > 0))) {
+      catalogEntry = fallbackEntry;
+    }
+  }
 
   if (!contextSize) {
     contextSize = (catalogEntry && catalogEntry.maxTokens > 0) ? catalogEntry.maxTokens : 1048576;
   }
 
-  const primaryModelKey = currentModelKeys[0] || '';
   const convStepKey = primaryModelKey || '_default';
   const statePath = join(homeDir, '.gemini', 'tmp', 'compaction_ceiling_state.json');
   const parsedState = await readJsonSafeAsync(statePath);
@@ -633,6 +799,7 @@ export async function calculateContextUsageAsync(meta, conversationId, settings 
     totalInput,
     contextSize,
     usedPctNum,
+    cliVersion: effectiveUsedPctVersion,
     nativeLimit: contextWindow.compaction_threshold ??
       contextWindow.compaction_token_limit ??
       contextWindow.compact_threshold ??

@@ -11,6 +11,7 @@ import {
   requestUserStatus
 } from '../../skills/agy-cli-statusline/scripts/fetch-local-quota.mjs';
 import {
+  discoverDaemonCandidatesAsync,
   extractConversationTitle,
   extractDetailedRuntimeContext,
   fetchPaginatedTrajectoryMetadataAsync,
@@ -33,6 +34,7 @@ import {
   resolveBestCumulativeUsage
 } from '../../skills/agy-cli-statusline/scripts/lib/collectors/context.mjs';
 import {
+  isDifferentAccount,
   sanitizeConversationId
 } from '../../skills/agy-cli-statusline/scripts/lib/core/normalize.mjs';
 import {
@@ -230,7 +232,7 @@ async function persistContextCacheEntryAsync(
 }
 
 function isCliOnlyLsSource(source) {
-  return source === 'cli_ls_env' || source === 'cli_plugin_data';
+  return source === 'cli_ls_env' || source === 'cli_plugin_data' || source === 'cli_daemon';
 }
 
 function isAppOnlyLsSource(source) {
@@ -241,85 +243,6 @@ function shouldSkipCandidateForProduct(sessionProduct, source) {
   if (sessionProduct === 'antigravity' && isCliOnlyLsSource(source)) return true;
   if (sessionProduct === 'antigravity-cli' && isAppOnlyLsSource(source)) return true;
   return false;
-}
-
-function isPidAlive(pid) {
-  const num = Number(pid);
-  if (!Number.isInteger(num) || num <= 0) return false;
-  try {
-    process.kill(num, 0);
-    return true;
-  } catch (err) {
-    return err?.code === 'EPERM';
-  }
-}
-
-async function discoverAppDaemonCandidatesAsync(homeDir) {
-  if (!homeDir) return [];
-  const daemonDir = path.join(homeDir, '.gemini', 'antigravity', 'daemon');
-  let entries;
-  try {
-    entries = await fs.promises.readdir(daemonDir);
-  } catch (_) {
-    return [];
-  }
-
-  const jsonFiles = entries.filter(f => typeof f === 'string' && f.toLowerCase().endsWith('.json'));
-  if (jsonFiles.length === 0) return [];
-
-  const parsedRecords = (await Promise.all(jsonFiles.map(async (file) => {
-    const fullPath = path.join(daemonDir, file);
-    const [data, st] = await Promise.all([
-      readJsonSafeAsync(fullPath),
-      fs.promises.stat(fullPath).catch(() => null)
-    ]);
-    if (!data || typeof data !== 'object' || Array.isArray(data)) return null;
-    const csrfToken = typeof data.csrfToken === 'string' ? data.csrfToken.trim() : '';
-    const httpPort = Number(data.httpPort);
-    const httpsPort = Number(data.httpsPort);
-    const validHttp = Number.isInteger(httpPort) && httpPort > 0 && httpPort <= 65535 ? httpPort : 0;
-    const validHttps = Number.isInteger(httpsPort) && httpsPort > 0 && httpsPort <= 65535 ? httpsPort : 0;
-    if (!csrfToken || (!validHttp && !validHttps)) return null;
-
-    return {
-      file,
-      csrfToken,
-      httpPort: validHttp,
-      httpsPort: validHttps,
-      alive: isPidAlive(data.pid),
-      isHub: /^hub_\d+\.json$/i.test(file),
-      mtimeMs: (st && Number.isFinite(st.mtimeMs)) ? st.mtimeMs : 0
-    };
-  }))).filter(Boolean);
-
-  parsedRecords.sort((a, b) => {
-    const aliveDiff = (b.alive ? 1 : 0) - (a.alive ? 1 : 0);
-    if (aliveDiff !== 0) return aliveDiff;
-    const hubDiff = (b.isHub ? 1 : 0) - (a.isHub ? 1 : 0);
-    if (hubDiff !== 0) return hubDiff;
-    return b.mtimeMs - a.mtimeMs;
-  });
-
-  const out = [];
-  for (const rec of parsedRecords.slice(0, 4)) {
-    if (rec.httpPort > 0) {
-      out.push({
-        lsAddr: `127.0.0.1:${rec.httpPort}`,
-        csrfToken: rec.csrfToken,
-        preferHttps: false,
-        source: 'app_daemon'
-      });
-    }
-    if (rec.httpsPort > 0 && rec.httpsPort !== rec.httpPort) {
-      out.push({
-        lsAddr: `127.0.0.1:${rec.httpsPort}`,
-        csrfToken: rec.csrfToken,
-        preferHttps: true,
-        source: 'app_daemon'
-      });
-    }
-  }
-  return out;
 }
 
 async function buildLsEndpointCandidatesAsync({ env, homeDir, pluginLsEnvPath, cliPluginLsEnvPath, cliLsEnvPath }) {
@@ -336,8 +259,20 @@ async function buildLsEndpointCandidatesAsync({ env, homeDir, pluginLsEnvPath, c
   };
 
   pushCandidate(env.ANTIGRAVITY_LS_ADDRESS, env.ANTIGRAVITY_CSRF_TOKEN, false, 'env');
-  const daemonCandidates = await discoverAppDaemonCandidatesAsync(homeDir);
+  const [daemonCandidates, cliDaemonCandidates] = await Promise.all([
+    discoverDaemonCandidatesAsync(path.join(homeDir, '.gemini', 'antigravity', 'daemon'), {
+      source: 'app_daemon',
+      isAppOnly: true
+    }),
+    discoverDaemonCandidatesAsync(path.join(homeDir, '.gemini', 'antigravity-cli', 'daemon'), {
+      source: 'cli_daemon',
+      isAppOnly: false
+    })
+  ]);
   for (const dc of daemonCandidates) {
+    pushCandidate(dc.lsAddr, dc.csrfToken, dc.preferHttps, dc.source);
+  }
+  for (const dc of cliDaemonCandidates) {
     pushCandidate(dc.lsAddr, dc.csrfToken, dc.preferHttps, dc.source);
   }
   if (pluginLsEnvPath) {
@@ -403,7 +338,10 @@ async function readCliCtxTelemetryFallbackAsync(homeDir, conversationId) {
     usageEventAt: useRuntimeUsage ? (Number(cliCtx.runtime_usage_event_at || 0) || 0) : 0,
     ...(cliCumulativeUsage ? { cumulativeUsage: cliCumulativeUsage } : {}),
     tokenBreakdown: [],
-    contextWindowSize: Number(cliCtx.context_window_size || 0) || 0
+    contextWindowSize: Number(cliCtx.context_window_size || 0) || 0,
+    usedPercentage: Number(cliCtx.used_percentage || 0) || 0,
+    usedPercentageVersion: typeof cliCtx.used_percentage_version === 'string' ? cliCtx.used_percentage_version : '',
+    usedPercentageModel: typeof cliCtx.used_percentage_model === 'string' ? cliCtx.used_percentage_model : ''
   };
 }
 
@@ -812,12 +750,33 @@ export async function collectLsTelemetryAsync({
     readJsonSafeAsync(cliQuotaCachePath)
   ]);
 
+  const mergeFallbackCatalog = (primary, secondary) => {
+    if (!primary || !secondary || isDifferentAccount(primary.email, secondary.email)) return primary;
+    const primaryHasLimits = Boolean(primary.modelLimits && typeof primary.modelLimits === 'object' && Object.keys(primary.modelLimits).length > 0);
+    const secondaryHasLimits = Boolean(secondary.modelLimits && typeof secondary.modelLimits === 'object' && Object.keys(secondary.modelLimits).length > 0);
+    const primaryHasPools = Boolean(primary.modelPools && typeof primary.modelPools === 'object' && Object.keys(primary.modelPools).length > 0);
+    const secondaryHasPools = Boolean(secondary.modelPools && typeof secondary.modelPools === 'object' && Object.keys(secondary.modelPools).length > 0);
+    if ((primaryHasLimits || !secondaryHasLimits) && (primaryHasPools || !secondaryHasPools)) {
+      return primary;
+    }
+    return {
+      ...primary,
+      ...(!primaryHasLimits && secondaryHasLimits
+        ? {
+            modelLimits: secondary.modelLimits,
+            ...(secondary.modelLimitsUpdatedAt ? { modelLimitsUpdatedAt: secondary.modelLimitsUpdatedAt } : {})
+          }
+        : {}),
+      ...(!primaryHasPools && secondaryHasPools ? { modelPools: secondary.modelPools } : {})
+    };
+  };
+
   if (pluginCache && cliCache) {
     const pluginTs = Number(pluginCache.lsUpdatedAt || pluginCache.updatedAt || 0);
     const cliTs = Number(cliCache.lsUpdatedAt || cliCache.updatedAt || 0);
     if (cliTs > pluginTs) {
       return {
-        cache: cliCache,
+        cache: mergeFallbackCatalog(cliCache, pluginCache),
         runtimeTelemetry,
         runtimeTelemetrySource,
         conversationTitle: resolvedConversationTitle,
@@ -831,7 +790,7 @@ export async function collectLsTelemetryAsync({
       };
     }
     return {
-      cache: pluginCache,
+      cache: mergeFallbackCatalog(pluginCache, cliCache),
       runtimeTelemetry,
       runtimeTelemetrySource,
       conversationTitle: resolvedConversationTitle,

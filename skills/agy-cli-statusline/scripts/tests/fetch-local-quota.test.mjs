@@ -1382,6 +1382,165 @@ async function testMultiCandidateLsEnvFallbackAndTitleLookup() {
   }
 }
 
+async function testDaemonDiscoveryAndProductIsolation() {
+  console.log("Testing ~/.gemini/antigravity/daemon & antigravity-cli/daemon discovery and product isolation...");
+  const tempHome = fs.mkdtempSync(join(os.tmpdir(), 'flq-daemon-disc-'));
+  const origHome = process.env.HOME;
+  const origProfile = process.env.USERPROFILE;
+  const origLs = process.env.ANTIGRAVITY_LS_ADDRESS;
+  const origTok = process.env.ANTIGRAVITY_CSRF_TOKEN;
+
+  const appRequestedPaths = [];
+  const cliRequestedPaths = [];
+
+  const serverApp = http.createServer((req, res) => {
+    appRequestedPaths.push(req.url);
+    let body = '';
+    req.on('data', chunk => { body += chunk; });
+    req.on('end', () => {
+      if (req.url === '/exa.language_server_pb.LanguageServerService/GetAvailableModels') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({
+          response: {
+            models: {
+              'gemini-4-neon-xhigh': {
+                displayName: 'Gemini 4 Neon (XHigh)',
+                maxTokens: 1048576,
+                model: 'MODEL_PLACEHOLDER_M535',
+                modelExperiments: {
+                  experiments: {
+                    CASCADE_USE_EXPERIMENT_CHECKPOINTER: {
+                      stringValue: JSON.stringify({ max_token_limit: '512000', enabled: true })
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }));
+      } else if (req.url === '/exa.language_server_pb.LanguageServerService/GetUserStatus') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ userStatus: { email: 'daemon@example.com', cascadeModelConfigData: { clientModelConfigs: [] } } }));
+      } else {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({}));
+      }
+    });
+  });
+
+  const serverCli = http.createServer((req, res) => {
+    cliRequestedPaths.push(req.url);
+    let body = '';
+    req.on('data', chunk => { body += chunk; });
+    req.on('end', () => {
+      if (req.url === '/exa.language_server_pb.LanguageServerService/GetAvailableModels') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({
+          response: {
+            models: {
+              'gemini-4-neon-xhigh': {
+                displayName: 'Gemini 4 Neon (XHigh)',
+                maxTokens: 1048576,
+                model: 'MODEL_PLACEHOLDER_M535',
+                modelExperiments: {
+                  experiments: {
+                    CASCADE_USE_EXPERIMENT_CHECKPOINTER: {
+                      stringValue: JSON.stringify({ max_token_limit: '512000', enabled: true })
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }));
+      } else if (req.url === '/exa.language_server_pb.LanguageServerService/GetCascadeTrajectoryGeneratorMetadata') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({
+          generatorMetadata: [{
+            chatModel: {
+              modelDisplayName: 'Gemini 4 Neon (XHigh)',
+              model: 'MODEL_PLACEHOLDER_M535',
+              chatStartMetadata: { contextWindowMetadata: { maxContextTokens: 512000, estimatedTokensUsed: 12000 } }
+            }
+          }]
+        }));
+      } else {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({}));
+      }
+    });
+  });
+
+  try {
+    await new Promise((resolve, reject) => {
+      serverApp.once('error', reject);
+      serverApp.listen(0, '127.0.0.1', resolve);
+    });
+    await new Promise((resolve, reject) => {
+      serverCli.once('error', reject);
+      serverCli.listen(0, '127.0.0.1', resolve);
+    });
+
+    const appPort = serverApp.address().port;
+    const cliPort = serverCli.address().port;
+    process.env.HOME = tempHome;
+    process.env.USERPROFILE = tempHome;
+    delete process.env.ANTIGRAVITY_LS_ADDRESS;
+    delete process.env.ANTIGRAVITY_CSRF_TOKEN;
+
+    // A: App daemon discovery only queries quota/models, never CLI conversation trajectory/title
+    const appDaemonDir = join(tempHome, '.gemini', 'antigravity', 'daemon');
+    fs.mkdirSync(appDaemonDir, { recursive: true });
+    fs.writeFileSync(join(appDaemonDir, 'hub_1.json'), JSON.stringify({
+      pid: process.pid,
+      httpPort: appPort,
+      csrfToken: 'tok-app-daemon'
+    }), 'utf8');
+
+    const resApp = await fetchLiveQuotaCache({ conversationId: 'conv-daemon-app', includeConversationTitle: true });
+    assert.ok(resApp, 'fetchLiveQuotaCache must discover ~/.gemini/antigravity/daemon/*.json');
+    assert.strictEqual(resApp.modelLimits?.gemini4neonxhigh?.limit, 512000);
+    assert.strictEqual(
+      appRequestedPaths.some(p => p.includes('GetCascadeTrajectoryGeneratorMetadata') || p.includes('GetConversation')),
+      false,
+      'App daemon candidate (isAppOnly) must NOT query CLI trajectory or GetConversation'
+    );
+
+    // B: CLI daemon discovery takes precedence over App daemon and fetches both modelLimits and runtime context
+    const cliDaemonDir = join(tempHome, '.gemini', 'antigravity-cli', 'daemon');
+    fs.mkdirSync(cliDaemonDir, { recursive: true });
+    fs.writeFileSync(join(cliDaemonDir, 'cli_1.json'), JSON.stringify({
+      pid: process.pid,
+      httpPort: cliPort,
+      csrfToken: 'tok-cli-daemon'
+    }), 'utf8');
+
+    const resCli = await fetchLiveQuotaCache({ conversationId: 'conv-daemon-cli' });
+    assert.ok(resCli);
+    assert.strictEqual(resCli.modelLimits?.gemini4neonxhigh?.limit, 512000);
+    assert.strictEqual(resCli._runtimeContext?.maxContextTokens, 512000);
+    assert.ok(
+      cliRequestedPaths.some(p => p.includes('GetCascadeTrajectoryGeneratorMetadata')),
+      'CLI daemon candidate must query GetCascadeTrajectoryGeneratorMetadata'
+    );
+    console.log("✅ Daemon discovery & product isolation tests passed.");
+  } catch (err) {
+    if (err.code === 'EPERM' || err.message?.includes('EPERM')) {
+      console.log("⚠️ Sandbox network restriction detected (EPERM). Daemon discovery test skipped.");
+      return;
+    }
+    throw err;
+  } finally {
+    if (origHome === undefined) delete process.env.HOME; else process.env.HOME = origHome;
+    if (origProfile === undefined) delete process.env.USERPROFILE; else process.env.USERPROFILE = origProfile;
+    if (origLs === undefined) delete process.env.ANTIGRAVITY_LS_ADDRESS; else process.env.ANTIGRAVITY_LS_ADDRESS = origLs;
+    if (origTok === undefined) delete process.env.ANTIGRAVITY_CSRF_TOKEN; else process.env.ANTIGRAVITY_CSRF_TOKEN = origTok;
+    try { fs.rmSync(tempHome, { recursive: true, force: true }); } catch (_) {}
+    await new Promise(resolve => serverApp.close(resolve));
+    await new Promise(resolve => serverCli.close(resolve));
+  }
+}
+
 async function runAll() {
   try {
     testParseWeeklyBucketsUnwrapped();
@@ -1394,6 +1553,7 @@ async function runAll() {
     await testAvailableModelsAndTrajectoryPagination();
     await testConversationTitleResilienceAndPluginLsEnvFallback();
     await testMultiCandidateLsEnvFallbackAndTitleLookup();
+    await testDaemonDiscoveryAndProductIsolation();
     console.log("✅ All R0 tests passed successfully!");
   } catch (err) {
     console.error("❌ R0 test failed:", err);

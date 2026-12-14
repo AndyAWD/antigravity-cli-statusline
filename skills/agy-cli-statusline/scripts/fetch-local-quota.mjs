@@ -7,6 +7,7 @@ import { isDirectExecution, readJsonSafeSync, writeFileSyncAndVerifyNoBOM } from
 import { normalizeModelName, sanitizeConversationId } from './lib/core/normalize.mjs';
 import { inferModelPoolsFromModels, mergeQuotaBuckets, parseModelPools, parsePositiveResetMs } from './lib/collectors/quota.mjs';
 import {
+  discoverDaemonCandidatesAsync,
   extractConversationTitle,
   extractDetailedRuntimeContext,
   fetchPaginatedTrajectoryMetadataAsync,
@@ -614,13 +615,26 @@ export async function fetchLiveQuotaCache(options = {}) {
     }
   }
 
-  const pluginLsEnvSources = [
-    { path: join(homeDir, '.gemini', 'antigravity-cli', 'plugin_data', 'antigravity-cli-statusline', 'ls_env.json'), isAppOnly: false },
-    { path: join(homeDir, '.gemini', 'antigravity', 'plugin_data', 'antigravity-cli-statusline', 'ls_env.json'), isAppOnly: true }
-  ];
-  for (const { path: fallbackEnvPath, isAppOnly } of pluginLsEnvSources) {
+  const [cliDaemonCandidates, appDaemonCandidates] = await Promise.all([
+    discoverDaemonCandidatesAsync(join(homeDir, '.gemini', 'antigravity-cli', 'daemon'), {
+      source: 'cli_daemon',
+      isAppOnly: false
+    }),
+    discoverDaemonCandidatesAsync(join(homeDir, '.gemini', 'antigravity', 'daemon'), {
+      source: 'app_daemon',
+      isAppOnly: true
+    })
+  ]);
+
+  for (const dc of cliDaemonCandidates) {
+    pushCandidate(dc.lsAddr, dc.csrfToken, dc.preferHttps, false, false);
+  }
+
+  const cliPluginLsEnvPath = join(homeDir, '.gemini', 'antigravity-cli', 'plugin_data', 'antigravity-cli-statusline', 'ls_env.json');
+  const appPluginLsEnvPath = join(homeDir, '.gemini', 'antigravity', 'plugin_data', 'antigravity-cli-statusline', 'ls_env.json');
+  const pushPluginLsEnv = (fallbackEnvPath, isAppOnly) => {
     const pluginSaved = readJsonSafeSync(fallbackEnvPath);
-    if (!pluginSaved || typeof pluginSaved !== 'object') continue;
+    if (!pluginSaved || typeof pluginSaved !== 'object') return;
     const candAddr = typeof pluginSaved.ls_address === 'string' ? pluginSaved.ls_address.trim() : '';
     const candToken = typeof pluginSaved.csrf_token === 'string' ? pluginSaved.csrf_token.trim() : '';
     if (candAddr && (candToken || envCsrfToken)) {
@@ -629,7 +643,13 @@ export async function fetchLiveQuotaCache(options = {}) {
     if (envLsAddr && !envCsrfToken && candToken) {
       pushCandidate(envLsAddr, candToken, pluginSaved.prefer_https, false, isAppOnly);
     }
+  };
+
+  pushPluginLsEnv(cliPluginLsEnvPath, false);
+  for (const dc of appDaemonCandidates) {
+    pushCandidate(dc.lsAddr, dc.csrfToken, dc.preferHttps, false, true);
   }
+  pushPluginLsEnv(appPluginLsEnvPath, true);
   if (envLsAddr && candidates.length === 0) {
     pushCandidate(envLsAddr, envCsrfToken, false, false, false);
   }
