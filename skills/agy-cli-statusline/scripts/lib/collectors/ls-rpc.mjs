@@ -5,7 +5,15 @@ import path from 'node:path';
 import { readJsonSafeAsync } from '../core/fs-utils.mjs';
 import { isDifferentAccount, normalizeModelName, sanitizeConversationId } from '../core/normalize.mjs';
 import { sanitizeConversationTitle } from '../renderers/ansi.mjs';
-import { inferModelPoolsFromModels, mergeQuotaBuckets, parseModelPools, parsePositiveResetMs } from './quota.mjs';
+import {
+  inferModelPoolsFromModels,
+  mergeQuotaBuckets,
+  parseModelPools,
+  parsePositiveResetMs,
+  pruneExpiredMissingPools,
+  recordUpwardSuppressedBuckets,
+  sanitizeModelPools
+} from './quota.mjs';
 import { formatResetTime } from './time-format.mjs';
 
 const MAX_METADATA_PAGES = 5;
@@ -73,24 +81,10 @@ export function parseUserStatusModels(userStatus, nowMs = Date.now()) {
   return allModels;
 }
 
-function pruneExpiredMissingPools(prevBuckets, incomingBuckets, nowMs) {
-  if (!prevBuckets || typeof prevBuckets !== 'object' || Array.isArray(prevBuckets)) return {};
-  if (!incomingBuckets || typeof incomingBuckets !== 'object' || Object.keys(incomingBuckets).length === 0) {
-    return prevBuckets;
-  }
-  const filtered = {};
-  for (const [pool, entry] of Object.entries(prevBuckets)) {
-    if (!entry || typeof entry !== 'object') continue;
-    const resetMs = parsePositiveResetMs(entry.reset_time);
-    if (incomingBuckets[pool] || !(resetMs > 0 && resetMs <= nowMs)) {
-      filtered[pool] = entry;
-    }
-  }
-  return filtered;
-}
-
 /**
  * 合併前後兩份 Language Server 配額快取快照（短週期、週額度、過期模型過濾、池對應與帳戶中繼資料）。
+ * 當新快照具備較新 lsUpdatedAt 時採納最新語言伺服器數值（允許同重置窗口內合理回升），
+ * 並以新解析出的 modelPools 取代舊表以清除陳舊或污染條目。
  * @param {object|null} prev
  * @param {object} next
  * @param {number} [nowMs=Date.now()]
@@ -98,7 +92,12 @@ function pruneExpiredMissingPools(prevBuckets, incomingBuckets, nowMs) {
  */
 export function mergeQuotaCacheSnapshots(prev, next, nowMs = Date.now()) {
   const merged = { ...(next || {}) };
-  if (!prev || typeof prev !== 'object') return merged;
+  if (!prev || typeof prev !== 'object') {
+    if (merged.modelPools !== undefined) {
+      merged.modelPools = sanitizeModelPools(merged.modelPools, merged);
+    }
+    return merged;
+  }
 
   if (isDifferentAccount(prev.email, merged.email)) {
     if (prev.lastPollAttemptAt !== undefined && merged.lastPollAttemptAt === undefined) {
@@ -107,8 +106,9 @@ export function mergeQuotaCacheSnapshots(prev, next, nowMs = Date.now()) {
     merged.shortTerm = mergeQuotaBuckets({}, merged.shortTerm, true);
     merged.weekly = mergeQuotaBuckets({}, merged.weekly, true);
     merged.models = { ...(merged.models || {}) };
-    merged.modelPools = { ...(merged.modelPools || {}) };
+    merged.modelPools = sanitizeModelPools(merged.modelPools, merged);
     merged.modelLimits = { ...(merged.modelLimits || {}) };
+    delete merged.suppressedMetaQuota;
     return merged;
   }
 
@@ -131,23 +131,113 @@ export function mergeQuotaCacheSnapshots(prev, next, nowMs = Date.now()) {
     merged.lastModelLimitAttemptAt = prev.lastModelLimitAttemptAt;
   }
 
+  const prevLsTs = Number(prev.lsUpdatedAt) || 0;
+  const nextLsTs = Number(merged.lsUpdatedAt) || 0;
+  const isNewerLsSnapshot = nextLsTs > 0 && nextLsTs > prevLsTs;
+  const isOlderLsSnapshot = prevLsTs > 0 && nextLsTs > 0 && nextLsTs < prevLsTs;
+
+  const filterNonExpiredModels = (modelsObj) => {
+    const valid = {};
+    for (const [k, v] of Object.entries(modelsObj || {})) {
+      if (!v || typeof v !== 'object') continue;
+      const rMs = parsePositiveResetMs(v.reset_time);
+      if (!rMs || rMs > nowMs) {
+        valid[k] = v;
+      }
+    }
+    return valid;
+  };
+
+  const prevLimitsObj = (prev.modelLimits && typeof prev.modelLimits === 'object' && !Array.isArray(prev.modelLimits)) ? prev.modelLimits : {};
+  const nextLimitsObj = (merged.modelLimits && typeof merged.modelLimits === 'object' && !Array.isArray(merged.modelLimits)) ? merged.modelLimits : {};
+  const prevModelsObj = (prev.models && typeof prev.models === 'object' && !Array.isArray(prev.models)) ? prev.models : {};
+  const nextModelsObj = (merged.models && typeof merged.models === 'object' && !Array.isArray(merged.models)) ? merged.models : {};
+  const catalogContext = isOlderLsSnapshot
+    ? {
+        modelLimits: { ...nextLimitsObj, ...prevLimitsObj },
+        models: { ...nextModelsObj, ...prevModelsObj }
+      }
+    : {
+        modelLimits: { ...prevLimitsObj, ...nextLimitsObj },
+        models: { ...prevModelsObj, ...nextModelsObj }
+      };
+  const cleanPrevModelPools = sanitizeModelPools(prev.modelPools, catalogContext);
+  const cleanNextModelPools = sanitizeModelPools(merged.modelPools, catalogContext);
+
+  if (isOlderLsSnapshot) {
+    // 亂序到達的較舊 LS 快照不得覆寫較新的配額、模型、池對應、方案或時間戳，僅能回補較新快照缺少的欄位
+    const cleanOlderShortTerm = pruneExpiredMissingPools(merged.shortTerm, prev.shortTerm, nowMs);
+    const cleanOlderWeekly = pruneExpiredMissingPools(merged.weekly, prev.weekly, nowMs);
+    merged.shortTerm = mergeQuotaBuckets(cleanOlderShortTerm, prev.shortTerm, false);
+    merged.weekly = mergeQuotaBuckets(cleanOlderWeekly, prev.weekly, false);
+    merged.models = { ...filterNonExpiredModels(merged.models), ...filterNonExpiredModels(prev.models) };
+    merged.modelPools = Object.keys(cleanPrevModelPools).length > 0
+      ? cleanPrevModelPools
+      : cleanNextModelPools;
+    merged.modelLimits = { ...(merged.modelLimits || {}), ...(prev.modelLimits || {}) };
+    merged.lsUpdatedAt = prev.lsUpdatedAt;
+    const prevUpdatedAt = Number(prev.updatedAt) || 0;
+    const nextUpdatedAt = Number(merged.updatedAt) || 0;
+    if (prevUpdatedAt > nextUpdatedAt) {
+      merged.updatedAt = prev.updatedAt;
+    }
+    const prevLimitsTs = Number(prev.modelLimitsUpdatedAt) || 0;
+    const nextLimitsTs = Number(merged.modelLimitsUpdatedAt) || 0;
+    if (prevLimitsTs > nextLimitsTs) {
+      merged.modelLimitsUpdatedAt = prev.modelLimitsUpdatedAt;
+    }
+    if (prev.email) merged.email = prev.email;
+    if (prev.planTier) merged.planTier = prev.planTier;
+    if (prev.planStatus && Object.keys(prev.planStatus).length > 0) {
+      merged.planStatus = prev.planStatus;
+    }
+    if (prev.suppressedMetaQuota) {
+      merged.suppressedMetaQuota = prev.suppressedMetaQuota;
+    } else {
+      delete merged.suppressedMetaQuota;
+    }
+    return merged;
+  }
+
+  const preferLowerWhenSameReset = !isNewerLsSnapshot;
   const cleanPrevShortTerm = pruneExpiredMissingPools(prev.shortTerm, merged.shortTerm, nowMs);
   const cleanPrevWeekly = pruneExpiredMissingPools(prev.weekly, merged.weekly, nowMs);
-  merged.shortTerm = mergeQuotaBuckets(cleanPrevShortTerm, merged.shortTerm, true);
-  merged.weekly = mergeQuotaBuckets(cleanPrevWeekly, merged.weekly, true);
-
-  const validPrevModels = {};
-  for (const [k, v] of Object.entries(prev.models || {})) {
-    if (!v || typeof v !== 'object') continue;
-    const rMs = v.reset_time ? new Date(v.reset_time).getTime() : 0;
-    if (!rMs || isNaN(rMs) || rMs > nowMs) {
-      validPrevModels[k] = v;
-    }
+  const supShort = isNewerLsSnapshot
+    ? recordUpwardSuppressedBuckets(
+        cleanPrevShortTerm,
+        merged.shortTerm,
+        prev.suppressedMetaQuota?.shortTerm || merged.suppressedMetaQuota?.shortTerm,
+        nowMs
+      )
+    : (merged.suppressedMetaQuota?.shortTerm || prev.suppressedMetaQuota?.shortTerm || null);
+  const supWeekly = isNewerLsSnapshot
+    ? recordUpwardSuppressedBuckets(
+        cleanPrevWeekly,
+        merged.weekly,
+        prev.suppressedMetaQuota?.weekly || merged.suppressedMetaQuota?.weekly,
+        nowMs
+      )
+    : (merged.suppressedMetaQuota?.weekly || prev.suppressedMetaQuota?.weekly || null);
+  merged.shortTerm = mergeQuotaBuckets(cleanPrevShortTerm, merged.shortTerm, preferLowerWhenSameReset);
+  merged.weekly = mergeQuotaBuckets(cleanPrevWeekly, merged.weekly, preferLowerWhenSameReset);
+  if (supShort || supWeekly) {
+    merged.suppressedMetaQuota = {
+      ...(supShort ? { shortTerm: supShort } : {}),
+      ...(supWeekly ? { weekly: supWeekly } : {})
+    };
+  } else {
+    delete merged.suppressedMetaQuota;
   }
-  merged.models = { ...validPrevModels, ...(merged.models || {}) };
-  merged.modelPools = { ...(prev.modelPools || {}), ...(merged.modelPools || {}) };
+
+  merged.models = { ...filterNonExpiredModels(prev.models), ...(merged.models || {}) };
+  merged.modelPools = Object.keys(cleanNextModelPools).length > 0
+    ? cleanNextModelPools
+    : cleanPrevModelPools;
   merged.modelLimits = { ...(prev.modelLimits || {}), ...(merged.modelLimits || {}) };
 
+  if (!merged.lsUpdatedAt && prev.lsUpdatedAt) {
+    merged.lsUpdatedAt = prev.lsUpdatedAt;
+  }
   if (!merged.modelLimitsUpdatedAt && prev.modelLimitsUpdatedAt) {
     merged.modelLimitsUpdatedAt = prev.modelLimitsUpdatedAt;
   }
@@ -954,4 +1044,4 @@ export async function discoverDaemonCandidatesAsync(daemonDir, options = {}) {
   return out;
 }
 
-export { inferModelPoolsFromModels, parseModelPools };
+export { inferModelPoolsFromModels, parseModelPools, sanitizeModelPools };
