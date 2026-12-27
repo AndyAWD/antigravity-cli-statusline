@@ -57,7 +57,7 @@ import {
 } from './helpers.mjs';
 
 async function main() {
-  console.log("=== Running quota-and-context.test.mjs (R1-R7, R9-R15, R28-R33) ===");
+  console.log("=== Running quota-and-context.test.mjs (R1-R7, R9-R15, R28-R33, R35-R40) ===");
 
   let testsPassed = true;
 
@@ -3703,6 +3703,126 @@ writeFileSync("${targetCacheR40F}", JSON.stringify({
       try { rmSync(homeR40G, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); } catch (_) {}
     }
 
+    // 40H: Multi-frame cooldown protection against repeated stale lower meta.quota + immediate cooldown disk modelPools sanitization
+    const homeR40H = makeTempHome({
+      email: 'user@example.com',
+      updatedAt: nowR40 - 30000,
+      lsUpdatedAt: nowR40 - 30000,
+      shortTerm: { gemini: { remaining_percentage: 75.17, reset_time: same5hResetR40 } },
+      weekly: { gemini: { remaining_percentage: 75.49, reset_time: sameWeeklyResetR40, window: 'weekly' } }
+    }, settingsR40);
+    try {
+      const hooksDirR40H = join(homeR40H, '.gemini', 'antigravity-cli', 'hooks');
+      mkdirSync(hooksDirR40H, { recursive: true });
+      const targetCacheR40H = join(homeR40H, '.gemini', 'tmp', 'real_quota_cache.json').replace(/\\/g, '/');
+      writeFileSync(join(hooksDirR40H, 'fetch-local-quota.mjs'), `
+import { writeFileSync } from 'fs';
+const now = Date.now();
+writeFileSync("${targetCacheR40H}", JSON.stringify({
+  email: 'user@example.com',
+  updatedAt: now,
+  lsUpdatedAt: now,
+  shortTerm: { gemini: { remaining_percentage: 90.7, reset_time: ${JSON.stringify(same5hResetR40)} } },
+  weekly: { gemini: { remaining_percentage: 89.2, reset_time: ${JSON.stringify(sameWeeklyResetR40)}, window: 'weekly' } },
+  models: {},
+  modelPools: { gemini4neon: 'gemini' },
+  modelLimits: {}
+}, null, 2), 'utf8');
+`, 'utf8');
+
+      // Frame 1: Expired cache triggers live LS upward update (90.7% / 89.2%) while stale lower meta.quota (0.7517 / 0.7549) arrives
+      const resFrame1 = await runStatusline({
+        email: 'user@example.com',
+        model: { display_name: 'Gemini 4 Neon (High)' },
+        quota: {
+          'gemini-5h': { remaining_fraction: 0.7517, reset_time: same5hResetR40 },
+          'gemini-weekly': { remaining_fraction: 0.7549, reset_time: sameWeeklyResetR40 }
+        },
+        terminal_width: 200
+      }, homeR40H, SCRIPT_PATH, { STATUSLINE_QUOTA_WAIT_MS: '3000' });
+      const plainFrame1 = stripAnsi(resFrame1.stdout).trim();
+      assert.strictEqual(resFrame1.code, 0);
+      assert.ok(plainFrame1.includes('91%'), `Frame 1 5h must show 91%, got: "${plainFrame1}"`);
+      assert.ok(plainFrame1.includes('89%'), `Frame 1 7d must show 89%, got: "${plainFrame1}"`);
+      const diskAfterF1 = JSON.parse(readFileSync(join(homeR40H, '.gemini', 'tmp', 'real_quota_cache.json'), 'utf8'));
+      assert.strictEqual(diskAfterF1.suppressedMetaQuota?.shortTerm?.gemini?.remaining_percentage, 75.17);
+      assert.strictEqual(diskAfterF1.suppressedMetaQuota?.weekly?.gemini?.remaining_percentage, 75.49);
+
+      // Frame 2: Immediately inside 15s cooldown (freshlyFetchedFromLs=false), CLI still sends identical stale lower meta.quota (0.7517 / 0.7549)
+      const resFrame2 = await runStatusline({
+        email: 'user@example.com',
+        model: { display_name: 'Gemini 4 Neon (High)' },
+        quota: {
+          'gemini-5h': { remaining_fraction: 0.7517, reset_time: same5hResetR40 },
+          'gemini-weekly': { remaining_fraction: 0.7549, reset_time: sameWeeklyResetR40 }
+        },
+        terminal_width: 200
+      }, homeR40H);
+      const plainFrame2 = stripAnsi(resFrame2.stdout).trim();
+      assert.strictEqual(resFrame2.code, 0);
+      assert.ok(plainFrame2.includes('91%'), `Frame 2 in cooldown must stay 91% despite repeated stale meta.quota 75.17%, got: "${plainFrame2}"`);
+      assert.ok(plainFrame2.includes('89%'), `Frame 2 in cooldown must stay 89% despite repeated stale meta.quota 75.49%, got: "${plainFrame2}"`);
+      const diskAfterF2 = JSON.parse(readFileSync(join(homeR40H, '.gemini', 'tmp', 'real_quota_cache.json'), 'utf8'));
+      assert.strictEqual(diskAfterF2.shortTerm.gemini.remaining_percentage, 90.7);
+      assert.strictEqual(diskAfterF2.weekly.gemini.remaining_percentage, 89.2);
+
+      // Frame 3: Still in cooldown, CLI meta.quota refreshes to a genuine new lower consumption (0.884 / 0.881) -> suppression clears immediately
+      const resFrame3 = await runStatusline({
+        email: 'user@example.com',
+        model: { display_name: 'Gemini 4 Neon (High)' },
+        quota: {
+          'gemini-5h': { remaining_fraction: 0.884, reset_time: same5hResetR40 },
+          'gemini-weekly': { remaining_fraction: 0.881, reset_time: sameWeeklyResetR40 }
+        },
+        terminal_width: 200
+      }, homeR40H);
+      const plainFrame3 = stripAnsi(resFrame3.stdout).trim();
+      assert.strictEqual(resFrame3.code, 0);
+      assert.ok(plainFrame3.includes('5-hr Available: 88%'), `Frame 3 must accept genuine new consumption 88%, got: "${plainFrame3}"`);
+      assert.ok(plainFrame3.includes('7-day Available: 88%'), `Frame 3 must accept genuine new weekly consumption 88%, got: "${plainFrame3}"`);
+      const diskAfterF3 = JSON.parse(readFileSync(join(homeR40H, '.gemini', 'tmp', 'real_quota_cache.json'), 'utf8'));
+      assert.strictEqual(diskAfterF3.shortTerm.gemini.remaining_percentage, 88.4);
+      assert.strictEqual(diskAfterF3.weekly.gemini.remaining_percentage, 88.1);
+      assert.strictEqual(diskAfterF3.suppressedMetaQuota, undefined, 'Suppression map must clear once meta.quota refreshes');
+    } finally {
+      try { rmSync(homeR40H, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 }); } catch (_) {}
+    }
+
+    // Cooldown-period immediate disk modelPools sanitization (no LS polling triggered)
+    const homeR40CooldownSanitize = makeTempHome({
+      email: 'user@example.com',
+      updatedAt: Date.now(),
+      lsUpdatedAt: Date.now(),
+      lastPollAttemptAt: Date.now(),
+      shortTerm: {
+        gemini: { remaining_percentage: 91, reset_time: same5hResetR40 },
+        '3p': { remaining_percentage: 100 }
+      },
+      weekly: {
+        gemini: { remaining_percentage: 89, reset_time: sameWeeklyResetR40, window: 'weekly' },
+        '3p': { remaining_percentage: 100, window: 'weekly' }
+      },
+      modelPools: {
+        claudeopus55: '3p',
+        claudeopus55high: 'gemini'
+      }
+    }, settingsR40);
+    try {
+      const resCooldownSanitize = await runStatusline({
+        email: 'user@example.com',
+        model: { display_name: 'Claude Opus 5.5 (High)' },
+        terminal_width: 200
+      }, homeR40CooldownSanitize);
+      const plainCooldownSanitize = stripAnsi(resCooldownSanitize.stdout).trim();
+      assert.strictEqual(resCooldownSanitize.code, 0);
+      assert.ok(plainCooldownSanitize.includes('100%'), `Claude must render 3p 100% during cooldown, got: "${plainCooldownSanitize}"`);
+      const sanitizedDisk = JSON.parse(readFileSync(join(homeR40CooldownSanitize, '.gemini', 'tmp', 'real_quota_cache.json'), 'utf8'));
+      assert.strictEqual(sanitizedDisk.modelPools.claudeopus55, '3p');
+      assert.strictEqual(sanitizedDisk.modelPools.claudeopus55high, undefined, 'Poisoned modelPools key must be purged from disk immediately even during cooldown');
+    } finally {
+      try { rmSync(homeR40CooldownSanitize, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 }); } catch (_) {}
+    }
+
     console.log("✅ Test R40 passed!");
   } catch (err) {
     console.error("Test execution failed:", err);
@@ -3710,10 +3830,10 @@ writeFileSync("${targetCacheR40F}", JSON.stringify({
   }
 
   if (testsPassed) {
-    console.log("\n🎉 All quota-and-context.test.mjs (R1-R7, R9-R15, R28-R33, R35) tests passed successfully!");
+    console.log("\n🎉 All quota-and-context.test.mjs (R1-R7, R9-R15, R28-R33, R35-R40) tests passed successfully!");
     process.exit(0);
   } else {
-    console.error("\n❌ Some quota-and-context.test.mjs (R1-R7, R9-R15, R28-R33, R35) tests failed.");
+    console.error("\n❌ Some quota-and-context.test.mjs (R1-R7, R9-R15, R28-R33, R35-R40) tests failed.");
     process.exit(1);
   }
 }

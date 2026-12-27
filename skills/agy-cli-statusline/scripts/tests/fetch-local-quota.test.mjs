@@ -1162,6 +1162,7 @@ function testAccountSwitchingCacheIsolation() {
   assert.strictEqual(switchedMerged.models.gemini38flashhigh, undefined, 'Account A models must be discarded');
   assert.ok(switchedMerged.models.gemini4argonmedium, 'Account B models must be kept');
   assert.strictEqual(switchedMerged.modelPools.oldonlymodel, undefined, 'Account A modelPools must be discarded');
+  assert.strictEqual(switchedMerged.suppressedMetaQuota, undefined, 'Account A suppressedMetaQuota must not leak to Account B');
   assert.strictEqual(switchedMerged.modelLimits.oldonlymodel, undefined, 'Account A modelLimits must be discarded');
   assert.strictEqual(switchedMerged.modelLimitsUpdatedAt, undefined, 'Account A modelLimitsUpdatedAt must not leak');
   assert.strictEqual(switchedMerged.planTier, 'Google AI Pro');
@@ -1601,6 +1602,15 @@ function testIssue57LiveLsUpwardUpdateAndPoolPoisoning() {
   assert.strictEqual(mergedLive.modelPools.claudesonnet55high, undefined, 'Fresh modelPools must replace stale poisoned claudesonnet55high entry');
   assert.strictEqual(mergedLive.modelPools.claudeopus55, '3p');
   assert.strictEqual(mergedLive.modelPools.gemini4neon, 'gemini');
+  assert.strictEqual(mergedLive.suppressedMetaQuota?.shortTerm?.gemini?.remaining_percentage, 75.17, 'Upward live LS 5h update must record displaced lower value for cooldown suppression');
+  assert.strictEqual(mergedLive.suppressedMetaQuota?.weekly?.gemini?.remaining_percentage, 75.49, 'Upward live LS weekly update must record displaced lower value for cooldown suppression');
+
+  const switchedUpwardCleared = mergeQuotaCacheSnapshots(
+    mergedLive,
+    { ...freshLiveNext, email: 'other-account@example.com', lsUpdatedAt: now + 1000, updatedAt: now + 1000 },
+    now + 1000
+  );
+  assert.strictEqual(switchedUpwardCleared.suppressedMetaQuota, undefined, 'Cross-account merge must clear previous account suppressedMetaQuota');
 
   // Bug 1B: Newer live LS snapshot when prev had NO lsUpdatedAt (e.g. written from CLI meta.quota) must also accept upward update
   const metaOnlyPrev = {
