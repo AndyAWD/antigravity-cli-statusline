@@ -5,7 +5,7 @@ import https from 'https';
 import os from 'os';
 import { isDirectExecution, readJsonSafeSync, writeFileSyncAndVerifyNoBOM } from './lib/core/fs-utils.mjs';
 import { normalizeModelName, sanitizeConversationId } from './lib/core/normalize.mjs';
-import { inferModelPoolsFromModels, mergeQuotaBuckets, parseModelPools, parsePositiveResetMs } from './lib/collectors/quota.mjs';
+import { inferModelPoolsFromModels, mergeQuotaBuckets, parseModelPools, parsePositiveResetMs, sanitizeModelPools } from './lib/collectors/quota.mjs';
 import {
   discoverDaemonCandidatesAsync,
   extractConversationTitle,
@@ -561,11 +561,11 @@ export async function fetchLiveQuotaCache(options = {}) {
           shortTerm[pool] = shortTermBuckets[pool];
         }
       }
-      const parsedPools = parseModelPools(summaryResponse);
+      const parsedPools = sanitizeModelPools(parseModelPools(summaryResponse));
       Object.assign(modelPools, parsedPools);
     }
 
-    const inferredPools = inferModelPoolsFromModels(allModels, shortTerm);
+    const inferredPools = inferModelPoolsFromModels(allModels, shortTerm, modelPools);
     for (const [k, pool] of Object.entries(inferredPools)) {
       if (!modelPools[k]) {
         modelPools[k] = pool;
@@ -746,12 +746,14 @@ export async function fetchLiveQuotaCache(options = {}) {
     };
   }
 
+  const cleanModelPools = sanitizeModelPools(modelPools, { models: allModels, modelLimits });
+
   if (
     Boolean(accountEmail) ||
     Object.keys(allModels).length > 0 ||
     Object.keys(weekly).length > 0 ||
     Object.keys(shortTerm).length > 0 ||
-    Object.keys(modelPools).length > 0 ||
+    Object.keys(cleanModelPools).length > 0 ||
     Object.keys(modelLimits).length > 0 ||
     runtimeContext
   ) {
@@ -760,7 +762,7 @@ export async function fetchLiveQuotaCache(options = {}) {
       models: allModels,
       weekly,
       shortTerm,
-      modelPools,
+      modelPools: cleanModelPools,
       modelLimits,
       ...(modelLimitsUpdatedAt > 0 ? { modelLimitsUpdatedAt } : {}),
       updatedAt: now,
@@ -801,7 +803,7 @@ async function main() {
       if (hasCacheData) {
         const cacheFilePath = join(tmpDir, 'real_quota_cache.json');
         const prev = readJsonSafeSync(cacheFilePath);
-        const finalCache = prev ? mergeQuotaCacheSnapshots(prev, cache) : cache;
+        const finalCache = mergeQuotaCacheSnapshots(prev, cache);
         writeFileSyncAndVerifyNoBOM(cacheFilePath, JSON.stringify(finalCache, null, 2));
       }
     }

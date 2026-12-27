@@ -64,6 +64,7 @@ import {
 import { extractMetricsAsync, getGitBranch, getGitDirty, startIndependentProbes } from './lib/collectors/probes.mjs';
 import {
   hasQuotaWindowBackwardJump,
+  mergeMetaQuotaBuckets,
   mergeQuotaBuckets,
   parseMetaQuota,
   resolveModelQuota,
@@ -577,6 +578,8 @@ async function main() {
     const isCacheStale = (!cache || !lastUpdatedAt || cacheAgeMs >= 15000) && (!lastUpdatedAt || lastAttemptAgeMs >= 15000);
 
     let freshlyFetchedFromLs = false;
+    let freshLsShortTerm = null;
+    let freshLsWeekly = null;
     let timedOut = false;
     let shouldPersistCache = false;
 
@@ -666,6 +669,8 @@ async function main() {
         ({ effectiveMeta, quotaMeta } = buildEffectiveMetas(fallbackModel, effectiveCache));
       }
       freshlyFetchedFromLs = updateRes.freshlyFetchedFromLs;
+      freshLsShortTerm = updateRes.freshLsShortTerm || null;
+      freshLsWeekly = updateRes.freshLsWeekly || null;
       timedOut = updateRes.timedOut;
       if (needsLsForTitle) {
         const homeDir = process.env.HOME || process.env.USERPROFILE || os.homedir();
@@ -711,8 +716,8 @@ async function main() {
           updatedAt: Date.now()
         };
       } else {
-        cache.shortTerm = mergeQuotaBuckets(cache.shortTerm, metaQuota.shortTerm, true);
-        cache.weekly = mergeQuotaBuckets(cache.weekly, metaQuota.weekly, true);
+        cache.shortTerm = mergeMetaQuotaBuckets(cache.shortTerm, metaQuota.shortTerm, freshLsShortTerm);
+        cache.weekly = mergeMetaQuotaBuckets(cache.weekly, metaQuota.weekly, freshLsWeekly);
         if (metaPlanTier) cache.planTier = metaPlanTier;
         if (metaEmail) cache.email = metaEmail;
         if (cache.needsInitialSync) delete cache.needsInitialSync;
