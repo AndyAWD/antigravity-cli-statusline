@@ -3330,3 +3330,439 @@ test('StatuslineService resolves agy >= 1.5.30 CLI ctx aligned used_percentage c
   assert.equal(res.snapshot.context.tokenPct, 31.9);
   assert.equal(res.snapshot.renderedItems.text['token-count'].valueText, '163.6k / 512.0k');
 });
+
+test('collectLsTelemetryAsync accepts live LS upward quota update and heals poisoned Claude modelPools (Issue #57)', async t => {
+  resetLsTelemetryMemoryCache();
+  const homeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-ls-issue57-'));
+  t.after(() => fs.rmSync(homeDir, { recursive: true, force: true }));
+  const pluginDataDir = path.join(homeDir, 'plugin_data');
+  fs.mkdirSync(pluginDataDir, { recursive: true });
+
+  const now = Date.now();
+  const same5hReset = new Date(now + 4 * 3600 * 1000).toISOString();
+  const sameWeeklyReset = new Date(now + 5 * 24 * 3600 * 1000).toISOString();
+
+  // Pre-seed pinned + poisoned quota_cache.json from v2.4.0
+  fs.writeFileSync(path.join(pluginDataDir, 'quota_cache.json'), JSON.stringify({
+    email: 'issue57@example.com',
+    updatedAt: now - 30000,
+    lsUpdatedAt: now - 30000,
+    shortTerm: {
+      gemini: { remaining_percentage: 75.17, reset_time: same5hReset },
+      '3p': { remaining_percentage: 82, reset_time: same5hReset }
+    },
+    weekly: {
+      gemini: { remaining_percentage: 75.49, reset_time: sameWeeklyReset, window: 'weekly' },
+      '3p': { remaining_percentage: 70, reset_time: sameWeeklyReset, window: 'weekly' }
+    },
+    modelPools: {
+      claudeopus55: '3p',
+      claudeopus55high: 'gemini',
+      claudesonnet55high: 'gemini'
+    }
+  }, null, 2), 'utf8');
+
+  const server = http.createServer((req, res) => {
+    req.resume();
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    if (req.url === '/exa.language_server_pb.LanguageServerService/GetUserStatus') {
+      res.end(JSON.stringify({
+        userStatus: {
+          email: 'issue57@example.com',
+          userTier: { name: 'Google AI Ultra' },
+          cascadeModelConfigData: {
+            clientModelConfigs: [
+              { label: 'Claude Opus 5.5 (High)', quotaInfo: { remainingFraction: 1.0, resetTime: same5hReset } },
+              { label: 'Claude Sonnet 5.5 (High)', quotaInfo: { remainingFraction: 1.0, resetTime: same5hReset } },
+              { label: 'Gemini 4 Neon (High)', quotaInfo: { remainingFraction: 0.96, resetTime: same5hReset } }
+            ]
+          }
+        }
+      }));
+      return;
+    }
+    if (req.url === '/exa.language_server_pb.LanguageServerService/RetrieveUserQuotaSummary') {
+      res.end(JSON.stringify({
+        groups: [
+          {
+            displayName: 'Gemini Models',
+            description: 'Models within this group: Gemini 4 Neon',
+            buckets: [
+              { bucketId: 'gemini-5h', window: '5h', remainingFraction: 0.96, resetTime: same5hReset },
+              { bucketId: 'gemini-weekly', window: 'weekly', remainingFraction: 0.892, resetTime: sameWeeklyReset }
+            ]
+          },
+          {
+            displayName: 'Claude Models',
+            description: 'Models within this group: Claude Opus 5.5, Claude Sonnet 5.5',
+            buckets: [
+              { bucketId: '3p-5h', window: '5h', remainingFraction: 1.0 },
+              { bucketId: '3p-weekly', window: 'weekly', remainingFraction: 1.0 }
+            ]
+          }
+        ]
+      }));
+      return;
+    }
+    res.end(JSON.stringify({}));
+  });
+
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  const port = server.address().port;
+
+  const res = await collectLsTelemetryAsync({
+    homeDir,
+    pluginDataDir,
+    conversationId: 'conv-issue57',
+    env: { ANTIGRAVITY_LS_ADDRESS: `127.0.0.1:${port}`, ANTIGRAVITY_CSRF_TOKEN: 'tok-issue57' },
+    requestTrajectoryGeneratorMetadataFn: async () => ({ generatorMetadata: [] })
+  });
+
+  assert.equal(res.telemetryStatus.source, 'live');
+  assert.ok(Math.abs(res.cache.shortTerm.gemini.remaining_percentage - 96) < 1e-6, 'Live LS 5h 96% must supersede pinned 75.17%');
+  assert.ok(Math.abs(res.cache.weekly.gemini.remaining_percentage - 89.2) < 1e-6, 'Live LS weekly 89.2% must supersede pinned 75.49%');
+  assert.equal(res.cache.shortTerm['3p'].remaining_percentage, 100);
+  assert.equal(res.cache.weekly['3p'].remaining_percentage, 100);
+  assert.equal(res.cache.modelPools.claudeopus55, '3p');
+  assert.equal(res.cache.modelPools.gemini4neonhigh, 'gemini', 'Same-brand Gemini variant within 5% must still infer into gemini');
+  assert.equal(res.cache.modelPools.claudeopus55high, undefined, 'Claude Opus 5.5 (High) must not be poisoned into gemini even within 5% remaining');
+  assert.equal(res.cache.modelPools.claudesonnet55high, undefined, 'Claude Sonnet 5.5 (High) must not be poisoned into gemini even within 5% remaining');
+
+  const persisted = JSON.parse(fs.readFileSync(path.join(pluginDataDir, 'quota_cache.json'), 'utf8'));
+  assert.ok(Math.abs(persisted.weekly.gemini.remaining_percentage - 89.2) < 1e-6);
+  assert.equal(persisted.modelPools.claudeopus55high, undefined);
+});
+
+test('collectLsTelemetryAsync offline fallback replaces purely-poisoned primary modelPools with sanitized secondary modelPools', async t => {
+  resetLsTelemetryMemoryCache();
+  const homeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-ls-issue57-offline-'));
+  t.after(() => fs.rmSync(homeDir, { recursive: true, force: true }));
+  const pluginDataDir = path.join(homeDir, 'plugin_data');
+  const tmpDir = path.join(homeDir, '.gemini', 'tmp');
+  fs.mkdirSync(pluginDataDir, { recursive: true });
+  fs.mkdirSync(tmpDir, { recursive: true });
+
+  const now = Date.now();
+  fs.writeFileSync(path.join(pluginDataDir, 'quota_cache.json'), JSON.stringify({
+    email: 'issue57@example.com',
+    updatedAt: now,
+    lsUpdatedAt: now,
+    modelPools: {
+      claudeopus55high: 'gemini',
+      gemini4neonhigh: '3p'
+    },
+    shortTerm: { gemini: { remaining_percentage: 90 } }
+  }), 'utf8');
+  fs.writeFileSync(path.join(tmpDir, 'real_quota_cache.json'), JSON.stringify({
+    email: 'issue57@example.com',
+    updatedAt: now - 5000,
+    lsUpdatedAt: now - 5000,
+    modelPools: {
+      claudeopus55: '3p',
+      claudeopus55high: 'gemini',
+      gemini4neon: 'gemini'
+    },
+    shortTerm: { gemini: { remaining_percentage: 75 } }
+  }), 'utf8');
+
+  const res = await collectLsTelemetryAsync({
+    homeDir,
+    pluginDataDir,
+    conversationId: 'conv-issue57-offline',
+    env: {}
+  });
+  assert.equal(res.telemetryStatus.source, 'plugin_cache');
+  assert.equal(res.cache.shortTerm.gemini.remaining_percentage, 90);
+  assert.equal(res.cache.modelPools.claudeopus55, '3p');
+  assert.equal(res.cache.modelPools.gemini4neon, 'gemini');
+  assert.equal(res.cache.modelPools.claudeopus55high, undefined);
+});
+
+test('collectLsTelemetryAsync offline fallback sanitizes mixed, all-poisoned, different-account, and single-cache modelPools', async t => {
+  resetLsTelemetryMemoryCache();
+  const now = Date.now();
+
+  // 1. Mixed valid + poisoned primary.modelPools (with existing modelLimits -> early return branch)
+  {
+    const homeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-ls-offline-mix-'));
+    t.after(() => fs.rmSync(homeDir, { recursive: true, force: true }));
+    const pluginDataDir = path.join(homeDir, 'plugin_data');
+    const tmpDir = path.join(homeDir, '.gemini', 'tmp');
+    fs.mkdirSync(pluginDataDir, { recursive: true });
+    fs.mkdirSync(tmpDir, { recursive: true });
+
+    fs.writeFileSync(path.join(pluginDataDir, 'quota_cache.json'), JSON.stringify({
+      email: 'user@example.com',
+      updatedAt: now,
+      lsUpdatedAt: now,
+      modelLimits: { claudeopus55: { limit: 256000 } },
+      modelPools: { claudeopus55: '3p', claudeopus55high: 'gemini' },
+      shortTerm: { gemini: { remaining_percentage: 90 } }
+    }), 'utf8');
+    fs.writeFileSync(path.join(tmpDir, 'real_quota_cache.json'), JSON.stringify({
+      email: 'user@example.com',
+      updatedAt: now - 5000,
+      lsUpdatedAt: now - 5000,
+      modelLimits: { gemini4neon: { limit: 512000 } },
+      modelPools: { gemini4neon: 'gemini' }
+    }), 'utf8');
+
+    const res = await collectLsTelemetryAsync({ homeDir, pluginDataDir, env: {} });
+    assert.equal(res.telemetryStatus.source, 'plugin_cache');
+    assert.deepEqual(res.cache.modelPools, { claudeopus55: '3p' });
+  }
+
+  // 2. Mixed valid + poisoned primary.modelPools when backfilling modelLimits from secondary
+  {
+    const homeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-ls-offline-mix-limits-'));
+    t.after(() => fs.rmSync(homeDir, { recursive: true, force: true }));
+    const pluginDataDir = path.join(homeDir, 'plugin_data');
+    const tmpDir = path.join(homeDir, '.gemini', 'tmp');
+    fs.mkdirSync(pluginDataDir, { recursive: true });
+    fs.mkdirSync(tmpDir, { recursive: true });
+
+    fs.writeFileSync(path.join(pluginDataDir, 'quota_cache.json'), JSON.stringify({
+      email: 'user@example.com',
+      updatedAt: now,
+      lsUpdatedAt: now,
+      modelLimits: {},
+      modelPools: { claudeopus55: '3p', claudeopus55high: 'gemini' },
+      shortTerm: { gemini: { remaining_percentage: 92 } }
+    }), 'utf8');
+    fs.writeFileSync(path.join(tmpDir, 'real_quota_cache.json'), JSON.stringify({
+      email: 'user@example.com',
+      updatedAt: now - 5000,
+      lsUpdatedAt: now - 5000,
+      modelLimits: { claudeopus55: { limit: 256000 } },
+      modelLimitsUpdatedAt: now - 5000,
+      modelPools: { gemini4neon: 'gemini' }
+    }), 'utf8');
+
+    const res = await collectLsTelemetryAsync({ homeDir, pluginDataDir, env: {} });
+    assert.equal(res.telemetryStatus.source, 'plugin_cache');
+    assert.equal(res.cache.modelLimits.claudeopus55.limit, 256000);
+    assert.deepEqual(res.cache.modelPools, { claudeopus55: '3p' });
+  }
+
+  // 3. All-poisoned primary.modelPools when secondary lacks modelPools
+  {
+    const homeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-ls-offline-allpoison-'));
+    t.after(() => fs.rmSync(homeDir, { recursive: true, force: true }));
+    const pluginDataDir = path.join(homeDir, 'plugin_data');
+    const tmpDir = path.join(homeDir, '.gemini', 'tmp');
+    fs.mkdirSync(pluginDataDir, { recursive: true });
+    fs.mkdirSync(tmpDir, { recursive: true });
+
+    fs.writeFileSync(path.join(pluginDataDir, 'quota_cache.json'), JSON.stringify({
+      email: 'user@example.com',
+      updatedAt: now,
+      lsUpdatedAt: now,
+      modelPools: { claudeopus55high: 'gemini', gemini4neonhigh: '3p' },
+      shortTerm: { gemini: { remaining_percentage: 88 } }
+    }), 'utf8');
+    fs.writeFileSync(path.join(tmpDir, 'real_quota_cache.json'), JSON.stringify({
+      email: 'user@example.com',
+      updatedAt: now - 5000,
+      lsUpdatedAt: now - 5000,
+      modelLimits: { claudeopus55: { limit: 256000 } }
+    }), 'utf8');
+
+    const res = await collectLsTelemetryAsync({ homeDir, pluginDataDir, env: {} });
+    assert.equal(res.telemetryStatus.source, 'plugin_cache');
+    assert.deepEqual(res.cache.modelPools, {});
+    assert.equal(res.cache.modelLimits.claudeopus55.limit, 256000);
+  }
+
+  // 4. All-poisoned primary.modelPools when secondary belongs to a different account
+  {
+    const homeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-ls-offline-diffacct-'));
+    t.after(() => fs.rmSync(homeDir, { recursive: true, force: true }));
+    const pluginDataDir = path.join(homeDir, 'plugin_data');
+    const tmpDir = path.join(homeDir, '.gemini', 'tmp');
+    fs.mkdirSync(pluginDataDir, { recursive: true });
+    fs.mkdirSync(tmpDir, { recursive: true });
+
+    fs.writeFileSync(path.join(pluginDataDir, 'quota_cache.json'), JSON.stringify({
+      email: 'accountA@example.com',
+      updatedAt: now,
+      lsUpdatedAt: now,
+      modelPools: { claudeopus55high: 'gemini' },
+      shortTerm: { gemini: { remaining_percentage: 85 } }
+    }), 'utf8');
+    fs.writeFileSync(path.join(tmpDir, 'real_quota_cache.json'), JSON.stringify({
+      email: 'accountB@example.com',
+      updatedAt: now - 5000,
+      lsUpdatedAt: now - 5000,
+      modelPools: { claudeopus55: '3p' },
+      modelLimits: { claudeopus55: { limit: 256000 } }
+    }), 'utf8');
+
+    const res = await collectLsTelemetryAsync({ homeDir, pluginDataDir, env: {} });
+    assert.equal(res.telemetryStatus.source, 'plugin_cache');
+    assert.equal(res.cache.email, 'accountA@example.com');
+    assert.deepEqual(res.cache.modelPools, {});
+    assert.equal(res.cache.modelLimits, undefined);
+  }
+
+  // 5. Single-cache offline fallback: pluginCache only
+  {
+    const homeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-ls-offline-pluginonly-'));
+    t.after(() => fs.rmSync(homeDir, { recursive: true, force: true }));
+    const pluginDataDir = path.join(homeDir, 'plugin_data');
+    fs.mkdirSync(pluginDataDir, { recursive: true });
+
+    fs.writeFileSync(path.join(pluginDataDir, 'quota_cache.json'), JSON.stringify({
+      email: 'user@example.com',
+      updatedAt: now,
+      lsUpdatedAt: now,
+      modelPools: { claudeopus55: '3p', claudeopus55high: 'gemini', gemini4neonhigh: '3p' }
+    }), 'utf8');
+
+    const res = await collectLsTelemetryAsync({ homeDir, pluginDataDir, env: {} });
+    assert.equal(res.telemetryStatus.source, 'plugin_cache');
+    assert.deepEqual(res.cache.modelPools, { claudeopus55: '3p' });
+  }
+
+  // 6. Single-cache offline fallback: cliCache only
+  {
+    const homeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-ls-offline-clionly-'));
+    t.after(() => fs.rmSync(homeDir, { recursive: true, force: true }));
+    const pluginDataDir = path.join(homeDir, 'plugin_data');
+    const tmpDir = path.join(homeDir, '.gemini', 'tmp');
+    fs.mkdirSync(pluginDataDir, { recursive: true });
+    fs.mkdirSync(tmpDir, { recursive: true });
+
+    fs.writeFileSync(path.join(tmpDir, 'real_quota_cache.json'), JSON.stringify({
+      email: 'user@example.com',
+      updatedAt: now,
+      lsUpdatedAt: now,
+      modelPools: { gemini4neon: 'gemini', claudeopus55high: 'gemini' }
+    }), 'utf8');
+
+    const res = await collectLsTelemetryAsync({ homeDir, pluginDataDir, env: {} });
+    assert.equal(res.telemetryStatus.source, 'cli_cache');
+    assert.deepEqual(res.cache.modelPools, { gemini4neon: 'gemini' });
+  }
+
+  // 7. Offline fallback sanitizes placeholder key cross-brand pollution via same-account secondary modelLimits & backfills clean secondary pools
+  {
+    const homeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-ls-offline-placeholder-'));
+    t.after(() => fs.rmSync(homeDir, { recursive: true, force: true }));
+    const pluginDataDir = path.join(homeDir, 'plugin_data');
+    const tmpDir = path.join(homeDir, '.gemini', 'tmp');
+    fs.mkdirSync(pluginDataDir, { recursive: true });
+    fs.mkdirSync(tmpDir, { recursive: true });
+
+    fs.writeFileSync(path.join(pluginDataDir, 'quota_cache.json'), JSON.stringify({
+      email: 'user@example.com',
+      updatedAt: now,
+      lsUpdatedAt: now,
+      modelLimits: {},
+      modelPools: { modelplaceholderm26: 'gemini' }
+    }), 'utf8');
+    fs.writeFileSync(path.join(tmpDir, 'real_quota_cache.json'), JSON.stringify({
+      email: 'user@example.com',
+      updatedAt: now - 5000,
+      lsUpdatedAt: now - 5000,
+      modelLimits: {
+        modelplaceholderm26: { displayName: 'Claude Opus 5.5 (High)', slug: 'claude-opus-5-5-high', limit: 200000 }
+      },
+      modelPools: { claudeopus55: '3p', modelplaceholderm26: 'gemini' }
+    }), 'utf8');
+
+    const res = await collectLsTelemetryAsync({ homeDir, pluginDataDir, env: {} });
+    assert.equal(res.telemetryStatus.source, 'plugin_cache');
+    assert.deepEqual(res.cache.modelPools, { claudeopus55: '3p' });
+    assert.equal(res.cache.modelLimits.modelplaceholderm26.limit, 200000);
+  }
+});
+
+test('collectLsTelemetryAsync sanitizes liveData modelPools on cold start when prev cache is absent', async t => {
+  resetLsTelemetryMemoryCache();
+  const homeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-ls-coldstart-sanitize-'));
+  t.after(() => fs.rmSync(homeDir, { recursive: true, force: true }));
+  const pluginDataDir = path.join(homeDir, 'plugin_data');
+  fs.mkdirSync(pluginDataDir, { recursive: true });
+
+  const same5hReset = new Date(Date.now() + 4 * 3600 * 1000).toISOString();
+  const thirdParty5hReset = new Date(Date.now() + 3 * 3600 * 1000).toISOString();
+  const server = http.createServer((req, res) => {
+    req.resume();
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    if (req.url === '/exa.language_server_pb.LanguageServerService/GetUserStatus') {
+      res.end(JSON.stringify({
+        userStatus: {
+          email: 'coldstart@example.com',
+          userTier: { name: 'Pro' },
+          cascadeModelConfigData: {
+            clientModelConfigs: [
+              { label: 'Claude Opus 5.5 (High)', quotaInfo: { remainingFraction: 0.85, resetTime: thirdParty5hReset } }
+            ]
+          }
+        }
+      }));
+      return;
+    }
+    if (req.url === '/exa.language_server_pb.LanguageServerService/GetAvailableModels') {
+      res.end(JSON.stringify({
+        response: {
+          models: {
+            'claude-opus-5-5-high': {
+              displayName: 'Claude Opus 5.5 (High)',
+              maxTokens: 200000,
+              model: 'MODEL_PLACEHOLDER_M26'
+            }
+          }
+        }
+      }));
+      return;
+    }
+    if (req.url === '/exa.language_server_pb.LanguageServerService/RetrieveUserQuotaSummary') {
+      res.end(JSON.stringify({
+        groups: [
+          {
+            displayName: 'Gemini Models',
+            description: 'Models within this group: Gemini 4 Neon, Claude Opus 5.5 (High)',
+            models: ['MODEL_PLACEHOLDER_M26'],
+            buckets: [{ bucketId: 'gemini-5h', window: '5h', remainingFraction: 0.9, resetTime: same5hReset }]
+          },
+          {
+            displayName: 'Claude Models',
+            description: 'Models within this group: Claude Opus 5.5, Gemini 4 Hydrogen',
+            buckets: [{ bucketId: '3p-5h', window: '5h', remainingFraction: 0.85, resetTime: thirdParty5hReset }]
+          }
+        ]
+      }));
+      return;
+    }
+    res.end(JSON.stringify({}));
+  });
+
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  const port = server.address().port;
+
+  // Cold start with pluginDataDir (no existing quota_cache.json): strips polluted gemini entries + placeholder via modelLimits and allows valid 3p inference
+  const resWithDisk = await collectLsTelemetryAsync({
+    homeDir,
+    pluginDataDir,
+    conversationId: 'conv-coldstart-1',
+    env: { ANTIGRAVITY_LS_ADDRESS: `127.0.0.1:${port}`, ANTIGRAVITY_CSRF_TOKEN: 'tok-cold' },
+    requestTrajectoryGeneratorMetadataFn: async () => ({ generatorMetadata: [] })
+  });
+  assert.equal(resWithDisk.telemetryStatus.source, 'live');
+  assert.deepEqual(resWithDisk.cache.modelPools, { gemini4neon: 'gemini', claudeopus55: '3p', claudeopus55high: '3p' });
+  const persisted = JSON.parse(fs.readFileSync(path.join(pluginDataDir, 'quota_cache.json'), 'utf8'));
+  assert.deepEqual(persisted.modelPools, { gemini4neon: 'gemini', claudeopus55: '3p', claudeopus55high: '3p' });
+
+  // Cold start without pluginDataDir (in-memory only)
+  const resInMemory = await collectLsTelemetryAsync({
+    homeDir,
+    conversationId: 'conv-coldstart-2',
+    env: { ANTIGRAVITY_LS_ADDRESS: `127.0.0.1:${port}`, ANTIGRAVITY_CSRF_TOKEN: 'tok-cold' },
+    requestTrajectoryGeneratorMetadataFn: async () => ({ generatorMetadata: [] })
+  });
+  assert.equal(resInMemory.telemetryStatus.source, 'live');
+  assert.deepEqual(resInMemory.cache.modelPools, { gemini4neon: 'gemini', claudeopus55: '3p', claudeopus55high: '3p' });
+});

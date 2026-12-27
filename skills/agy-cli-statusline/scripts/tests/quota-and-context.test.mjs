@@ -34,6 +34,7 @@ import {
 } from '../lib/collectors/context.mjs';
 import {
   EXPIRED_RESET_GRACE_MS,
+  mergeMetaQuotaBuckets,
   normalizeResolvedQuotaEntry,
   resolveModelQuota,
   resolveQuotaPool,
@@ -3014,6 +3015,695 @@ writeFileSync("${targetCacheR39}", JSON.stringify({
     }
 
     console.log("✅ Test R39 passed!");
+
+    // =========================================================================
+    // Test R40: Issue #57 — Live LS upward quota updates + Claude 3p pool poisoning defense & self-heal
+    // =========================================================================
+    console.log("\n[Test R40] Verifying Issue #57 live LS upward quota updates and Claude 3p pool poisoning self-heal...");
+    const nowR40 = Date.now();
+    const same5hResetR40 = new Date(nowR40 + 4 * 3600 * 1000).toISOString();
+    const sameWeeklyResetR40 = new Date(nowR40 + 5 * 24 * 3600 * 1000).toISOString();
+
+    // 40A: Unit — resolveQuotaPool / resolveModelQuota / resolveWeeklyQuota ignore cross-brand poisoned modelPools even before LS refresh
+    const poisonedDiskCacheR40 = {
+      email: 'user@example.com',
+      updatedAt: nowR40 - 20000,
+      lsUpdatedAt: nowR40 - 20000,
+      shortTerm: {
+        gemini: { remaining_percentage: 90.7, reset_time: same5hResetR40, refreshes_in: '4h' },
+        '3p': { remaining_percentage: 100 }
+      },
+      weekly: {
+        gemini: { remaining_percentage: 75.49, reset_time: sameWeeklyResetR40, refreshes_in: '5d', window: 'weekly' },
+        '3p': { remaining_percentage: 100, window: 'weekly' }
+      },
+      modelPools: {
+        claudeopus55: '3p',
+        claudesonnet55: '3p',
+        claudeopus55low: 'gemini',
+        claudeopus55medium: 'gemini',
+        claudeopus55high: 'gemini',
+        claudesonnet55low: 'gemini',
+        claudesonnet55medium: 'gemini',
+        claudesonnet55high: 'gemini',
+        gemini4neonhigh: '3p',
+        gemini5ultra: 'ultra'
+      }
+    };
+    assert.strictEqual(resolveQuotaPool('Claude Opus 5.5 (High)', poisonedDiskCacheR40), '3p', 'Poisoned claudeopus55high: gemini must be ignored in favor of 3p');
+    assert.strictEqual(resolveQuotaPool('Claude Sonnet 5.5 (Medium)', poisonedDiskCacheR40), '3p', 'Poisoned claudesonnet55medium: gemini must be ignored in favor of 3p');
+    assert.strictEqual(resolveQuotaPool('Gemini 4 Neon (High)', poisonedDiskCacheR40), 'gemini', 'Poisoned gemini4neonhigh: 3p must be ignored in favor of gemini');
+    assert.strictEqual(resolveQuotaPool('Gemini 5 Ultra', poisonedDiskCacheR40), 'ultra', 'Legitimate future dedicated non-conflicting pool (ultra) must still work');
+    assert.strictEqual(resolveModelQuota('Claude Opus 5.5 (High)', poisonedDiskCacheR40, null, nowR40).remaining_percentage, 100);
+    assert.strictEqual(resolveWeeklyQuota('Claude Opus 5.5 (High)', poisonedDiskCacheR40, null, nowR40).remaining_percentage, 100);
+
+    // Placeholder model ID poisoned as gemini must NOT hijack Claude when display_name or modelLimits identifies Claude (3p)
+    const placeholderPoisonedCacheR40 = {
+      ...poisonedDiskCacheR40,
+      modelPools: {
+        ...poisonedDiskCacheR40.modelPools,
+        modelplaceholderm26: 'gemini'
+      },
+      modelLimits: {
+        modelplaceholderm26: { displayName: 'Claude Opus 5.5 (High)', slug: 'claude-opus-5-5-high', limit: 200000 }
+      }
+    };
+    assert.strictEqual(
+      resolveQuotaPool('Claude Opus 5.5 (High)', placeholderPoisonedCacheR40, {
+        model: { id: 'MODEL_PLACEHOLDER_M26', display_name: 'Claude Opus 5.5 (High)' }
+      }),
+      '3p',
+      'Poisoned placeholder ID must not hijack Claude display_name into gemini'
+    );
+    assert.strictEqual(
+      resolveQuotaPool('MODEL_PLACEHOLDER_M26', placeholderPoisonedCacheR40),
+      '3p',
+      'Poisoned placeholder ID whose modelLimits identifies Claude must resolve to 3p'
+    );
+
+    // 40B: Unit + E2E — triggerQuotaUpdateIfNeededAsync and statusline-quota.mjs accept upward LS update (75.49% -> 89.2%) and purge poisoned modelPools on disk
+    const settingsR40 = {
+      ui: {
+        language: 'us',
+        footer: { items: ['quota', 'quota-weekly'] }
+      }
+    };
+    const homeR40 = makeTempHome({
+      ...poisonedDiskCacheR40,
+      shortTerm: {
+        gemini: { remaining_percentage: 75.17, reset_time: same5hResetR40, refreshes_in: '4h' },
+        '3p': { remaining_percentage: 82, reset_time: same5hResetR40, refreshes_in: '4h' }
+      }
+    }, settingsR40);
+    try {
+      const hooksDirR40 = join(homeR40, '.gemini', 'antigravity-cli', 'hooks');
+      mkdirSync(hooksDirR40, { recursive: true });
+      const targetCacheR40 = join(homeR40, '.gemini', 'tmp', 'real_quota_cache.json').replace(/\\/g, '/');
+      writeFileSync(join(hooksDirR40, 'fetch-local-quota.mjs'), `
+import { writeFileSync } from 'fs';
+const now = Date.now();
+writeFileSync("${targetCacheR40}", JSON.stringify({
+  email: 'user@example.com',
+  updatedAt: now,
+  lsUpdatedAt: now,
+  shortTerm: {
+    gemini: { remaining_percentage: 90.7, reset_time: ${JSON.stringify(same5hResetR40)} },
+    '3p': { remaining_percentage: 100 }
+  },
+  weekly: {
+    gemini: { remaining_percentage: 89.2, reset_time: ${JSON.stringify(sameWeeklyResetR40)}, window: 'weekly' },
+    '3p': { remaining_percentage: 100, window: 'weekly' }
+  },
+  models: {},
+  modelPools: {
+    gemini4neon: 'gemini',
+    claudeopus55: '3p',
+    claudesonnet55: '3p'
+  },
+  modelLimits: {}
+}, null, 2), 'utf8');
+`, 'utf8');
+
+      // Direct unit test on triggerQuotaUpdateIfNeededAsync (pass a clone so inMemPinnedR40.lastPollAttemptAt is not mutated)
+      const inMemPinnedR40 = {
+        ...poisonedDiskCacheR40,
+        shortTerm: {
+          gemini: { remaining_percentage: 75.17, reset_time: same5hResetR40 },
+          '3p': { remaining_percentage: 82, reset_time: same5hResetR40 }
+        }
+      };
+      const trigResR40 = await triggerQuotaUpdateIfNeededAsync(
+        { ...inMemPinnedR40 },
+        { email: 'user@example.com' },
+        {
+          cachePath: join(homeR40, '.gemini', 'tmp', 'real_quota_cache.json'),
+          updaterScript: join(hooksDirR40, 'fetch-local-quota.mjs'),
+          waitMs: 3000
+        }
+      );
+      assert.strictEqual(trigResR40.freshlyFetchedFromLs, true);
+      assert.strictEqual(trigResR40.cache.shortTerm.gemini.remaining_percentage, 90.7, 'triggerQuotaUpdateIfNeededAsync must accept upward 5h LS update (75.17% -> 90.7%)');
+      assert.strictEqual(trigResR40.cache.weekly.gemini.remaining_percentage, 89.2, 'triggerQuotaUpdateIfNeededAsync must accept upward 7d LS update (75.49% -> 89.2%)');
+      assert.strictEqual(trigResR40.cache.shortTerm['3p'].remaining_percentage, 100);
+      assert.strictEqual(trigResR40.cache.modelPools.claudeopus55high, undefined, 'triggerQuotaUpdateIfNeededAsync must NOT re-inject poisoned claudeopus55high');
+      assert.strictEqual(trigResR40.cache.modelPools.claudeopus55, '3p');
+
+      // Reset disk cache back to pinned + poisoned state and verify full statusline-quota.mjs E2E self-heal
+      writeFileSync(join(homeR40, '.gemini', 'tmp', 'real_quota_cache.json'), JSON.stringify(inMemPinnedR40, null, 2), 'utf8');
+      const resGeminiR40 = await runStatusline({
+        model: { display_name: 'Gemini 4 Neon (High)' },
+        terminal_width: 200
+      }, homeR40, SCRIPT_PATH, { STATUSLINE_QUOTA_WAIT_MS: '3000' });
+      const plainGeminiR40 = stripAnsi(resGeminiR40.stdout).trim();
+      assert.strictEqual(resGeminiR40.code, 0);
+      assert.ok(plainGeminiR40.includes('91%'), `Gemini 5h must update from 75% to 91%, got: "${plainGeminiR40}"`);
+      assert.ok(plainGeminiR40.includes('89%'), `Gemini 7d must update from 75% to 89%, got: "${plainGeminiR40}"`);
+
+      const diskHealedR40 = JSON.parse(readFileSync(join(homeR40, '.gemini', 'tmp', 'real_quota_cache.json'), 'utf8'));
+      assert.strictEqual(diskHealedR40.weekly.gemini.remaining_percentage, 89.2, 'Persisted disk cache must retain healed 89.2%');
+      assert.strictEqual(diskHealedR40.shortTerm.gemini.remaining_percentage, 90.7, 'Persisted disk cache must retain healed 90.7%');
+      assert.strictEqual(diskHealedR40.modelPools.claudeopus55high, undefined, 'Persisted disk cache must not re-persist poisoned claudeopus55high');
+      assert.strictEqual(diskHealedR40.modelPools.claudesonnet55high, undefined, 'Persisted disk cache must not re-persist poisoned claudesonnet55high');
+
+      // Subsequent Claude Opus 5.5 (High) frame must render 3p 100% / 100%, not Gemini 91% / 89%
+      const resClaudeR40 = await runStatusline({
+        model: { display_name: 'Claude Opus 5.5 (High)' },
+        terminal_width: 200
+      }, homeR40);
+      const plainClaudeR40 = stripAnsi(resClaudeR40.stdout).trim();
+      assert.strictEqual(resClaudeR40.code, 0);
+      assert.ok(plainClaudeR40.includes('100%'), `Claude Opus 5.5 (High) must display 3p 100%, got: "${plainClaudeR40}"`);
+      assert.ok(!plainClaudeR40.includes('89%'), `Claude Opus 5.5 (High) must NOT display Gemini 89%, got: "${plainClaudeR40}"`);
+      assert.ok(!plainClaudeR40.includes('91%'), `Claude Opus 5.5 (High) must NOT display Gemini 91%, got: "${plainClaudeR40}"`);
+    } finally {
+      try { rmSync(homeR40, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); } catch (_) {}
+    }
+
+    // 40C: Full real pipeline E2E — statusline-quota.mjs spawns REAL fetch-local-quota.mjs against loopback HTTP LS
+    const lsServerR40 = http.createServer((req, res) => {
+      req.resume();
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      if (req.url === '/exa.language_server_pb.LanguageServerService/GetUserStatus') {
+        res.end(JSON.stringify({
+          userStatus: {
+            email: 'user@example.com',
+            userTier: { name: 'Google AI Ultra' },
+            cascadeModelConfigData: {
+              clientModelConfigs: [
+                { label: 'Claude Opus 5.5 (Low)', quotaInfo: { remainingFraction: 1.0, resetTime: same5hResetR40 } },
+                { label: 'Claude Opus 5.5 (Medium)', quotaInfo: { remainingFraction: 1.0, resetTime: same5hResetR40 } },
+                { label: 'Claude Opus 5.5 (High)', quotaInfo: { remainingFraction: 1.0, resetTime: same5hResetR40 } },
+                { label: 'Claude Sonnet 5.5 (High)', quotaInfo: { remainingFraction: 1.0, resetTime: same5hResetR40 } },
+                { label: 'Gemini 4 Neon (High)', quotaInfo: { remainingFraction: 0.96, resetTime: same5hResetR40 } }
+              ]
+            }
+          }
+        }));
+        return;
+      }
+      if (req.url === '/exa.language_server_pb.LanguageServerService/RetrieveUserQuotaSummary') {
+        res.end(JSON.stringify({
+          groups: [
+            {
+              displayName: 'Gemini Models',
+              description: 'Models within this group: Gemini 4 Neon',
+              buckets: [
+                { bucketId: 'gemini-5h', window: '5h', remainingFraction: 0.96, resetTime: same5hResetR40 },
+                { bucketId: 'gemini-weekly', window: 'weekly', remainingFraction: 0.892, resetTime: sameWeeklyResetR40 }
+              ]
+            },
+            {
+              displayName: 'Claude Models',
+              description: 'Models within this group: Claude Opus 5.5, Claude Sonnet 5.5',
+              buckets: [
+                { bucketId: '3p-5h', window: '5h', remainingFraction: 1.0 },
+                { bucketId: '3p-weekly', window: 'weekly', remainingFraction: 1.0 }
+              ]
+            }
+          ]
+        }));
+        return;
+      }
+      res.end(JSON.stringify({}));
+    });
+    const homeR40C = makeTempHome({
+      ...poisonedDiskCacheR40,
+      shortTerm: {
+        gemini: { remaining_percentage: 75.17, reset_time: same5hResetR40, refreshes_in: '4h' },
+        '3p': { remaining_percentage: 82, reset_time: same5hResetR40, refreshes_in: '4h' }
+      }
+    }, settingsR40);
+    try {
+      await new Promise((resolve, reject) => {
+        lsServerR40.once('error', reject);
+        lsServerR40.listen(0, '127.0.0.1', resolve);
+      });
+      const lsPortR40 = lsServerR40.address().port;
+      const hooksDirR40C = join(homeR40C, '.gemini', 'antigravity-cli', 'hooks');
+      mkdirSync(hooksDirR40C, { recursive: true });
+      copyFileSync(FETCH_SCRIPT_PATH, join(hooksDirR40C, 'fetch-local-quota.mjs'));
+      copyDirRecursiveSync(join(SCRIPTS_DIR, 'lib'), join(hooksDirR40C, 'lib'), (p) => p.endsWith('.mjs'));
+      writeFileSync(join(homeR40C, '.gemini', 'tmp', 'antigravity_ls_env.json'), JSON.stringify({
+        ls_address: `127.0.0.1:${lsPortR40}`,
+        csrf_token: 'r40-csrf',
+        prefer_https: false
+      }), 'utf8');
+
+      // Frame 1: Gemini model spawns real fetch-local-quota.mjs -> heals 75.17% -> 96% and 75.49% -> 89.2%, purges poisoned modelPools
+      const resRealGeminiR40 = await runStatusline({
+        model: { display_name: 'Gemini 4 Neon (High)' },
+        terminal_width: 200
+      }, homeR40C, SCRIPT_PATH, { STATUSLINE_QUOTA_WAIT_MS: '3000' });
+      const plainRealGeminiR40 = stripAnsi(resRealGeminiR40.stdout).trim();
+      assert.strictEqual(resRealGeminiR40.code, 0);
+      assert.ok(plainRealGeminiR40.includes('96%'), `Real pipeline Gemini 5h must update from 75% to 96%, got: "${plainRealGeminiR40}"`);
+      assert.ok(plainRealGeminiR40.includes('89%'), `Real pipeline Gemini 7d must update from 75% to 89%, got: "${plainRealGeminiR40}"`);
+
+      const realDiskR40 = JSON.parse(readFileSync(join(homeR40C, '.gemini', 'tmp', 'real_quota_cache.json'), 'utf8'));
+      assert.strictEqual(realDiskR40.weekly.gemini.remaining_percentage, 89.2);
+      assert.strictEqual(realDiskR40.shortTerm.gemini.remaining_percentage, 96);
+      assert.strictEqual(realDiskR40.modelPools.claudeopus55, '3p');
+      assert.strictEqual(realDiskR40.modelPools.claudeopus55high, undefined, 'Real pipeline must not re-poison claudeopus55high');
+      assert.strictEqual(realDiskR40.modelPools.claudesonnet55high, undefined, 'Real pipeline must not re-poison claudesonnet55high');
+      assert.strictEqual(realDiskR40.modelPools.gemini4neonhigh, 'gemini');
+
+      // Frame 2: Claude Opus 5.5 (High) must render 100% / 100%
+      const resRealClaudeR40 = await runStatusline({
+        model: { display_name: 'Claude Opus 5.5 (High)' },
+        terminal_width: 200
+      }, homeR40C);
+      const plainRealClaudeR40 = stripAnsi(resRealClaudeR40.stdout).trim();
+      assert.strictEqual(resRealClaudeR40.code, 0);
+      assert.ok(plainRealClaudeR40.includes('5-hr Available: 100%'), `Real pipeline Claude 5h must be 100%, got: "${plainRealClaudeR40}"`);
+      assert.ok(plainRealClaudeR40.includes('7-day Available: 100%'), `Real pipeline Claude 7d must be 100%, got: "${plainRealClaudeR40}"`);
+    } catch (err) {
+      if (err?.code === 'EPERM' || err?.message?.includes('EPERM')) {
+        console.log('⚠️ Sandbox network restriction detected (EPERM). Real LS pipeline R40C skipped.');
+      } else {
+        throw err;
+      }
+    } finally {
+      try { await new Promise(resolve => lsServerR40.close(resolve)); } catch (_) {}
+      try { rmSync(homeR40C, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); } catch (_) {}
+    }
+
+    // 40D: Unit + E2E — When live LS just refreshed (freshlyFetchedFromLs=true), stale lower CLI stdin meta.quota in same reset window must NOT clobber the fresh LS upgrade, while still backfilling pools omitted by LS
+    const mergedMetaWithFreshLs = mergeMetaQuotaBuckets(
+      { gemini: { remaining_percentage: 89.2, reset_time: sameWeeklyResetR40, window: 'weekly' } },
+      {
+        gemini: { remaining_percentage: 75.49, reset_time: sameWeeklyResetR40, window: 'weekly' },
+        '3p': { remaining_percentage: 64, reset_time: sameWeeklyResetR40, window: 'weekly' }
+      },
+      { gemini: { remaining_percentage: 89.2, reset_time: sameWeeklyResetR40, window: 'weekly' } }
+    );
+    assert.strictEqual(mergedMetaWithFreshLs.gemini.remaining_percentage, 89.2, 'Fresh LS pool must beat stale lower same-window meta.quota');
+    assert.strictEqual(mergedMetaWithFreshLs['3p'].remaining_percentage, 64, 'meta.quota must still backfill pools omitted by fresh LS');
+
+    const homeR40D = makeTempHome({
+      email: 'user@example.com',
+      updatedAt: nowR40 - 30000,
+      lsUpdatedAt: nowR40 - 30000,
+      shortTerm: { gemini: { remaining_percentage: 75.17, reset_time: same5hResetR40 } },
+      weekly: { gemini: { remaining_percentage: 75.49, reset_time: sameWeeklyResetR40, window: 'weekly' } }
+    }, settingsR40);
+    try {
+      const hooksDirR40D = join(homeR40D, '.gemini', 'antigravity-cli', 'hooks');
+      mkdirSync(hooksDirR40D, { recursive: true });
+      const targetCacheR40D = join(homeR40D, '.gemini', 'tmp', 'real_quota_cache.json').replace(/\\/g, '/');
+      writeFileSync(join(hooksDirR40D, 'fetch-local-quota.mjs'), `
+import { writeFileSync } from 'fs';
+const now = Date.now();
+writeFileSync("${targetCacheR40D}", JSON.stringify({
+  email: 'user@example.com',
+  updatedAt: now,
+  lsUpdatedAt: now,
+  shortTerm: { gemini: { remaining_percentage: 90.7, reset_time: ${JSON.stringify(same5hResetR40)} } },
+  weekly: { gemini: { remaining_percentage: 89.2, reset_time: ${JSON.stringify(sameWeeklyResetR40)}, window: 'weekly' } },
+  models: {},
+  modelPools: { gemini4neon: 'gemini' },
+  modelLimits: {}
+}, null, 2), 'utf8');
+`, 'utf8');
+
+      const resFreshVsStaleMeta = await runStatusline({
+        email: 'user@example.com',
+        model: { display_name: 'Gemini 4 Neon (High)' },
+        quota: {
+          'gemini-5h': { remaining_fraction: 0.7517, reset_time: same5hResetR40 },
+          'gemini-weekly': { remaining_fraction: 0.7549, reset_time: sameWeeklyResetR40 },
+          '3p-5h': { remaining_fraction: 0.64, reset_time: same5hResetR40 }
+        },
+        terminal_width: 200
+      }, homeR40D, SCRIPT_PATH, { STATUSLINE_QUOTA_WAIT_MS: '3000' });
+      const plainFreshVsStaleMeta = stripAnsi(resFreshVsStaleMeta.stdout).trim();
+      assert.strictEqual(resFreshVsStaleMeta.code, 0);
+      assert.ok(plainFreshVsStaleMeta.includes('91%'), `Fresh LS 90.7% must beat stale lower meta.quota 75.17%, got: "${plainFreshVsStaleMeta}"`);
+      assert.ok(plainFreshVsStaleMeta.includes('89%'), `Fresh LS 89.2% must beat stale lower meta.quota 75.49%, got: "${plainFreshVsStaleMeta}"`);
+      const diskR40D = JSON.parse(readFileSync(join(homeR40D, '.gemini', 'tmp', 'real_quota_cache.json'), 'utf8'));
+      assert.strictEqual(diskR40D.shortTerm.gemini.remaining_percentage, 90.7);
+      assert.strictEqual(diskR40D.weekly.gemini.remaining_percentage, 89.2);
+      assert.strictEqual(diskR40D.shortTerm['3p'].remaining_percentage, 64);
+    } finally {
+      try { rmSync(homeR40D, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); } catch (_) {}
+    }
+
+    // 40E: resolveModelBrandFromCandidates falls back to cache.models when cache.modelLimits is missing
+    const modelsOnlyPoisonedCache = {
+      email: 'user@example.com',
+      shortTerm: {
+        gemini: { remaining_percentage: 75, reset_time: same5hResetR40 },
+        '3p': { remaining_percentage: 100 }
+      },
+      weekly: {
+        gemini: { remaining_percentage: 70, reset_time: sameWeeklyResetR40, window: 'weekly' },
+        '3p': { remaining_percentage: 100, window: 'weekly' }
+      },
+      models: {
+        modelplaceholderm26: { name: 'Claude Opus 5.5 (High)', remaining_percentage: 100 },
+        modelplaceholderm418: { name: 'Gemini 4 Argon (Medium)', remaining_percentage: 75, reset_time: same5hResetR40 }
+      },
+      modelPools: {
+        modelplaceholderm26: 'gemini',
+        modelplaceholderm418: '3p'
+      }
+    };
+    assert.strictEqual(
+      resolveQuotaPool('MODEL_PLACEHOLDER_M26', modelsOnlyPoisonedCache),
+      '3p',
+      'Placeholder key without modelLimits must resolve brand via cache.models and ignore poisoned gemini pool'
+    );
+    assert.strictEqual(
+      resolveModelQuota('MODEL_PLACEHOLDER_M26', modelsOnlyPoisonedCache, null, nowR40).remaining_percentage,
+      100
+    );
+    assert.strictEqual(
+      resolveWeeklyQuota('MODEL_PLACEHOLDER_M26', modelsOnlyPoisonedCache, null, nowR40).remaining_percentage,
+      100
+    );
+    assert.strictEqual(
+      resolveQuotaPool('MODEL_PLACEHOLDER_M418', modelsOnlyPoisonedCache),
+      'gemini',
+      'Reverse direction: Gemini placeholder without modelLimits must resolve via cache.models and ignore poisoned 3p pool'
+    );
+    assert.strictEqual(
+      resolveQuotaPool('MODEL_PLACEHOLDER_M26', {
+        ...modelsOnlyPoisonedCache,
+        modelPools: { modelplaceholderm26: 'claude' }
+      }),
+      'claude',
+      'Non-conflicting dedicated sub-pool must remain allowed when brand is resolved via cache.models'
+    );
+    assert.strictEqual(
+      resolveQuotaPool('0', { modelPools: ['gemini'] }),
+      '',
+      'Malformed array modelPools must not match numeric index candidate'
+    );
+
+    // 40F: mergeMetaQuotaBuckets must NOT allow older unexpired meta.quota window to overwrite freshly fetched newer LS window
+    const nowR40F = Date.now();
+    const olderUnexpired5h = new Date(nowR40F + 1 * 3600 * 1000).toISOString();
+    const newerFuture5h = new Date(nowR40F + 5 * 3600 * 1000).toISOString();
+    const olderUnexpiredWeekly = new Date(nowR40F + 2 * 24 * 3600 * 1000).toISOString();
+    const newerFutureWeekly = new Date(nowR40F + 6 * 24 * 3600 * 1000).toISOString();
+    const expiredRecent = new Date(nowR40F - 5 * 60 * 1000).toISOString();
+    const expiredOlder = new Date(nowR40F - 4 * 3600 * 1000).toISOString();
+
+    const mergedKeepNewer5h = mergeMetaQuotaBuckets(
+      { gemini: { remaining_percentage: 100, reset_time: newerFuture5h } },
+      { gemini: { remaining_percentage: 60, reset_time: olderUnexpired5h } },
+      { gemini: { remaining_percentage: 100, reset_time: newerFuture5h } }
+    );
+    assert.strictEqual(mergedKeepNewer5h.gemini.remaining_percentage, 100, 'Older unexpired 5h meta.quota window (now+1h, 60%) must NOT overwrite fresher LS window (now+5h, 100%)');
+    assert.strictEqual(mergedKeepNewer5h.gemini.reset_time, newerFuture5h);
+
+    const mergedKeepNewerWeekly = mergeMetaQuotaBuckets(
+      { gemini: { remaining_percentage: 100, reset_time: newerFutureWeekly, window: 'weekly' } },
+      { gemini: { remaining_percentage: 40, reset_time: olderUnexpiredWeekly, window: 'weekly' } },
+      { gemini: { remaining_percentage: 100, reset_time: newerFutureWeekly, window: 'weekly' } }
+    );
+    assert.strictEqual(mergedKeepNewerWeekly.gemini.remaining_percentage, 100, 'Older unexpired weekly meta.quota window (now+2d, 40%) must NOT overwrite fresher LS window (now+6d, 100%)');
+    assert.strictEqual(mergedKeepNewerWeekly.gemini.reset_time, newerFutureWeekly);
+
+    const mergedAcceptStrictlyNewerMeta = mergeMetaQuotaBuckets(
+      { gemini: { remaining_percentage: 60, reset_time: olderUnexpired5h } },
+      { gemini: { remaining_percentage: 100, reset_time: newerFuture5h } },
+      { gemini: { remaining_percentage: 60, reset_time: olderUnexpired5h } }
+    );
+    assert.strictEqual(mergedAcceptStrictlyNewerMeta.gemini.remaining_percentage, 100, 'Strictly newer meta.quota window (now+5h) must be allowed to supersede older LS window (now+1h)');
+    assert.strictEqual(mergedAcceptStrictlyNewerMeta.gemini.reset_time, newerFuture5h);
+
+    const mergedExpiredLsNewerMeta = mergeMetaQuotaBuckets(
+      { gemini: { remaining_percentage: 20, reset_time: expiredRecent } },
+      { gemini: { remaining_percentage: 100, reset_time: newerFuture5h } },
+      { gemini: { remaining_percentage: 20, reset_time: expiredRecent } }
+    );
+    assert.strictEqual(mergedExpiredLsNewerMeta.gemini.remaining_percentage, 100, 'Newer future meta.quota window must supersede expired LS bucket');
+
+    const mergedExpiredLsNoResetMeta = mergeMetaQuotaBuckets(
+      { gemini: { remaining_percentage: 20, reset_time: expiredRecent } },
+      { gemini: { remaining_percentage: 100 } },
+      { gemini: { remaining_percentage: 20, reset_time: expiredRecent } }
+    );
+    assert.strictEqual(mergedExpiredLsNoResetMeta.gemini.remaining_percentage, 100, 'Reset-less fresh 100% meta.quota must supersede expired LS bucket');
+
+    const mergedExpiredLsOlderExpiredMeta = mergeMetaQuotaBuckets(
+      { gemini: { remaining_percentage: 20, reset_time: expiredRecent } },
+      { gemini: { remaining_percentage: 10, reset_time: expiredOlder } },
+      { gemini: { remaining_percentage: 20, reset_time: expiredRecent } }
+    );
+    assert.strictEqual(mergedExpiredLsOlderExpiredMeta.gemini.remaining_percentage, 20, 'Even older expired meta.quota must NOT overwrite more recent expired LS bucket');
+    assert.strictEqual(mergedExpiredLsOlderExpiredMeta.gemini.reset_time, expiredRecent);
+
+    // Already-expired meta.quota inside 60s grace must NOT overwrite >60s-expired or long-expired LS bucket via isFreshExpired or isNewerWindow
+    const expiredGrace10s = new Date(nowR40F - 10 * 1000).toISOString();
+    const expiredBeyondGrace90s = new Date(nowR40F - 90 * 1000).toISOString();
+    const expiredLongAgo10h = new Date(nowR40F - 10 * 3600 * 1000).toISOString();
+    const mergedExpiredVsGraceMeta = mergeMetaQuotaBuckets(
+      { gemini: { remaining_percentage: 20, reset_time: expiredBeyondGrace90s } },
+      { gemini: { remaining_percentage: 10, reset_time: expiredGrace10s } },
+      { gemini: { remaining_percentage: 20, reset_time: expiredBeyondGrace90s } }
+    );
+    assert.strictEqual(mergedExpiredVsGraceMeta.gemini.remaining_percentage, 20, 'Already-expired meta.quota (now-10s) must NOT overwrite expired LS bucket (now-90s)');
+    assert.strictEqual(mergedExpiredVsGraceMeta.gemini.reset_time, expiredBeyondGrace90s);
+
+    const mergedLongExpiredVsGraceMeta = mergeMetaQuotaBuckets(
+      { gemini: { remaining_percentage: 20, reset_time: expiredLongAgo10h } },
+      { gemini: { remaining_percentage: 10, reset_time: expiredGrace10s } },
+      { gemini: { remaining_percentage: 20, reset_time: expiredLongAgo10h } }
+    );
+    assert.strictEqual(mergedLongExpiredVsGraceMeta.gemini.remaining_percentage, 20, 'Already-expired meta.quota (now-10s) must NOT pass isNewerWindow against long-expired LS bucket (now-10h)');
+    assert.strictEqual(mergedLongExpiredVsGraceMeta.gemini.reset_time, expiredLongAgo10h);
+
+    // Reset-less fresh 100% LS bucket must NOT be overwritten by older unexpired meta.quota (60%, now+1h)
+    const mergedResetlessFreshVsStaleMeta = mergeMetaQuotaBuckets(
+      { gemini: { remaining_percentage: 100 } },
+      { gemini: { remaining_percentage: 60, reset_time: olderUnexpired5h } },
+      { gemini: { remaining_percentage: 100 } }
+    );
+    assert.strictEqual(mergedResetlessFreshVsStaleMeta.gemini.remaining_percentage, 100, 'Reset-less fresh 100% LS bucket must block stale unexpired meta.quota (60%)');
+    assert.strictEqual(mergedResetlessFreshVsStaleMeta.gemini.reset_time, undefined);
+
+    // Retained future baseEntry paired with stale expired freshLsEntry must NOT let older unexpired meta.quota overwrite baseEntry
+    const mergedFutureBaseExpiredFresh = mergeMetaQuotaBuckets(
+      { gemini: { remaining_percentage: 100, reset_time: newerFuture5h } },
+      { gemini: { remaining_percentage: 60, reset_time: olderUnexpired5h } },
+      { gemini: { remaining_percentage: 20, reset_time: expiredRecent } }
+    );
+    assert.strictEqual(mergedFutureBaseExpiredFresh.gemini.remaining_percentage, 100, 'Future base bucket (now+5h) must NOT be overwritten by older meta.quota (now+1h) even if freshLsEntry was expired');
+    assert.strictEqual(mergedFutureBaseExpiredFresh.gemini.reset_time, newerFuture5h);
+
+    // Invalid array freshLsBuckets must gracefully fall back to standard mergeQuotaBuckets
+    const mergedArrayFreshFallback = mergeMetaQuotaBuckets(
+      { gemini: { remaining_percentage: 90, reset_time: newerFuture5h } },
+      { gemini: { remaining_percentage: 85, reset_time: newerFuture5h } },
+      []
+    );
+    assert.strictEqual(mergedArrayFreshFallback.gemini.remaining_percentage, 85);
+
+    // E2E: fresh LS returns newer window (100%, now+5h) while stdin meta.quota carries older unexpired window (60%, now+1h)
+    const homeR40F = makeTempHome({
+      email: 'user@example.com',
+      updatedAt: nowR40F - 30000,
+      lsUpdatedAt: nowR40F - 30000,
+      shortTerm: { gemini: { remaining_percentage: 60, reset_time: olderUnexpired5h } },
+      weekly: { gemini: { remaining_percentage: 40, reset_time: olderUnexpiredWeekly, window: 'weekly' } }
+    }, settingsR40);
+    try {
+      const hooksDirR40F = join(homeR40F, '.gemini', 'antigravity-cli', 'hooks');
+      mkdirSync(hooksDirR40F, { recursive: true });
+      const targetCacheR40F = join(homeR40F, '.gemini', 'tmp', 'real_quota_cache.json').replace(/\\/g, '/');
+      writeFileSync(join(hooksDirR40F, 'fetch-local-quota.mjs'), `
+import { writeFileSync } from 'fs';
+const now = Date.now();
+writeFileSync("${targetCacheR40F}", JSON.stringify({
+  email: 'user@example.com',
+  updatedAt: now,
+  lsUpdatedAt: now,
+  shortTerm: { gemini: { remaining_percentage: 100, reset_time: ${JSON.stringify(newerFuture5h)} } },
+  weekly: { gemini: { remaining_percentage: 100, reset_time: ${JSON.stringify(newerFutureWeekly)}, window: 'weekly' } },
+  models: {},
+  modelPools: { gemini4neon: 'gemini' },
+  modelLimits: {}
+}, null, 2), 'utf8');
+`, 'utf8');
+
+      const resR40F = await runStatusline({
+        email: 'user@example.com',
+        model: { display_name: 'Gemini 4 Neon (High)' },
+        quota: {
+          'gemini-5h': { remaining_fraction: 0.6, reset_time: olderUnexpired5h },
+          'gemini-weekly': { remaining_fraction: 0.4, reset_time: olderUnexpiredWeekly }
+        },
+        terminal_width: 200
+      }, homeR40F, SCRIPT_PATH, { STATUSLINE_QUOTA_WAIT_MS: '3000' });
+      const plainR40F = stripAnsi(resR40F.stdout).trim();
+      assert.strictEqual(resR40F.code, 0);
+      assert.ok(plainR40F.includes('5-hr Available: 100%'), `Fresh newer 5h LS window must beat older unexpired meta.quota 60%, got: "${plainR40F}"`);
+      assert.ok(plainR40F.includes('7-day Available: 100%'), `Fresh newer weekly LS window must beat older unexpired meta.quota 40%, got: "${plainR40F}"`);
+      const diskR40F = JSON.parse(readFileSync(join(homeR40F, '.gemini', 'tmp', 'real_quota_cache.json'), 'utf8'));
+      assert.strictEqual(diskR40F.shortTerm.gemini.remaining_percentage, 100);
+      assert.strictEqual(diskR40F.shortTerm.gemini.reset_time, newerFuture5h);
+      assert.strictEqual(diskR40F.weekly.gemini.remaining_percentage, 100);
+      assert.strictEqual(diskR40F.weekly.gemini.reset_time, newerFutureWeekly);
+    } finally {
+      try { rmSync(homeR40F, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); } catch (_) {}
+    }
+
+    // 40G: triggerQuotaUpdateIfNeededAsync must NOT rewind lsUpdatedAt or overwrite models/modelPools/buckets with older disk snapshot (e.g. when needsInitialSync is true)
+    const nowR40G = Date.now();
+    const olderLsTsR40G = nowR40G - 60000;
+    const newerLsTsR40G = nowR40G - 5000;
+    const homeR40G = makeTempHome({
+      email: 'user@example.com',
+      updatedAt: olderLsTsR40G,
+      lsUpdatedAt: olderLsTsR40G,
+      shortTerm: { gemini: { remaining_percentage: 70, reset_time: same5hResetR40 } },
+      weekly: { gemini: { remaining_percentage: 68, reset_time: sameWeeklyResetR40, window: 'weekly' } },
+      models: { gemini4neonhigh: { name: 'Gemini 4 Neon (High)', remaining_percentage: 70, reset_time: same5hResetR40 } },
+      modelPools: { oldmodel: 'gemini' }
+    }, settingsR40);
+    try {
+      const hooksDirR40G = join(homeR40G, '.gemini', 'antigravity-cli', 'hooks');
+      mkdirSync(hooksDirR40G, { recursive: true });
+      // Mock updater exits cleanly without writing a newer snapshot (leaves older disk snapshot in place)
+      writeFileSync(join(hooksDirR40G, 'fetch-local-quota.mjs'), `process.exit(0);\n`, 'utf8');
+
+      const inMemNewerR40G = {
+        email: 'user@example.com',
+        needsInitialSync: true,
+        updatedAt: newerLsTsR40G,
+        lsUpdatedAt: newerLsTsR40G,
+        lastPollAttemptAt: newerLsTsR40G,
+        shortTerm: { gemini: { remaining_percentage: 95, reset_time: same5hResetR40 } },
+        weekly: { gemini: { remaining_percentage: 92, reset_time: sameWeeklyResetR40, window: 'weekly' } },
+        models: { gemini4neonhigh: { name: 'Gemini 4 Neon (High)', remaining_percentage: 95, reset_time: same5hResetR40 } },
+        modelPools: { gemini4neon: 'gemini', claudeopus55: '3p' }
+      };
+      const trigOlderDiskRes = await triggerQuotaUpdateIfNeededAsync(
+        { ...inMemNewerR40G },
+        { email: 'user@example.com' },
+        {
+          cachePath: join(homeR40G, '.gemini', 'tmp', 'real_quota_cache.json'),
+          updaterScript: join(hooksDirR40G, 'fetch-local-quota.mjs'),
+          waitMs: 3000
+        }
+      );
+      assert.strictEqual(trigOlderDiskRes.freshlyFetchedFromLs, false, 'Older same-account disk lsUpdatedAt must NOT be treated as fresh LS update');
+      assert.strictEqual(trigOlderDiskRes.cache.lsUpdatedAt, newerLsTsR40G, 'lsUpdatedAt must NOT rewind to older disk timestamp');
+      assert.strictEqual(trigOlderDiskRes.cache.shortTerm.gemini.remaining_percentage, 95, 'Newer in-memory 5h quota must NOT be overwritten by older disk snapshot');
+      assert.strictEqual(trigOlderDiskRes.cache.weekly.gemini.remaining_percentage, 92, 'Newer in-memory weekly quota must NOT be overwritten by older disk snapshot');
+      assert.strictEqual(trigOlderDiskRes.cache.models.gemini4neonhigh.remaining_percentage, 95, 'Newer models entry must NOT be overwritten by older disk snapshot');
+      assert.deepStrictEqual(trigOlderDiskRes.cache.modelPools, { gemini4neon: 'gemini', claudeopus55: '3p' }, 'Newer modelPools must NOT be overwritten by older disk snapshot');
+
+      // Same-account non-LS disk snapshot (freshLsTs === 0, updatedAt > prevLsTs) must NOT overwrite LS models/modelPools/buckets or wipe planTier
+      writeFileSync(join(homeR40G, '.gemini', 'tmp', 'real_quota_cache.json'), JSON.stringify({
+        email: 'user@example.com',
+        updatedAt: nowR40G + 5000,
+        shortTerm: { gemini: { remaining_percentage: 70, reset_time: same5hResetR40 } },
+        weekly: { gemini: { remaining_percentage: 68, reset_time: sameWeeklyResetR40, window: 'weekly' } },
+        models: { gemini4neonhigh: { name: 'Gemini 4 Neon (High)', remaining_percentage: 70, reset_time: same5hResetR40 } },
+        modelPools: { oldmodel: 'gemini' }
+      }, null, 2), 'utf8');
+      const trigMetaOnlyDiskRes = await triggerQuotaUpdateIfNeededAsync(
+        { ...inMemNewerR40G, planTier: 'Google AI Ultra', planStatus: { tier: 'ultra' } },
+        { email: 'user@example.com' },
+        {
+          cachePath: join(homeR40G, '.gemini', 'tmp', 'real_quota_cache.json'),
+          updaterScript: join(hooksDirR40G, 'fetch-local-quota.mjs'),
+          waitMs: 3000
+        }
+      );
+      assert.strictEqual(trigMetaOnlyDiskRes.freshlyFetchedFromLs, false, 'Same-account non-LS disk snapshot (lsUpdatedAt=0) must NOT be treated as fresh LS update when prevLsTs > 0');
+      assert.strictEqual(trigMetaOnlyDiskRes.cache.lsUpdatedAt, newerLsTsR40G);
+      assert.strictEqual(trigMetaOnlyDiskRes.cache.planTier, 'Google AI Ultra', 'Same-account non-LS disk snapshot must NOT wipe planTier');
+      assert.strictEqual(trigMetaOnlyDiskRes.cache.shortTerm.gemini.remaining_percentage, 95);
+      assert.deepStrictEqual(trigMetaOnlyDiskRes.cache.modelPools, { gemini4neon: 'gemini', claudeopus55: '3p' });
+
+      // Same-account equal lsUpdatedAt disk snapshot must NOT overwrite newer in-memory state even when needsInitialSync is true
+      writeFileSync(join(homeR40G, '.gemini', 'tmp', 'real_quota_cache.json'), JSON.stringify({
+        email: 'user@example.com',
+        updatedAt: newerLsTsR40G,
+        lsUpdatedAt: newerLsTsR40G,
+        shortTerm: { gemini: { remaining_percentage: 70, reset_time: same5hResetR40 } },
+        weekly: { gemini: { remaining_percentage: 68, reset_time: sameWeeklyResetR40, window: 'weekly' } },
+        models: { gemini4neonhigh: { name: 'Gemini 4 Neon (High)', remaining_percentage: 70, reset_time: same5hResetR40 } },
+        modelPools: { oldmodel: 'gemini' }
+      }, null, 2), 'utf8');
+      const trigSameLsTsRes = await triggerQuotaUpdateIfNeededAsync(
+        { ...inMemNewerR40G },
+        { email: 'user@example.com' },
+        {
+          cachePath: join(homeR40G, '.gemini', 'tmp', 'real_quota_cache.json'),
+          updaterScript: join(hooksDirR40G, 'fetch-local-quota.mjs'),
+          waitMs: 3000
+        }
+      );
+      assert.strictEqual(trigSameLsTsRes.freshlyFetchedFromLs, false, 'Equal same-account lsUpdatedAt must NOT be treated as fresh LS update even when needsInitialSync is true');
+      assert.strictEqual(trigSameLsTsRes.cache.shortTerm.gemini.remaining_percentage, 95);
+      assert.deepStrictEqual(trigSameLsTsRes.cache.modelPools, { gemini4neon: 'gemini', claudeopus55: '3p' });
+
+      // Partial newer same-account LS snapshot (empty email/planTier/planStatus + expired bucket vs retained future bucket) must preserve account metadata and expose retained future bucket in freshLsShortTerm
+      const newerLsTsPartialR40G = nowR40G + 10000;
+      const expiredBucketR40G = new Date(nowR40G - 5 * 60 * 1000).toISOString();
+      writeFileSync(join(homeR40G, '.gemini', 'tmp', 'real_quota_cache.json'), JSON.stringify({
+        email: '',
+        planTier: '',
+        planStatus: {},
+        updatedAt: newerLsTsPartialR40G,
+        lsUpdatedAt: newerLsTsPartialR40G,
+        shortTerm: { gemini: { remaining_percentage: 20, reset_time: expiredBucketR40G } },
+        weekly: { gemini: { remaining_percentage: 94, reset_time: sameWeeklyResetR40, window: 'weekly' } },
+        models: { modelplaceholderm26: { name: 'Claude Opus 5.5 (High)', remaining_percentage: 100 } },
+        modelPools: { gemini4neon: 'gemini', modelplaceholderm26: 'gemini' }
+      }, null, 2), 'utf8');
+      const trigPartialNewerRes = await triggerQuotaUpdateIfNeededAsync(
+        {
+          ...inMemNewerR40G,
+          planTier: 'Google AI Ultra',
+          planStatus: { tier: 'ultra' },
+          shortTerm: { gemini: { remaining_percentage: 100, reset_time: newerFuture5h } }
+        },
+        { email: 'user@example.com' },
+        {
+          cachePath: join(homeR40G, '.gemini', 'tmp', 'real_quota_cache.json'),
+          updaterScript: join(hooksDirR40G, 'fetch-local-quota.mjs'),
+          waitMs: 3000
+        }
+      );
+      assert.strictEqual(trigPartialNewerRes.freshlyFetchedFromLs, true);
+      assert.strictEqual(trigPartialNewerRes.cache.email, 'user@example.com', 'Partial newer LS snapshot must preserve prev email');
+      assert.strictEqual(trigPartialNewerRes.cache.planTier, 'Google AI Ultra', 'Partial newer LS snapshot must preserve prev planTier');
+      assert.deepStrictEqual(trigPartialNewerRes.cache.planStatus, { tier: 'ultra' }, 'Partial newer LS snapshot must preserve prev planStatus');
+      assert.deepStrictEqual(trigPartialNewerRes.cache.modelPools, { gemini4neon: 'gemini' }, 'Placeholder cross-brand poisoning must be sanitized via merged models');
+      assert.strictEqual(trigPartialNewerRes.freshLsShortTerm.gemini.reset_time, newerFuture5h, 'freshLsShortTerm must reflect retained future bucket rather than discarded expired entry');
+
+      // Different account on disk with older lsUpdatedAt must still be accepted as an account switch
+      writeFileSync(join(homeR40G, '.gemini', 'tmp', 'real_quota_cache.json'), JSON.stringify({
+        email: 'other@example.com',
+        updatedAt: olderLsTsR40G,
+        lsUpdatedAt: olderLsTsR40G,
+        shortTerm: { gemini: { remaining_percentage: 55, reset_time: same5hResetR40 } },
+        weekly: { gemini: { remaining_percentage: 50, reset_time: sameWeeklyResetR40, window: 'weekly' } },
+        models: {},
+        modelPools: { gemini4neon: 'gemini' }
+      }, null, 2), 'utf8');
+      const trigDiffAcctOlderTs = await triggerQuotaUpdateIfNeededAsync(
+        { ...inMemNewerR40G },
+        { email: 'other@example.com' },
+        {
+          cachePath: join(homeR40G, '.gemini', 'tmp', 'real_quota_cache.json'),
+          updaterScript: join(hooksDirR40G, 'fetch-local-quota.mjs'),
+          waitMs: 3000
+        }
+      );
+      assert.strictEqual(trigDiffAcctOlderTs.freshlyFetchedFromLs, true, 'Cross-account disk snapshot must still be accepted even if its lsUpdatedAt is older than previous account');
+      assert.strictEqual(trigDiffAcctOlderTs.cache.email, 'other@example.com');
+      assert.strictEqual(trigDiffAcctOlderTs.cache.shortTerm.gemini.remaining_percentage, 55);
+    } finally {
+      try { rmSync(homeR40G, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); } catch (_) {}
+    }
+
+    console.log("✅ Test R40 passed!");
   } catch (err) {
     console.error("Test execution failed:", err);
     testsPassed = false;
