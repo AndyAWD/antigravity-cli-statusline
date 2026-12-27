@@ -11,6 +11,7 @@ import {
   parseModelPools,
   parsePositiveResetMs,
   pruneExpiredMissingPools,
+  recordUpwardSuppressedBuckets,
   sanitizeModelPools
 } from './quota.mjs';
 import { formatResetTime } from './time-format.mjs';
@@ -107,6 +108,7 @@ export function mergeQuotaCacheSnapshots(prev, next, nowMs = Date.now()) {
     merged.models = { ...(merged.models || {}) };
     merged.modelPools = sanitizeModelPools(merged.modelPools, merged);
     merged.modelLimits = { ...(merged.modelLimits || {}) };
+    delete merged.suppressedMetaQuota;
     return merged;
   }
 
@@ -189,14 +191,43 @@ export function mergeQuotaCacheSnapshots(prev, next, nowMs = Date.now()) {
     if (prev.planStatus && Object.keys(prev.planStatus).length > 0) {
       merged.planStatus = prev.planStatus;
     }
+    if (prev.suppressedMetaQuota) {
+      merged.suppressedMetaQuota = prev.suppressedMetaQuota;
+    } else {
+      delete merged.suppressedMetaQuota;
+    }
     return merged;
   }
 
   const preferLowerWhenSameReset = !isNewerLsSnapshot;
   const cleanPrevShortTerm = pruneExpiredMissingPools(prev.shortTerm, merged.shortTerm, nowMs);
   const cleanPrevWeekly = pruneExpiredMissingPools(prev.weekly, merged.weekly, nowMs);
+  const supShort = isNewerLsSnapshot
+    ? recordUpwardSuppressedBuckets(
+        cleanPrevShortTerm,
+        merged.shortTerm,
+        prev.suppressedMetaQuota?.shortTerm || merged.suppressedMetaQuota?.shortTerm,
+        nowMs
+      )
+    : (merged.suppressedMetaQuota?.shortTerm || prev.suppressedMetaQuota?.shortTerm || null);
+  const supWeekly = isNewerLsSnapshot
+    ? recordUpwardSuppressedBuckets(
+        cleanPrevWeekly,
+        merged.weekly,
+        prev.suppressedMetaQuota?.weekly || merged.suppressedMetaQuota?.weekly,
+        nowMs
+      )
+    : (merged.suppressedMetaQuota?.weekly || prev.suppressedMetaQuota?.weekly || null);
   merged.shortTerm = mergeQuotaBuckets(cleanPrevShortTerm, merged.shortTerm, preferLowerWhenSameReset);
   merged.weekly = mergeQuotaBuckets(cleanPrevWeekly, merged.weekly, preferLowerWhenSameReset);
+  if (supShort || supWeekly) {
+    merged.suppressedMetaQuota = {
+      ...(supShort ? { shortTerm: supShort } : {}),
+      ...(supWeekly ? { weekly: supWeekly } : {})
+    };
+  } else {
+    delete merged.suppressedMetaQuota;
+  }
 
   merged.models = { ...filterNonExpiredModels(prev.models), ...(merged.models || {}) };
   merged.modelPools = Object.keys(cleanNextModelPools).length > 0

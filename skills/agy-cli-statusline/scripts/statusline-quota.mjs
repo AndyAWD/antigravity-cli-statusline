@@ -70,7 +70,9 @@ import {
   resolveModelQuota,
   resolveQuotaPool,
   resolveWeeklyQuota,
-  triggerQuotaUpdateIfNeededAsync
+  sanitizeModelPools,
+  triggerQuotaUpdateIfNeededAsync,
+  updateSuppressedMetaBuckets
 } from './lib/collectors/quota.mjs';
 import {
   formatAbsoluteResetTime,
@@ -716,8 +718,22 @@ async function main() {
           updatedAt: Date.now()
         };
       } else {
-        cache.shortTerm = mergeMetaQuotaBuckets(cache.shortTerm, metaQuota.shortTerm, freshLsShortTerm);
-        cache.weekly = mergeMetaQuotaBuckets(cache.weekly, metaQuota.weekly, freshLsWeekly);
+        const prevSupShort = cache.suppressedMetaQuota?.shortTerm || null;
+        const prevSupWeekly = cache.suppressedMetaQuota?.weekly || null;
+        const mergedShort = mergeMetaQuotaBuckets(cache.shortTerm, metaQuota.shortTerm, freshLsShortTerm, prevSupShort);
+        const mergedWeekly = mergeMetaQuotaBuckets(cache.weekly, metaQuota.weekly, freshLsWeekly, prevSupWeekly);
+        const nextSupShort = updateSuppressedMetaBuckets(mergedShort, metaQuota.shortTerm, freshLsShortTerm, prevSupShort);
+        const nextSupWeekly = updateSuppressedMetaBuckets(mergedWeekly, metaQuota.weekly, freshLsWeekly, prevSupWeekly);
+        cache.shortTerm = mergedShort;
+        cache.weekly = mergedWeekly;
+        if (nextSupShort || nextSupWeekly) {
+          cache.suppressedMetaQuota = {
+            ...(nextSupShort ? { shortTerm: nextSupShort } : {}),
+            ...(nextSupWeekly ? { weekly: nextSupWeekly } : {})
+          };
+        } else if (cache.suppressedMetaQuota) {
+          delete cache.suppressedMetaQuota;
+        }
         if (metaPlanTier) cache.planTier = metaPlanTier;
         if (metaEmail) cache.email = metaEmail;
         if (cache.needsInitialSync) delete cache.needsInitialSync;
@@ -746,6 +762,13 @@ async function main() {
     }
 
     if (cache && typeof cache === 'object') {
+      if (cache.modelPools && typeof cache.modelPools === 'object') {
+        const sanitizedPools = sanitizeModelPools(cache.modelPools, cache);
+        if (Array.isArray(cache.modelPools) || Object.keys(sanitizedPools).length !== Object.keys(cache.modelPools).length) {
+          cache.modelPools = sanitizedPools;
+          shouldPersistCache = true;
+        }
+      }
       if (currentState && cache.lastAgentState !== currentState) {
         cache.lastAgentState = currentState;
         shouldPersistCache = true;

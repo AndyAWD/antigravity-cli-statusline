@@ -656,21 +656,112 @@ export function mergeQuotaBuckets(baseBuckets = {}, incomingBuckets = {}, prefer
 }
 
 /**
+ * 記錄即時語言伺服器同重置窗口內「向上調高」時所推翻的舊低值，
+ * 讓後續輪詢冷卻期內若 CLI stdin meta.quota 仍送出同一過期低值，可避免被反覆拉回。
+ * @param {object|null|undefined} prevBuckets
+ * @param {object|null|undefined} nextBuckets
+ * @param {object|null|undefined} [existingSuppressed=null]
+ * @param {number} [nowMs=Date.now()]
+ * @returns {Record<string, { remaining_percentage: number, reset_time?: string }>|null}
+ */
+export function recordUpwardSuppressedBuckets(prevBuckets, nextBuckets, existingSuppressed = null, nowMs = Date.now()) {
+  const out = {};
+  if (existingSuppressed && typeof existingSuppressed === 'object' && !Array.isArray(existingSuppressed)) {
+    for (const [pool, entry] of Object.entries(existingSuppressed)) {
+      if (!entry || typeof entry !== 'object') continue;
+      if (typeof entry.remaining_percentage !== 'number' || isNaN(entry.remaining_percentage)) continue;
+      const supResetMs = parsePositiveResetMs(entry.reset_time);
+      if (supResetMs > 0 && supResetMs <= nowMs) continue;
+      out[pool] = {
+        remaining_percentage: entry.remaining_percentage,
+        ...(supResetMs > 0 ? { reset_time: entry.reset_time } : {})
+      };
+    }
+  }
+  if (nextBuckets && typeof nextBuckets === 'object' && !Array.isArray(nextBuckets)) {
+    const safePrev = (prevBuckets && typeof prevBuckets === 'object' && !Array.isArray(prevBuckets)) ? prevBuckets : {};
+    for (const [pool, nextEntry] of Object.entries(nextBuckets)) {
+      if (!nextEntry || typeof nextEntry !== 'object') continue;
+      if (typeof nextEntry.remaining_percentage !== 'number' || isNaN(nextEntry.remaining_percentage)) continue;
+      const nextResetMs = parsePositiveResetMs(nextEntry.reset_time);
+      if (nextResetMs > 0 && nextResetMs <= nowMs) {
+        delete out[pool];
+        continue;
+      }
+      const prevEntry = safePrev[pool];
+      if (prevEntry && typeof prevEntry === 'object' && typeof prevEntry.remaining_percentage === 'number' && !isNaN(prevEntry.remaining_percentage)) {
+        const prevResetMs = parsePositiveResetMs(prevEntry.reset_time);
+        const { windowThresholdMs } = classifyQuotaWindow(pool, prevEntry, nextEntry, prevResetMs, nextResetMs, nowMs);
+        const isPrevExpired = prevResetMs > 0 && prevResetMs <= nowMs;
+        const isCrossWindow = prevResetMs > 0 && nextResetMs > 0 && Math.abs(nextResetMs - prevResetMs) > windowThresholdMs;
+        if (isPrevExpired || isCrossWindow) {
+          delete out[pool];
+        } else if ((nextEntry.remaining_percentage - prevEntry.remaining_percentage) > 0.05) {
+          const effectiveReset = (nextResetMs > 0 ? nextEntry.reset_time : '') || (prevResetMs > 0 ? prevEntry.reset_time : '');
+          out[pool] = {
+            remaining_percentage: prevEntry.remaining_percentage,
+            ...(effectiveReset ? { reset_time: effectiveReset } : {})
+          };
+        } else if (out[pool] && nextEntry.remaining_percentage <= out[pool].remaining_percentage + 0.05) {
+          delete out[pool];
+        }
+      } else if (out[pool]) {
+        const supResetMs = parsePositiveResetMs(out[pool].reset_time);
+        const { windowThresholdMs } = classifyQuotaWindow(pool, out[pool], nextEntry, supResetMs, nextResetMs, nowMs);
+        const isCrossWindow = nextResetMs > 0 && supResetMs > 0 && Math.abs(nextResetMs - supResetMs) > windowThresholdMs;
+        if (isCrossWindow || nextEntry.remaining_percentage <= out[pool].remaining_percentage + 0.05) {
+          delete out[pool];
+        }
+      }
+    }
+  }
+  return Object.keys(out).length > 0 ? out : null;
+}
+
+function isSameStaleSuppressedMeta(pool, baseEntry, supEntry, metaEntry, now) {
+  if (!baseEntry || typeof baseEntry !== 'object' || !supEntry || typeof supEntry !== 'object' || !metaEntry || typeof metaEntry !== 'object') {
+    return false;
+  }
+  const hasBasePct = typeof baseEntry.remaining_percentage === 'number' && !isNaN(baseEntry.remaining_percentage);
+  const hasSupPct = typeof supEntry.remaining_percentage === 'number' && !isNaN(supEntry.remaining_percentage);
+  const hasMetaPct = typeof metaEntry.remaining_percentage === 'number' && !isNaN(metaEntry.remaining_percentage);
+  if (!hasBasePct || !hasSupPct || !hasMetaPct) return false;
+  const baseResetMs = Math.max(parsePositiveResetMs(baseEntry.reset_time), parsePositiveResetMs(supEntry.reset_time));
+  const metaResetMs = parsePositiveResetMs(metaEntry.reset_time);
+  const { windowThresholdMs } = classifyQuotaWindow(pool, baseEntry, metaEntry, baseResetMs, metaResetMs, now);
+  const isBaseExpired = baseResetMs > 0 && baseResetMs <= now;
+  const isNewerWindow = baseResetMs > 0 && metaResetMs > now && (metaResetMs - baseResetMs) > windowThresholdMs;
+  return !isBaseExpired &&
+    !isNewerWindow &&
+    (baseEntry.remaining_percentage - supEntry.remaining_percentage) > 0.05 &&
+    Math.abs(metaEntry.remaining_percentage - supEntry.remaining_percentage) <= 0.05;
+}
+
+/**
  * 將 CLI stdin meta.quota 合併至快取桶：
  * 若本輪已剛由即時 Language Server 取回該池權威配額，同重置窗口與較舊殘留窗口內不允許過期偏低的 meta.quota 將其覆寫；
- * 僅於即時快照已過期（且 meta.quota 較新或無時間戳）、meta.quota 屬嚴格較新的重置窗口，或該池未被即時快照涵蓋時才放行並維持 preferLowerWhenSameReset = true 防抖合併。
+ * 在後續輪詢冷卻期內，若 meta.quota 仍重複送出與先前遭即時快照推翻之相同低值（suppressedBuckets），亦持續抑制直到 meta.quota 數值刷新或跨窗口。
+ * 其餘情況維持 preferLowerWhenSameReset = true 防抖合併。
  * @param {object} [baseBuckets={}]
  * @param {object} [metaBuckets={}]
  * @param {object|null} [freshLsBuckets=null]
+ * @param {object|null} [suppressedBuckets=null]
  * @returns {object}
  */
-export function mergeMetaQuotaBuckets(baseBuckets = {}, metaBuckets = {}, freshLsBuckets = null) {
-  if (
-    !freshLsBuckets ||
-    typeof freshLsBuckets !== 'object' ||
-    Array.isArray(freshLsBuckets) ||
-    Object.keys(freshLsBuckets).length === 0
-  ) {
+export function mergeMetaQuotaBuckets(baseBuckets = {}, metaBuckets = {}, freshLsBuckets = null, suppressedBuckets = null) {
+  const hasFreshLs = Boolean(
+    freshLsBuckets &&
+    typeof freshLsBuckets === 'object' &&
+    !Array.isArray(freshLsBuckets) &&
+    Object.keys(freshLsBuckets).length > 0
+  );
+  const hasSuppressed = Boolean(
+    suppressedBuckets &&
+    typeof suppressedBuckets === 'object' &&
+    !Array.isArray(suppressedBuckets) &&
+    Object.keys(suppressedBuckets).length > 0
+  );
+  if (!hasFreshLs && !hasSuppressed) {
     return mergeQuotaBuckets(baseBuckets, metaBuckets, true);
   }
   const safeBase = (baseBuckets && typeof baseBuckets === 'object' && !Array.isArray(baseBuckets)) ? baseBuckets : {};
@@ -679,24 +770,100 @@ export function mergeMetaQuotaBuckets(baseBuckets = {}, metaBuckets = {}, freshL
   const now = Date.now();
   for (const [pool, metaEntry] of Object.entries(safeMeta)) {
     if (!metaEntry || typeof metaEntry !== 'object') continue;
-    const freshEntry = freshLsBuckets[pool];
-    if (!freshEntry || typeof freshEntry !== 'object') {
-      filteredMeta[pool] = metaEntry;
+    const freshEntry = hasFreshLs ? freshLsBuckets[pool] : null;
+    if (freshEntry && typeof freshEntry === 'object') {
+      const baseEntry = safeBase[pool];
+      const freshResetMs = parsePositiveResetMs(freshEntry.reset_time);
+      const baseResetMs = parsePositiveResetMs(baseEntry?.reset_time);
+      const effectiveResetMs = Math.max(freshResetMs, baseResetMs);
+      const metaResetMs = parsePositiveResetMs(metaEntry.reset_time);
+      const { windowThresholdMs } = classifyQuotaWindow(pool, freshEntry, metaEntry, effectiveResetMs, metaResetMs, now);
+      const isFreshExpired = effectiveResetMs > 0 && effectiveResetMs <= now && (metaResetMs === 0 || metaResetMs > now);
+      const isNewerWindow = effectiveResetMs > 0 && metaResetMs > now && (metaResetMs - effectiveResetMs) > windowThresholdMs;
+      if (isFreshExpired || isNewerWindow) {
+        filteredMeta[pool] = metaEntry;
+      }
       continue;
     }
-    const baseEntry = safeBase[pool];
-    const freshResetMs = parsePositiveResetMs(freshEntry.reset_time);
-    const baseResetMs = parsePositiveResetMs(baseEntry?.reset_time);
-    const effectiveResetMs = Math.max(freshResetMs, baseResetMs);
-    const metaResetMs = parsePositiveResetMs(metaEntry.reset_time);
-    const { windowThresholdMs } = classifyQuotaWindow(pool, freshEntry, metaEntry, effectiveResetMs, metaResetMs, now);
-    const isFreshExpired = effectiveResetMs > 0 && effectiveResetMs <= now && (metaResetMs === 0 || metaResetMs > now);
-    const isNewerWindow = effectiveResetMs > 0 && metaResetMs > now && (metaResetMs - effectiveResetMs) > windowThresholdMs;
-    if (isFreshExpired || isNewerWindow) {
-      filteredMeta[pool] = metaEntry;
+    const supEntry = hasSuppressed ? suppressedBuckets[pool] : null;
+    if (supEntry && typeof supEntry === 'object') {
+      if (!isSameStaleSuppressedMeta(pool, safeBase[pool], supEntry, metaEntry, now)) {
+        filteredMeta[pool] = metaEntry;
+      }
+      continue;
     }
+    filteredMeta[pool] = metaEntry;
   }
   return mergeQuotaBuckets(safeBase, filteredMeta, true);
+}
+
+/**
+ * 依本輪即時快照與 CLI stdin meta.quota 更新各池的過期低值抑制表；
+ * 當 meta.quota 已刷新為新數值、窗口過期或跨窗口時自動解除抑制。
+ * @param {object} [baseBuckets={}]
+ * @param {object} [metaBuckets={}]
+ * @param {object|null} [freshLsBuckets=null]
+ * @param {object|null} [prevSuppressed=null]
+ * @param {number} [now=Date.now()]
+ * @returns {Record<string, { remaining_percentage: number, reset_time?: string }>|null}
+ */
+export function updateSuppressedMetaBuckets(baseBuckets = {}, metaBuckets = {}, freshLsBuckets = null, prevSuppressed = null, now = Date.now()) {
+  const safeBase = (baseBuckets && typeof baseBuckets === 'object' && !Array.isArray(baseBuckets)) ? baseBuckets : {};
+  const safeMeta = (metaBuckets && typeof metaBuckets === 'object' && !Array.isArray(metaBuckets)) ? metaBuckets : {};
+  const hasFreshLs = Boolean(
+    freshLsBuckets &&
+    typeof freshLsBuckets === 'object' &&
+    !Array.isArray(freshLsBuckets) &&
+    Object.keys(freshLsBuckets).length > 0
+  );
+  const next = {};
+  if (prevSuppressed && typeof prevSuppressed === 'object' && !Array.isArray(prevSuppressed)) {
+    for (const [pool, entry] of Object.entries(prevSuppressed)) {
+      if (!entry || typeof entry !== 'object') continue;
+      if (typeof entry.remaining_percentage !== 'number' || isNaN(entry.remaining_percentage)) continue;
+      const supResetMs = parsePositiveResetMs(entry.reset_time);
+      if (supResetMs > 0 && supResetMs <= now) continue;
+      const baseEntry = safeBase[pool];
+      if (!baseEntry || typeof baseEntry !== 'object') continue;
+      if (typeof baseEntry.remaining_percentage !== 'number' || isNaN(baseEntry.remaining_percentage)) continue;
+      if (baseEntry.remaining_percentage <= entry.remaining_percentage + 0.05) continue;
+      next[pool] = {
+        remaining_percentage: entry.remaining_percentage,
+        ...(supResetMs > 0 ? { reset_time: entry.reset_time } : {})
+      };
+    }
+  }
+  for (const [pool, metaEntry] of Object.entries(safeMeta)) {
+    if (!metaEntry || typeof metaEntry !== 'object') continue;
+    if (typeof metaEntry.remaining_percentage !== 'number' || isNaN(metaEntry.remaining_percentage)) continue;
+    const freshEntry = hasFreshLs ? freshLsBuckets[pool] : null;
+    if (freshEntry && typeof freshEntry === 'object') {
+      const baseEntry = safeBase[pool];
+      const freshResetMs = parsePositiveResetMs(freshEntry.reset_time);
+      const baseResetMs = parsePositiveResetMs(baseEntry?.reset_time);
+      const effectiveResetMs = Math.max(freshResetMs, baseResetMs);
+      const metaResetMs = parsePositiveResetMs(metaEntry.reset_time);
+      const { windowThresholdMs } = classifyQuotaWindow(pool, freshEntry, metaEntry, effectiveResetMs, metaResetMs, now);
+      const isFreshExpired = effectiveResetMs > 0 && effectiveResetMs <= now && (metaResetMs === 0 || metaResetMs > now);
+      const isNewerWindow = effectiveResetMs > 0 && metaResetMs > now && (metaResetMs - effectiveResetMs) > windowThresholdMs;
+      if (isFreshExpired || isNewerWindow) {
+        delete next[pool];
+      } else if (typeof freshEntry.remaining_percentage === 'number' && !isNaN(freshEntry.remaining_percentage) && (freshEntry.remaining_percentage - metaEntry.remaining_percentage) > 0.05) {
+        const effectiveResetTime = (freshResetMs > 0 ? freshEntry.reset_time : '') || (baseResetMs > 0 ? baseEntry?.reset_time : '');
+        next[pool] = {
+          remaining_percentage: metaEntry.remaining_percentage,
+          ...(effectiveResetTime ? { reset_time: effectiveResetTime } : {})
+        };
+      } else {
+        delete next[pool];
+      }
+      continue;
+    }
+    if (next[pool] && !isSameStaleSuppressedMeta(pool, safeBase[pool], next[pool], metaEntry, now)) {
+      delete next[pool];
+    }
+  }
+  return Object.keys(next).length > 0 ? next : null;
 }
 
 /**
@@ -840,6 +1007,7 @@ export async function triggerQuotaUpdateIfNeededAsync(cacheInfo, meta = {}, opti
             if (accountSwitched) {
               freshCache.shortTerm = mergeQuotaBuckets({}, freshCache.shortTerm, true);
               freshCache.weekly = mergeQuotaBuckets({}, freshCache.weekly, true);
+              delete freshCache.suppressedMetaQuota;
               if (freshCache.modelPools !== undefined) {
                 freshCache.modelPools = sanitizeModelPools(freshCache.modelPools, freshCache);
               }
@@ -848,8 +1016,32 @@ export async function triggerQuotaUpdateIfNeededAsync(cacheInfo, meta = {}, opti
               const preferLowerWhenSameReset = !isFreshLsSnapshot;
               const cleanPrevShortTerm = pruneExpiredMissingPools(cacheInfo.shortTerm, freshCache.shortTerm, freshNow);
               const cleanPrevWeekly = pruneExpiredMissingPools(cacheInfo.weekly, freshCache.weekly, freshNow);
+              const supShort = isFreshLsSnapshot
+                ? recordUpwardSuppressedBuckets(
+                    cleanPrevShortTerm,
+                    freshCache.shortTerm,
+                    cacheInfo.suppressedMetaQuota?.shortTerm || freshCache.suppressedMetaQuota?.shortTerm,
+                    freshNow
+                  )
+                : (freshCache.suppressedMetaQuota?.shortTerm || cacheInfo.suppressedMetaQuota?.shortTerm || null);
+              const supWeekly = isFreshLsSnapshot
+                ? recordUpwardSuppressedBuckets(
+                    cleanPrevWeekly,
+                    freshCache.weekly,
+                    cacheInfo.suppressedMetaQuota?.weekly || freshCache.suppressedMetaQuota?.weekly,
+                    freshNow
+                  )
+                : (freshCache.suppressedMetaQuota?.weekly || cacheInfo.suppressedMetaQuota?.weekly || null);
               freshCache.shortTerm = mergeQuotaBuckets(cleanPrevShortTerm, freshCache.shortTerm, preferLowerWhenSameReset);
               freshCache.weekly = mergeQuotaBuckets(cleanPrevWeekly, freshCache.weekly, preferLowerWhenSameReset);
+              if (supShort || supWeekly) {
+                freshCache.suppressedMetaQuota = {
+                  ...(supShort ? { shortTerm: supShort } : {}),
+                  ...(supWeekly ? { weekly: supWeekly } : {})
+                };
+              } else {
+                delete freshCache.suppressedMetaQuota;
+              }
               const validPrevModels = {};
               for (const [k, v] of Object.entries(cacheInfo.models || {})) {
                 if (!v || typeof v !== 'object') continue;
