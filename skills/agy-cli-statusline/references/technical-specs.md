@@ -127,14 +127,14 @@
 
 ## 8. 動態配額池歸屬與重置過期寬限規格（`lib/collectors/quota.mjs`）
 
-1. **動態配額池對照建立與過期模型條目過濾（`fetch-local-quota.mjs`）**：
-   - 背景採集器呼叫 `parseModelPools(summaryResponse)`（解析群組 `buckets`、`description` 與結構化 `models` / `modelIds`）及 `inferModelPoolsFromModels(allModels, shortTerm)`（依相同短週期重置時間與 ±5% 剩餘百分比交叉推斷），建立「標準化模型名稱 → 配額池」對照表 `cache.modelPools` 並寫入 `~/.gemini/tmp/local_quota_cache.json`。
-   - 合併前次快取時，會自動過濾 `reset_time <= Date.now()` 的過期 `prev.models` 條目，避免舊模型過期快照覆寫新重置狀態。
+1. **動態配額池對照建立與過期模型條目過濾（`fetch-local-quota.mjs` / `lib/collectors/ls-rpc.mjs`）**：
+   - 背景採集器呼叫 `parseModelPools(summaryResponse)`（解析群組 `buckets`、`description` 與結構化 `models` / `modelIds`，並直接略過跨品牌矛盾條目）及 `inferModelPoolsFromModels(allModels, shortTerm, knownPools)`（依相同短週期重置時間與 ±5% 剩餘百分比交叉推斷，同時執行跨品牌衝突過濾、權威 `knownPools` 保護與未使用 100% 池省略 `reset_time` 之歧義防禦），經 `sanitizeModelPools` 淨化後建立「標準化模型名稱 → 配額池」對照表 `cache.modelPools` 並寫入 `~/.gemini/tmp/real_quota_cache.json`。
+   - 合併前次快取時（`mergeQuotaCacheSnapshots` 與 `triggerQuotaUpdateIfNeededAsync`），會自動過濾 `reset_time <= Date.now()` 的過期 `prev.models` 條目；當新快照具備嚴格較新的 `lsUpdatedAt` 時，允許同重置窗口內配額上調並以新解析之 `modelPools` 取代舊表，同時記錄被推翻的舊低值（`suppressedMetaQuota`）避免冷卻期內過期偏低 `meta.quota` 多幀反咬。
 2. **四層優先序配額池解析（`resolveQuotaPool(fallbackModel, cache, meta)`）**：
    依序比對候選模型識別鍵（`fallbackModel`、`meta.model.id`、`meta.model.display_name`、`meta.model.name`）：
-   - **第 1 層：動態群組對照（`cache.modelPools`）**：先查找精確命中，若無則針對長度 `>= 4` 的鍵執行最長子字串包含比對。
+   - **第 1 層：動態群組對照（`cache.modelPools`）**：先查找精確命中，若無則針對長度 `>= 4` 的鍵執行最長子字串包含比對，並自動略過與模型品牌矛盾之條目（含透過 `cache.modelLimits` / `cache.models` 辨識品牌的佔位識別字）。
    - **第 2 層：明確品牌關鍵字**：`claude` / `gpt` / `chatgpt` / `openai` / `anthropic` 歸入 `3p`；`gemini` / `google` 歸入 `gemini`。
-   - **第 3 層：模型目錄對照（`cache.modelLimits`）**：查閱 `slug`、`model`、`displayName` 欄位並套用品牌關鍵字判別。
+   - **第 3 層：模型目錄與快照名稱對照（`cache.modelLimits` / `cache.models`）**：依序查閱 `modelLimits` 的 `slug`、`model`、`displayName` 欄位與 `models` 的 `name` 欄位並套用品牌關鍵字判別。
    - **第 4 層：冷啟動編排器／代號退讓**：`orchestrator`、`neon`、`hydrogen`、`argon`、`carbon` 預設歸入 `gemini`。
 3. **重置過期寬限期與即時倒數重算（`normalizeResolvedQuotaEntry`）**：
    - 定義過期寬限常數 `EXPIRED_RESET_GRACE_MS = 60_000`（60 秒）。
