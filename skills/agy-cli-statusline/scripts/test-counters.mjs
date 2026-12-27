@@ -606,7 +606,7 @@ async function main() {
         return false;
       } finally {
         try {
-          rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+          rmSync(home, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
         } catch (_) {}
       }
     };
