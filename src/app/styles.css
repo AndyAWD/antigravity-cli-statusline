@@ -491,10 +491,30 @@ body {
 
 .edit-right-chips .chip {
   width: 100%;
+  display: grid;
+  grid-template-columns: auto auto minmax(0, 1fr) auto;
+  align-items: center;
+  column-gap: 6px;
+  row-gap: 5px;
 }
 
 .edit-right-chips .chip .chip-title {
-  flex: 1;
+  min-width: 0;
+}
+
+.edit-right-chips .chip .chip-remove-btn {
+  grid-column: 4;
+  grid-row: 1;
+}
+
+.edit-right-chips .chip .style-seg {
+  grid-column: 1 / -1;
+  justify-self: end;
+  margin-left: 0;
+}
+
+.edit-right-chips .style-seg-btn-text {
+  max-width: 120px;
 }
 
 .edit-right-chips .chip.drop-before::before,
@@ -647,6 +667,7 @@ body {
 .chip {
   position: relative;
   display: inline-flex;
+  flex-wrap: nowrap;
   align-items: center;
   gap: 6px;
   max-width: 100%;
@@ -660,6 +681,25 @@ body {
   touch-action: none;
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.06);
   transition: border-color 0.12s ease, box-shadow 0.12s ease, opacity 0.12s ease;
+}
+
+@media (max-width: 480px) {
+  .edit-chips .chip {
+    width: 100%;
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    align-items: center;
+    column-gap: 6px;
+    row-gap: 5px;
+  }
+  .edit-chips .chip .chip-remove-btn {
+    grid-column: 3;
+    grid-row: 1;
+  }
+  .edit-chips .chip .style-seg {
+    grid-column: 1 / -1;
+    justify-self: end;
+  }
 }
 
 .chip:hover {
@@ -679,10 +719,35 @@ body {
 }
 
 .chip-title {
-  white-space: nowrap;
+  flex: 0 1 auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  overflow: hidden;
+  min-width: 0;
+}
+
+.chip-title-text,
+.drawer-item-text,
+.drag-ghost-text {
   overflow: hidden;
   text-overflow: ellipsis;
+  white-space: nowrap;
   min-width: 0;
+}
+
+.dual-icon-emoji {
+  line-height: 1;
+  flex-shrink: 0;
+}
+
+.chip-title .nf-svg,
+.drawer-item-label .nf-svg,
+.drag-ghost .nf-svg {
+  width: 13px;
+  height: 13px;
+  vertical-align: 0;
+  margin-right: 0;
 }
 
 .chip-dragging {
@@ -725,15 +790,48 @@ body {
 }
 
 .style-seg-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   border: none;
   background: transparent;
   color: var(--fg-2);
   font: inherit;
   font-size: 10px;
   line-height: 1.2;
+  min-height: 20px;
   padding: 2px 5px;
   border-radius: 4px;
   cursor: pointer;
+}
+
+.style-seg-btn-text {
+  max-width: 82px;
+}
+
+.style-seg-text-inner {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.style-seg-btn-emoji {
+  min-width: 22px;
+  padding: 2px 4px;
+  font-size: 11px;
+  line-height: 1;
+}
+
+.style-seg-btn-nf {
+  min-width: 22px;
+  padding: 2px 4px;
+}
+
+.style-seg-btn-nf .nf-svg {
+  width: 12px;
+  height: 12px;
+  vertical-align: 0;
+  margin-right: 0;
 }
 
 .style-seg-btn:hover {
@@ -803,9 +901,11 @@ body {
 
 .drawer-item-label {
   flex: 1;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
   overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  min-width: 0;
 }
 
 .drawer-item-badge {
@@ -938,6 +1038,10 @@ body {
   position: fixed;
   pointer-events: none;
   z-index: 9999;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 260px;
   background: var(--bg-1);
   border: 1.5px solid var(--accent);
   border-radius: 6px;

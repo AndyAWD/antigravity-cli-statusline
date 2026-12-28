@@ -19,6 +19,7 @@ import {
   rowsEqual,
   rowsToItems
 } from './drag-rows.js';
+import { resolveChipShortTitle, resolveMetricStyleTextLabel } from './edit-labels.js';
 import { getUiStrings } from './i18n.js';
 import { createNfSvgElement } from './nf-icons.js';
 
@@ -218,6 +219,81 @@ function renderColoredSegments(segments = [], countdownIso = '', isNfStyle = fal
     if (syncedText) lastNonEmptySpan.textContent = syncedText;
   }
   return frag;
+}
+
+function buildDualIconContent(emoji, nfGlyph, text, textClassName) {
+  const frag = document.createDocumentFragment();
+  if (emoji) {
+    frag.appendChild(el('span', {
+      className: 'dual-icon-emoji',
+      'aria-hidden': 'true',
+      textContent: emoji
+    }));
+  }
+  if (nfGlyph) {
+    const svg = createNfSvgElement(nfGlyph);
+    if (svg) {
+      frag.appendChild(svg);
+    } else {
+      frag.appendChild(el('span', {
+        className: 'nf-glyph',
+        'aria-hidden': 'true',
+        textContent: nfGlyph
+      }));
+    }
+  }
+  frag.appendChild(el('span', {
+    className: textClassName,
+    textContent: text
+  }));
+  return frag;
+}
+
+function buildStyleSegElement({ id, effectiveStyle, textBtnLabel, emoji, nfGlyph, t }) {
+  const resolvedTextLabel = textBtnLabel || t.styleTextShort;
+  const resolvedEmoji = emoji || '😊';
+  const nfIcon = nfGlyph ? createNfSvgElement(nfGlyph) : null;
+
+  return el('span', { className: 'style-seg' }, [
+    el('button', {
+      className: `style-seg-btn style-seg-btn-text ${effectiveStyle === 'text' ? 'is-active' : ''}`,
+      title: `${t.styleSwitchToText} (${resolvedTextLabel})`,
+      'aria-label': t.styleSwitchToText,
+      onClick: () => {
+        if (effectiveStyle === 'text') return;
+        pushEditUndoSnapshot();
+        state.editItemStyles[id] = 'text';
+        render();
+      }
+    }, [
+      el('span', { className: 'style-seg-text-inner', textContent: resolvedTextLabel })
+    ]),
+    el('button', {
+      className: `style-seg-btn style-seg-btn-emoji ${effectiveStyle === 'emoji' ? 'is-active' : ''}`,
+      textContent: resolvedEmoji,
+      title: `${t.styleSwitchToEmoji} (${resolvedEmoji})`,
+      'aria-label': t.styleSwitchToEmoji,
+      onClick: () => {
+        if (effectiveStyle === 'emoji') return;
+        pushEditUndoSnapshot();
+        state.editItemStyles[id] = 'emoji';
+        render();
+      }
+    }),
+    el('button', {
+      className: `style-seg-btn style-seg-btn-nf ${effectiveStyle === 'nf' ? 'is-active' : ''}`,
+      title: t.styleSwitchToNf,
+      'aria-label': t.styleSwitchToNf,
+      onClick: () => {
+        if (effectiveStyle === 'nf') return;
+        pushEditUndoSnapshot();
+        state.editItemStyles[id] = 'nf';
+        render();
+      }
+    }, [
+      nfIcon || el('span', { textContent: t.styleNfShort })
+    ])
+  ]);
 }
 
 function cloneEditSnapshot() {
@@ -541,7 +617,11 @@ function startDrag(ev, payload) {
       )?.classList.add('drop-slot-noop');
     }
 
-    ghost = el('div', { className: 'drag-ghost', textContent: payload.label });
+    ghost = (payload.emoji || payload.nfGlyph)
+      ? el('div', { className: 'drag-ghost' }, [
+          buildDualIconContent(payload.emoji || '', payload.nfGlyph || '', payload.label || '', 'drag-ghost-text')
+        ])
+      : el('div', { className: 'drag-ghost', textContent: payload.label });
     ghost.style.left = `${moveEv.clientX + 12}px`;
     ghost.style.top = `${moveEv.clientY + 12}px`;
     document.body.appendChild(ghost);
@@ -787,14 +867,23 @@ function renderEditRightColumnBox(snap, t) {
       const effectiveStyle = state.editItemStyles[id] || state.editLabelStyle;
       const renderedInfo = snap.renderedItems?.text?.[id];
       const metricDef = snap.registry.metrics.find(m => m.id === id);
+      const nfGlyph = snap.registry.nerdFontMap?.[id] || metricDef?.nf || '';
       const isBarMetric = snap.registry.adjacentPairs.some(p => p.bar === id);
-      const sameLangAsSnap = state.editLang === snap.layout?.lang;
-      let shortTitle;
-      if (sameLangAsSnap && renderedInfo?.label) {
-        shortTitle = isBarMetric ? `${renderedInfo.label} ${t.barSuffix}` : renderedInfo.label;
-      } else {
-        shortTitle = metricDef?.descriptions?.[state.editLang] || metricDef?.descriptions?.us || id;
-      }
+      const shortTitle = resolveChipShortTitle(id, {
+        editLang: state.editLang,
+        snapLang: snap.layout?.lang,
+        renderedItems: snap.renderedItems,
+        metricDef,
+        isBarMetric,
+        barSuffix: t.barSuffix
+      });
+      const textBtnLabel = resolveMetricStyleTextLabel(id, {
+        editLang: state.editLang,
+        snapLang: snap.layout?.lang,
+        renderedItems: snap.renderedItems,
+        shortTitle,
+        fallbackShort: t.styleTextShort
+      });
       const liveVal = renderedInfo?.valueText || renderedInfo?.plainText || '';
 
       const chip = el('div', {
@@ -813,48 +902,25 @@ function renderEditRightColumnBox(snap, t) {
           id,
           rightIdx: rIdx,
           sourceEl: chip,
-          label: `${emoji} ${shortTitle}`
+          emoji,
+          nfGlyph,
+          label: shortTitle
         });
       });
 
       chip.appendChild(el('span', { className: 'chip-handle', textContent: '⋮⋮' }));
       chip.appendChild(slotBadge);
-      chip.appendChild(el('span', { className: 'chip-title', textContent: `${emoji} ${shortTitle}` }));
-      chip.appendChild(el('span', { className: 'style-seg' }, [
-        el('button', {
-          className: `style-seg-btn ${effectiveStyle === 'text' ? 'is-active' : ''}`,
-          textContent: t.styleTextShort,
-          title: t.styleSwitchToText,
-          onClick: () => {
-            if (effectiveStyle === 'text') return;
-            pushEditUndoSnapshot();
-            state.editItemStyles[id] = 'text';
-            render();
-          }
-        }),
-        el('button', {
-          className: `style-seg-btn ${effectiveStyle === 'emoji' ? 'is-active' : ''}`,
-          textContent: '😊',
-          title: t.styleSwitchToEmoji,
-          onClick: () => {
-            if (effectiveStyle === 'emoji') return;
-            pushEditUndoSnapshot();
-            state.editItemStyles[id] = 'emoji';
-            render();
-          }
-        }),
-        el('button', {
-          className: `style-seg-btn ${effectiveStyle === 'nf' ? 'is-active' : ''}`,
-          textContent: t.styleNfShort,
-          title: t.styleSwitchToNf,
-          onClick: () => {
-            if (effectiveStyle === 'nf') return;
-            pushEditUndoSnapshot();
-            state.editItemStyles[id] = 'nf';
-            render();
-          }
-        })
+      chip.appendChild(el('span', { className: 'chip-title' }, [
+        buildDualIconContent(emoji, nfGlyph, shortTitle, 'chip-title-text')
       ]));
+      chip.appendChild(buildStyleSegElement({
+        id,
+        effectiveStyle,
+        textBtnLabel,
+        emoji,
+        nfGlyph,
+        t
+      }));
       chip.appendChild(el('button', {
         className: 'chip-remove-btn',
         textContent: '×',
@@ -1015,14 +1081,23 @@ function renderMonitorView(root, snap, t) {
 
           const renderedInfo = snap.renderedItems?.text?.[id];
           const metricDef = snap.registry.metrics.find(m => m.id === id);
+          const nfGlyph = snap.registry.nerdFontMap?.[id] || metricDef?.nf || '';
           const isBarMetric = snap.registry.adjacentPairs.some(p => p.bar === id);
-          const sameLangAsSnap = state.editLang === snap.layout?.lang;
-          let shortTitle;
-          if (sameLangAsSnap && renderedInfo?.label) {
-            shortTitle = isBarMetric ? `${renderedInfo.label} ${t.barSuffix}` : renderedInfo.label;
-          } else {
-            shortTitle = metricDef?.descriptions?.[state.editLang] || metricDef?.descriptions?.us || id;
-          }
+          const shortTitle = resolveChipShortTitle(id, {
+            editLang: state.editLang,
+            snapLang: snap.layout?.lang,
+            renderedItems: snap.renderedItems,
+            metricDef,
+            isBarMetric,
+            barSuffix: t.barSuffix
+          });
+          const textBtnLabel = resolveMetricStyleTextLabel(id, {
+            editLang: state.editLang,
+            snapLang: snap.layout?.lang,
+            renderedItems: snap.renderedItems,
+            shortTitle,
+            fallbackShort: t.styleTextShort
+          });
           const liveVal = renderedInfo?.valueText || renderedInfo?.plainText || '';
 
           const chip = el('div', {
@@ -1043,47 +1118,24 @@ function renderMonitorView(root, snap, t) {
               rowIdx: rIdx,
               colIdx: cIdx,
               sourceEl: chip,
-              label: `${emoji} ${shortTitle}`
+              emoji,
+              nfGlyph,
+              label: shortTitle
             });
           });
 
           chip.appendChild(el('span', { className: 'chip-handle', textContent: '⋮⋮' }));
-          chip.appendChild(el('span', { className: 'chip-title', textContent: `${emoji} ${shortTitle}` }));
-          chip.appendChild(el('span', { className: 'style-seg' }, [
-            el('button', {
-              className: `style-seg-btn ${effectiveStyle === 'text' ? 'is-active' : ''}`,
-              textContent: t.styleTextShort,
-              title: t.styleSwitchToText,
-              onClick: () => {
-                if (effectiveStyle === 'text') return;
-                pushEditUndoSnapshot();
-                state.editItemStyles[id] = 'text';
-                render();
-              }
-            }),
-            el('button', {
-              className: `style-seg-btn ${effectiveStyle === 'emoji' ? 'is-active' : ''}`,
-              textContent: '😊',
-              title: t.styleSwitchToEmoji,
-              onClick: () => {
-                if (effectiveStyle === 'emoji') return;
-                pushEditUndoSnapshot();
-                state.editItemStyles[id] = 'emoji';
-                render();
-              }
-            }),
-            el('button', {
-              className: `style-seg-btn ${effectiveStyle === 'nf' ? 'is-active' : ''}`,
-              textContent: t.styleNfShort,
-              title: t.styleSwitchToNf,
-              onClick: () => {
-                if (effectiveStyle === 'nf') return;
-                pushEditUndoSnapshot();
-                state.editItemStyles[id] = 'nf';
-                render();
-              }
-            })
+          chip.appendChild(el('span', { className: 'chip-title' }, [
+            buildDualIconContent(emoji, nfGlyph, shortTitle, 'chip-title-text')
           ]));
+          chip.appendChild(buildStyleSegElement({
+            id,
+            effectiveStyle,
+            textBtnLabel,
+            emoji,
+            nfGlyph,
+            t
+          }));
           chip.appendChild(el('button', {
             className: 'chip-remove-btn',
             textContent: '×',
@@ -1390,6 +1442,7 @@ function renderDrawerCategories(catsContainer, snap, t) {
         render();
       };
 
+      const nfGlyph = m.nf || snap.registry.nerdFontMap?.[m.id] || '';
       const badgeText = inRight ? `│${t.inRightColBadge}` : (inLeft ? '✓' : '＋');
       const itemWrap = el('div', {
         className: `drawer-item ${active ? 'is-active' : ''}`,
@@ -1403,7 +1456,9 @@ function renderDrawerCategories(catsContainer, snap, t) {
             from: 'drawer',
             id: m.id,
             sourceEl: itemWrap,
-            label: `${m.emoji} ${desc}`
+            emoji: m.emoji,
+            nfGlyph,
+            label: desc
           });
         },
         onClick: () => {
@@ -1421,7 +1476,9 @@ function renderDrawerCategories(catsContainer, snap, t) {
         }
       }, [
         el('span', { className: 'chip-handle', textContent: '⋮⋮' }),
-        el('span', { className: 'drawer-item-label', textContent: `${m.emoji} ${desc}` }),
+        el('span', { className: 'drawer-item-label' }, [
+          buildDualIconContent(m.emoji, nfGlyph, desc, 'drawer-item-text')
+        ]),
         el('span', { className: inRight ? 'drawer-item-badge is-right-col' : 'drawer-item-badge', textContent: badgeText })
       ]);
       grid.appendChild(itemWrap);
