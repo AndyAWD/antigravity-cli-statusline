@@ -239,17 +239,17 @@ VCS Status: no changes │ VCS: git │ 🔀 main
 📁 antigravity-cli-statusline │ Project Path: /Users/andyawd/Project/antigravity-cli-statusline
 
 ⚙️ Auto │ 💬 Unknown │ Session: None
-  321MB │ Agy CLI Version: v1.6.4 │ Agy 2.0 Version: v2.43.1 │ Statusline Version: v2.4.0
+  321MB │ Agy CLI Version: v1.6.4 │ Agy 2.0 Version: v2.43.1 │ Statusline Version: v2.4.2
 ```
 
 When a newer GitHub Release is available, `e:plugin-update` appends two standalone notice lines after the blank line (the warning disappears automatically after running `agy plugin install` in your terminal; sync outdated CLI hooks via **Sync to 2.0 + CLI** in Antigravity 2.0 or `/antigravity-cli-statusline:agy-cli-statusline` in CLI, or inspect status with `node skills/agy-cli-statusline/scripts/diagnose-statusline.mjs`):
 
 ```text
-🆕 v2.3.1 → v2.4.0
+🆕 v2.4.1 → v2.4.2
 agy plugin install https://github.com/AndyAWD/antigravity-cli-statusline
 ```
 
-*(In Text style `40` / `plugin-update`, the first line renders as `⚠️ Statusline update available (current v2.3.1 → latest v2.4.0). Run to update:`.)*
+*(In Text style `40` / `plugin-update`, the first line renders as `⚠️ Statusline update available (current v2.4.1 → latest v2.4.2). Run to update:`.)*
 
 ## Contributing
 

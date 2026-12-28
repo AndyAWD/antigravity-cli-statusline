@@ -253,17 +253,17 @@ CLI ウィザードのステップ 4 入力欄（または Antigravity 2.0 パ�
 📁 antigravity-cli-statusline │ パス: /Users/andyawd/Project/antigravity-cli-statusline
 
 ⚙️ Auto │ 💬 不明 │ 会話タイトル: なし
-  321MB │ Agy CLI バージョン: v1.6.4 │ Agy 2.0 バージョン: v2.43.1 │ ステータスライン版: v2.4.0
+  321MB │ Agy CLI バージョン: v1.6.4 │ Agy 2.0 バージョン: v2.43.1 │ ステータスライン版: v2.4.2
 ```
 
 `plugin-update`（`#40`）が有効で新しい GitHub Release が利用可能な場合、指定した配置位置に 2 行の更新案内が独立表示されます（ターミナルで `agy plugin install` を実行すると表示バージョンが追いつき警告は消えます。古い CLI フックスクリプトを同期する場合は Antigravity 2.0 の「2.0 ＋ CLI に同期適用」または CLI の `/antigravity-cli-statusline:agy-cli-statusline` を実行するか、`node skills/agy-cli-statusline/scripts/diagnose-statusline.mjs` でバージョン差を確認してください）：
 
 ```text
-⚠️ ステータスラインの新バージョンが利用可能です（現在 v2.3.1 → 最新 v2.4.0）。以下のコマンドで更新してください：
+⚠️ ステータスラインの新バージョンが利用可能です（現在 v2.4.1 → 最新 v2.4.2）。以下のコマンドで更新してください：
 agy plugin install https://github.com/AndyAWD/antigravity-cli-statusline
 ```
 
-絵文字スタイル（`e40` / `e:plugin-update`）では、1 行目が `🆕 v2.3.1 → v2.4.0` のコンパクト表示になり、2 行目に更新コマンドが独立出力されます。最新バージョンの場合は自動的に非表示となり、先頭・末尾の純粋な空白行もトリムされます。
+絵文字スタイル（`e40` / `e:plugin-update`）では、1 行目が `🆕 v2.4.1 → v2.4.2` のコンパクト表示になり、2 行目に更新コマンドが独立出力されます。最新バージョンの場合は自動的に非表示となり、先頭・末尾の純粋な空白行もトリムされます。
 
 ## コントリビューション
 
