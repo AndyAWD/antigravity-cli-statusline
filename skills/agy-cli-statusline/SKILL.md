@@ -70,7 +70,7 @@ description: 設定 Antigravity 命令列介面（Command-Line Interface）（ag
 
 1. **輸出單行標題 ＋ 直向優先三欄表格**：
    - 從 `<SKILL_DIR>/resources/prompts.json` 讀取 `step4_table.<lang>.title`（將總數佔位符替換為實際選取數 $N$）與 `step4_table.<lang>.header`。
-   - 將 `selected` 依序編號 `1`–$N$，每欄列數 $R = \lceil N / 3 \rceil$（41 項時 $R = 14$ 列），採**直向優先（Column-major：左欄 `1`–$R$、中欄 $R+1$–$2R$、右欄 $2R+1$–$N$）**輸出，每格簡化為 `🤖 簡稱 (\`metric-id\`)`（完整 41 項範本見 [`references/step4-table-example.md`](references/step4-table-example.md)）。
+   - 將 `selected` 依序編號 `1`–$N$，每欄列數 $R = \lceil N / 3 \rceil$（41 項時 $R = 14$ 列），採**直向優先（Column-major：左欄 `1`–$R$、中欄 $R+1$–$2R$、右欄 $2R+1$–$N$）**輸出，每格簡化為 `🤖   簡稱 (\`metric-id\`)`（並列 Emoji 與 Nerd Font 雙圖示，Nerd Font 字元後保留 2 個半形空白；完整 41 項範本見 [`references/step4-table-example.md`](references/step4-table-example.md)）。
    - 表格下方可附帶一句鎖定語系的簡短備援提示（如「若未跳出選單，請直接輸入排序或告知繼續」），避免偶發未觸發選單時使用者卡住。
 2. **同一回合立即呼叫單行 `ask_question`（不可省略或延後到下一回合）**：
    - 從 `<SKILL_DIR>/resources/prompts.json` 讀取 `step4_order_question.<lang>` 直接傳入 `ask_question`。

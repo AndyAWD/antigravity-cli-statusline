@@ -22,7 +22,7 @@ This project uses a 4-layer modular architecture (`core/`, `collectors/`, `metri
 ### 1. Modify `skills/agy-cli-statusline/scripts/lib/metrics/registry.mjs` & Sync Resources
 - Add `'[LANG_CODE]'` to `SUPPORTED_LOCALES`.
 - Add `'[LANG_CODE]'` entries to `LOCALE_WIZARD_META` (including Step 1 option `"[Target Language] ([LANG_CODE])"`, Step 2 missing-Node.js prompt, Step 4 table title/header, and Step 4 single-line order question).
-- Translate all 5 category titles/questions in `METRIC_CATEGORIES` and all **41 statusline indicators** (`#1` `model-name` through `#41` `app-version`) in `METRICS` into [Target Language] using `"<Emoji> <Localized Description> (<indicator-id>)"` (do NOT include extra parentheses besides the trailing `(<indicator-id>)`).
+- Translate all 5 category titles/questions in `METRIC_CATEGORIES` and all **41 statusline indicators** (`#1` `model-name` through `#41` `app-version`) in `METRICS` (`descriptions`) into [Target Language] — `formatMetricOption` automatically outputs `"<Emoji> <Nerd Font>  <Localized Description> (<indicator-id>)"` (do NOT include extra parentheses besides the trailing `(<indicator-id>)`).
 - Run `node skills/agy-cli-statusline/scripts/sync-resources.mjs` (or `npm run sync:resources`) to regenerate `skills/agy-cli-statusline/resources/questions.json` and `skills/agy-cli-statusline/resources/prompts.json`.
 
 ### 2. Modify `skills/agy-cli-statusline/scripts/lib/core/normalize.mjs`
@@ -104,7 +104,7 @@ We welcome contributions! If you have ideas for new features, bug fixes, or impr
 ### 1. 修改 `skills/agy-cli-statusline/scripts/lib/metrics/registry.mjs` 並同步資源
 - 將 `'[LANG_CODE]'` 加入 `SUPPORTED_LOCALES`。
 - 於 `LOCALE_WIZARD_META` 補上 `'[LANG_CODE]'` 的精靈提示（包含步驟 1 選項 `"【目標語言】 ([LANG_CODE])"`、步驟 2 缺少 Node.js 警告、步驟 4 表格標題／表頭與單行排序問卷）。
-- 於 `METRIC_CATEGORIES` 翻譯五大分類標題／問題，並於 `METRICS` 翻譯全部 **41 個狀態列指標**（`#1` `model-name` 至 `#41` `app-version`），格式維持 `"<繪圖符號> <目標語言說明> (<英文識別碼>)"`（除末尾 `(<英文識別碼>)` 外，不得出現額外括號）。
+- 於 `METRIC_CATEGORIES` 翻譯五大分類標題／問題，並於 `METRICS` 翻譯全部 **41 個狀態列指標**（`#1` `model-name` 至 `#41` `app-version`）的 `descriptions`——`formatMetricOption` 會自動輸出 `"<繪圖符號> <Nerd Font>  <目標語言說明>（<英文識別碼>）"` 格式（`us` 語系為半形括號；除末尾識別碼外，不得出現額外括號）。
 - 執行 `node skills/agy-cli-statusline/scripts/sync-resources.mjs`（或 `npm run sync:resources`），自動重新生成 `skills/agy-cli-statusline/resources/questions.json` 與 `skills/agy-cli-statusline/resources/prompts.json`。
 
 ### 2. 修改 `skills/agy-cli-statusline/scripts/lib/core/normalize.mjs`
@@ -186,7 +186,7 @@ node skills/agy-cli-statusline/scripts/diagnose-statusline.mjs
 ### 1. 修改 `skills/agy-cli-statusline/scripts/lib/metrics/registry.mjs` 并同步资源
 - 将 `'[LANG_CODE]'` 加入 `SUPPORTED_LOCALES`。
 - 在 `LOCALE_WIZARD_META` 补上 `'[LANG_CODE]'` 的向导提示（包含步骤 1 选项 `"【目标语言】 ([LANG_CODE])"`、步骤 2 缺少 Node.js 警告、步骤 4 表格标题／表头与单行排序问卷）。
-- 在 `METRIC_CATEGORIES` 翻译五大分类标题／问题，并在 `METRICS` 翻译全部 **41 个状态栏指标**（`#1` `model-name` 至 `#41` `app-version`），格式维持 `"<表情符号> <目标语言说明> (<英文标识码>)"`（除末尾 `(<英文标识码>)` 外，不得出现额外括号）。
+- 在 `METRIC_CATEGORIES` 翻译五大分类标题／问题，并在 `METRICS` 翻译全部 **41 个状态栏指标**（`#1` `model-name` 至 `#41` `app-version`）的 `descriptions`——`formatMetricOption` 会自动输出 `"<表情符号> <Nerd Font>  <目标语言说明>（<英文标识码>）"` 格式（`us` 语系为半角括号；除末尾标识码外，不得出现额外括号）。
 - 运行 `node skills/agy-cli-statusline/scripts/sync-resources.mjs`（或 `npm run sync:resources`），自动重新生成 `skills/agy-cli-statusline/resources/questions.json` 与 `skills/agy-cli-statusline/resources/prompts.json`。
 
 ### 2. 修改 `skills/agy-cli-statusline/scripts/lib/core/normalize.mjs`
