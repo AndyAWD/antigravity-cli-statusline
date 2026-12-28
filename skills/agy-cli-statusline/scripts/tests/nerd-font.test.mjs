@@ -142,6 +142,12 @@ test('2. normalizeLabelStyle handles nf aliases and wizard strings without emoji
   for (const input of nfInputs) {
     assert.equal(normalizeLabelStyle(input), 'nf', `Input "${input}" must normalize to 'nf'`);
   }
+  const questionsData = JSON.parse(fs.readFileSync(path.join(PROJECT_ROOT, 'skills/agy-cli-statusline/resources/questions.json'), 'utf8'));
+  for (const lang of SUPPORTED_LOCALES) {
+    const nfOpt = questionsData[lang].style_options[2];
+    assert.ok(nfOpt.includes('\uEE0D  '), `[${lang}] style_options[2] must include \\uEE0D sample glyph followed by two spaces`);
+    assert.equal(normalizeLabelStyle(nfOpt), 'nf', `[${lang}] style_options[2] must normalize to 'nf'`);
+  }
   assert.equal(normalizeLabelStyle('emoji'), 'emoji');
   assert.equal(normalizeLabelStyle('Emoji 圖示（例如：🤖 Gemini 3.1 Pro）（emoji）'), 'emoji');
   assert.equal(normalizeLabelStyle('text'), 'text');
@@ -242,7 +248,7 @@ test('7. parseOrderAndStyles supports nf prefixes without breaking n newline tok
   assert.deepEqual(r3.itemStyles, { quota: 'nf', 'git-branch': 'nf' });
 
   const r4 = parseOrderAndStyles(
-    'nf: 1. 🤖 目前使用的人工智慧模型名稱（model-name）, nf2. 🔋 帳號五小時可用額度百分比（quota）',
+    'nf: 1. 🤖 \uEE0D  目前使用的人工智慧模型名稱（model-name）, nf2. 🔋 \uF240  帳號五小時可用額度百分比（quota）',
     testIds
   );
   assert.deepEqual(r4.items, ['model-name', 'quota']);

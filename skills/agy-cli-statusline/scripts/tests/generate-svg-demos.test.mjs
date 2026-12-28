@@ -47,10 +47,13 @@ for (const lang of languages) {
   assert.ok(svg.includes('<text x="370" y="158" fill="#5cdb6d" font-weight="700">✓</text>'), `${lang}: Node.js checkmark must be at x=370 to prevent text overlap`);
   assert.ok(svg.includes('<text x="390" y="158" fill="#8b949e">Node.js v20.18.0 detected</text>'), `${lang}: Node.js text must be at x=390`);
 
-  // 6. Metric 14, 15, 28 in Frame 6 reference table and complete removal of Argon quota indicators
+  // 6. Metric 14, 15, 29-32 in Frame 6 reference table and complete removal of Argon quota indicators
   assert.ok(svg.includes('│ <tspan fill="#57caff" font-weight="700">14</tspan> │'), `${lang}: Reference table must include metric 14`);
   assert.ok(svg.includes('│ <tspan fill="#57caff" font-weight="700">15</tspan> │'), `${lang}: Reference table must include metric 15`);
-  assert.ok(svg.includes('│ <tspan fill="#57caff" font-weight="700">28</tspan> │'), `${lang}: Reference table must include metric 28`);
+  assert.ok(svg.includes('│ <tspan fill="#57caff" font-weight="700">29</tspan> │'), `${lang}: Reference table must include metric 29`);
+  assert.ok(svg.includes('│ <tspan fill="#57caff" font-weight="700">30</tspan> │'), `${lang}: Reference table must include metric 30`);
+  assert.ok(svg.includes('│ <tspan fill="#57caff" font-weight="700">31</tspan> │'), `${lang}: Reference table must include metric 31`);
+  assert.ok(svg.includes('│ <tspan fill="#57caff" font-weight="700">32</tspan> │'), `${lang}: Reference table must include metric 32`);
   assert.ok(!svg.includes('quota-argon'), `${lang}: SVG must not include removed quota-argon indicator`);
   assert.ok(!svg.includes('Argon 可用'), `${lang}: SVG must not include Argon 可用`);
   assert.ok(!svg.includes('Argon Available'), `${lang}: SVG must not include Argon Available`);
@@ -112,6 +115,47 @@ for (const lang of languages) {
     const rawText = tm.replace(/<[^>]+>/g, '');
     const w = strWidth(rawText);
     assert.strictEqual(w, 91, `${lang}: Table row display width must be 91, got ${w}: ${rawText}`);
+  }
+
+  // 13. Inline Nerd Font vector icons: zero raw PUA glyphs, >= 60 inline vector icons, and mixed nf:/e: in Frame 6 Write-in
+  assert.strictEqual(/[\uE000-\uF8FF]/.test(svg), false, `${lang}: SVG must not contain raw Nerd Font PUA glyphs`);
+  const nfIcons = (svg.match(/class="nf-icon"/g) || []).length;
+  assert.ok(nfIcons >= 60, `${lang}: SVG must embed >= 60 inline NF vector icons, got ${nfIcons}`);
+  assert.ok(svg.includes('[nf:model-name,e:account-email,e:plan-tier,e:sandbox-status,n,'), `${lang}: Frame 6 Write-in must include both nf: and e:`);
+
+  // 14. Statusline rows must not double-pad NF icons with 4 consecutive spaces & all text lines must stay within 960px canvas
+  const statusRows = svg.match(/<text x="24" y="(?:351|370|389|408|427|446|465|484|503|522)">.*?<\/text>/g) || [];
+  assert.ok(statusRows.length >= 20, `${lang}: Must find statusline rows in Frame 7 & 8`);
+  for (const row of statusRows) {
+    const plain = row.replace(/<[^>]+>/g, '');
+    if (plain.trim() === '') continue;
+    for (const seg of plain.split(' │ ')) {
+      assert.strictEqual(/ {4}/.test(seg), false, `${lang}: Statusline segment must not contain 4 consecutive spaces after NF icon: ${JSON.stringify(seg)}`);
+    }
+  }
+  const wideExtra = new Set(['⚡', '⏱', '⚙', '⏰', '✨', '🤖', '🔀', '🪪', '🔍', '🗃', '💾', '⏳', '⏲', '🗓', '🪄', '📄', '🔔', '📥', '🔄', '👥', '🧩', '🆕', '💻', '🛡', '📋', '★', '●', '○']);
+  function canvasCharWidth(ch) {
+    const cp = ch.codePointAt(0);
+    if (ch === '\ufe0f' || ch === '\ufe0e') return 0;
+    if (cp >= 0x2500 && cp <= 0x257f) return 1;
+    if (cp >= 0x2190 && cp <= 0x21ff) return 1;
+    if (cp > 0x1f000 && cp < 0x1faff) return 2;
+    if (wideExtra.has(ch)) return 2;
+    if ((cp >= 0x4e00 && cp <= 0x9fff) || (cp >= 0x3400 && cp <= 0x4dbf) || (cp >= 0x3040 && cp <= 0x30ff) || (cp >= 0xff01 && cp <= 0xff60)) return 2;
+    return 1;
+  }
+  const allTexts = svg.match(/<text\b[^>]*>.*?<\/text>/g) || [];
+  for (const t of allTexts) {
+    if (t.includes('text-anchor=')) continue;
+    const xm = t.match(/\bx="([0-9.]+)"/);
+    const x = xm ? parseFloat(xm[1]) : 0;
+    const plain = t.replace(/<[^>]+>/g, '')
+      .replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>')
+      .replace(/&quot;/g, '"').replace(/&apos;/g, "'");
+    let w = 0;
+    for (const ch of plain) w += canvasCharWidth(ch);
+    const endX = x + w * 7.55;
+    assert.ok(endX <= 936, `${lang}: Text line overflows 936px content margin (endX=${endX.toFixed(1)}): ${JSON.stringify(plain)}`);
   }
 
   console.log(`  -> ${lang}: SVG verified successfully.`);
