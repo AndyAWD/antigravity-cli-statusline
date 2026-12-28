@@ -10,7 +10,10 @@ const ROOT = path.resolve(__dirname, '..');
 const SRC_APP_DIR = path.join(ROOT, 'src', 'app');
 const SHARED_APP_DEPS = [
   'skills/agy-cli-statusline/scripts/lib/collectors/time-format.mjs',
+  'skills/agy-cli-statusline/scripts/lib/core/constants.mjs',
   'skills/agy-cli-statusline/scripts/lib/core/normalize.mjs',
+  'skills/agy-cli-statusline/scripts/lib/core/semver.mjs',
+  'skills/agy-cli-statusline/scripts/lib/metrics/i18n.mjs',
   'skills/agy-cli-statusline/scripts/lib/metrics/layout-utils.mjs',
   'skills/agy-cli-statusline/scripts/lib/metrics/registry.mjs',
   'skills/agy-cli-statusline/scripts/lib/renderers/ansi.mjs'

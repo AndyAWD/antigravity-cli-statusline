@@ -4,7 +4,12 @@ import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { hasBOM } from '../../skills/agy-cli-statusline/scripts/lib/core/fs-utils.mjs';
-import { NERD_FONT_MAP, SUPPORTED_LOCALES } from '../../skills/agy-cli-statusline/scripts/lib/metrics/registry.mjs';
+import { ALL_STANDARD_METRIC_IDS, NERD_FONT_MAP, SUPPORTED_LOCALES } from '../../skills/agy-cli-statusline/scripts/lib/metrics/registry.mjs';
+import {
+  getStaticMetricTextLabels,
+  resolveChipShortTitle,
+  resolveMetricStyleTextLabel
+} from '../../src/app/edit-labels.js';
 import {
   buildRightColumnGroups,
   buildRightColumnSlots,
@@ -94,8 +99,16 @@ test('scripts/mcp/statusline-app.html is up-to-date, BOM-free, self-contained, a
   assert.equal(html.includes('nf-svg'), true, 'statusline-app.html must include .nf-svg inline SVG vector styling');
   assert.equal(html.includes(NF_SVG_NS), true, 'statusline-app.html must embed inline SVG namespace for Nerd Font icons');
   assert.equal(html.includes('styleNfShort'), true, 'statusline-app.html must include styleNfShort button text');
+  assert.equal(html.includes('style-seg-btn-text'), true, 'statusline-app.html must include .style-seg-btn-text CSS/class');
+  assert.equal(html.includes('style-seg-btn-emoji'), true, 'statusline-app.html must include .style-seg-btn-emoji CSS/class');
+  assert.equal(html.includes('style-seg-btn-nf'), true, 'statusline-app.html must include .style-seg-btn-nf CSS/class');
+  assert.equal(html.includes('chip-title-text'), true, 'statusline-app.html must include .chip-title-text class');
+  assert.equal(html.includes('drawer-item-text'), true, 'statusline-app.html must include .drawer-item-text class');
 
   const mainJs = fs.readFileSync(path.join(ROOT, 'src', 'app', 'main.js'), 'utf8');
+  assert.equal(mainJs.includes('buildDualIconContent'), true, 'main.js must use buildDualIconContent for dual-icon labels');
+  assert.equal(mainJs.includes('buildStyleSegElement'), true, 'main.js must use buildStyleSegElement for style switcher buttons');
+  assert.equal(mainJs.includes('resolveMetricStyleTextLabel'), true, 'main.js must use resolveMetricStyleTextLabel for text style button labels');
   assert.equal(mainJs.includes('getDashboardArgs'), true, 'main.js must route dashboard calls through getDashboardArgs()');
   assert.equal(/callToolSafe\('statusline_dashboard',\s*\{[^}]*snap\.session\?\.conversationId/.test(mainJs), false, 'main.js must use getDashboardArgs() instead of hardcoding snap.session?.conversationId on refresh');
   assert.equal(/import\s*\{[^}]*\bformatResetTime\b[^}]*\}\s*from\s*['"][^'"]*time-format\.mjs['"]/.test(mainJs), true, 'main.js must import formatResetTime from shared time-format.mjs');
@@ -513,6 +526,42 @@ test('strip trims leading and trailing left spacers to match CLI rendering', () 
   assert.deepEqual(
     stripRowKeys(buildStripRows({ items: ['n', 'model-name', 'n'], rightItems: ['pending-input'], renderedItems })),
     [['paired', ['model-name'], 'pending-input']]
+  );
+});
+
+test('src/app/edit-labels.js resolves localized short labels across all 41 metrics, locale switches, and empty plugin-update', () => {
+  for (const locale of SUPPORTED_LOCALES) {
+    const labels = getStaticMetricTextLabels(locale);
+    for (const id of ALL_STANDARD_METRIC_IDS) {
+      assert.equal(typeof labels[id], 'string', `[${locale}] missing static short label for ${id}`);
+      assert.ok(labels[id].length > 0, `[${locale}] empty static short label for ${id}`);
+      assert.equal(labels[id].includes(':'), false, `[${locale}] static short label must not include colon for ${id}`);
+    }
+  }
+
+  // Empty plugin-update (up-to-date) must still return concise localized short label
+  const emptyUpdateRendered = { text: { 'plugin-update': { plainText: '', label: '' } } };
+  assert.equal(resolveMetricStyleTextLabel('plugin-update', { editLang: 'zh-tw', snapLang: 'zh-tw', renderedItems: emptyUpdateRendered }), '更新提醒');
+  assert.equal(resolveMetricStyleTextLabel('plugin-update', { editLang: 'us', snapLang: 'us', renderedItems: emptyUpdateRendered }), 'Update');
+  assert.equal(resolveMetricStyleTextLabel('plugin-update', { editLang: 'jp', snapLang: 'jp', renderedItems: emptyUpdateRendered }), '更新通知');
+  assert.equal(resolveChipShortTitle('plugin-update', { editLang: 'zh-tw', snapLang: 'zh-tw', renderedItems: emptyUpdateRendered }), '更新提醒');
+
+  // Unsaved locale switch (editLang !== snapLang) must use target locale short labels instead of long descriptions
+  const zhRendered = { text: { 'model-name': { label: '模型' }, 'quota-bar': { label: '五小時可用' } } };
+  assert.equal(
+    resolveMetricStyleTextLabel('model-name', { editLang: 'us', snapLang: 'zh-tw', renderedItems: zhRendered, shortTitle: 'Current AI model name' }),
+    'Model'
+  );
+  assert.equal(
+    resolveChipShortTitle('quota-bar', { editLang: 'us', snapLang: 'zh-tw', renderedItems: zhRendered, isBarMetric: true, barSuffix: 'Bar' }),
+    '5-hr Available Bar'
+  );
+
+  // Same locale with live dynamic label (e.g. active-model role) must prefer renderedInfo.label
+  const liveRoleRendered = { text: { 'active-model': { label: '規劃者' } } };
+  assert.equal(
+    resolveMetricStyleTextLabel('active-model', { editLang: 'zh-tw', snapLang: 'zh-tw', renderedItems: liveRoleRendered }),
+    '規劃者'
   );
 });
 

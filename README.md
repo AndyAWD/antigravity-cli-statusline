@@ -141,60 +141,60 @@ antigravity-cli-statusline/
 
 ## Indicators, Sorting & Line Wrapping
 
-### Available Indicators (1–39)
+### Available Indicators (1–41)
 
-The numbers below correspond to the 1-based option indices across the 5 categories in Step 3 (`resources/questions.json`), along with each indicator's Emoji prefix used in `emoji` mode:
+The numbers below correspond to the 1-based option indices across the 5 categories in Step 3 (`resources/questions.json`), along with each indicator's paired Emoji (`emoji`) and Nerd Font (`nf`) icon prefixes (browsers without a Nerd Font installed may render NF glyphs as boxes; see the animated SVG demo above or the Antigravity 2.0 panel for inline vector icons):
 
 **1. Model & Agent (5 items)**
-- `1.` 🤖 **Current AI model name (`model-name`)** — the model serving the current conversation (displays the outer wrapper name such as `Orchestrator (Neon)` under Orchestrator mode)
-- `2.` 🪪 **Active agent profile (`agent-profile`)** — the loaded Agent Profile name
-- `3.` ⚡ **Agent state (`agent-state`)** — `idle / thinking / working / tool_use / initializing`
-- `4.` ⚙️ **Current running mode (`mode`)** — `default / code-only / plan / interactive / accept-edits`
-- `5.` 🪄 **Active underlying model under Orchestrator (`active-model`)** — shows the live routed model with dynamic role labels (`Planner:` / `Executor:` in `text`, `🪄 Planner →` / `🪄 Executor →` in `emoji`, or `Orchestrator: Pending` before routing), or `off` in red for single-model sessions
+- `1.` 🤖   **Current AI model name (`model-name`)** — the model serving the current conversation (displays the outer wrapper name such as `Orchestrator (Neon)` under Orchestrator mode)
+- `2.` 🪪   **Active agent profile (`agent-profile`)** — the loaded Agent Profile name
+- `3.` ⚡   **Agent state (`agent-state`)** — `idle / thinking / working / tool_use / initializing`
+- `4.` ⚙️   **Current running mode (`mode`)** — `default / code-only / plan / interactive / accept-edits`
+- `5.` 🪄   **Active underlying model under Orchestrator (`active-model`)** — shows the live routed model with dynamic role labels (`Planner:` / `Executor:` in `text`, `🪄 Planner →` / `🪄 Executor →` in `emoji`, `  Planner →` / `  Executor →` in `nf`, or `Orchestrator: Pending` before routing), or `off` in red for single-model sessions
 
 **2. Quota, Billing & Account (10 items)**
-- `6.` 🔋 **5-hour available quota (`quota`)** — 5-hour API remaining percentage, four-tier color-coded
-- `7.` 🔋 **5-hour available quota bar graph (`quota-bar`)** — 10-block 5-hour quota bar (`[████████░░]`)
-- `8.` ⏳ **5-hour quota reset countdown (`quota-reset-countdown`)** — time remaining until 5-hour quota refresh
-- `9.` 🕒 **5-hour reset time (`quota-reset-time`)** — local timezone reset timestamp (`HH:mm` same day, `yyyy/MM/dd HH:mm` across days)
-- `10.` 📅 **Weekly available quota (`quota-weekly`)** — weekly API remaining percentage, four-tier color-coded
-- `11.` 📅 **Weekly available quota bar graph (`quota-weekly-bar`)** — 10-block weekly quota bar (`[███████░░░]`)
-- `12.` ⏲️ **Weekly quota reset countdown (`quota-weekly-countdown`)** — time remaining until weekly refresh
-- `13.` 🗓️ **Weekly reset time (`quota-weekly-reset-time`)** — weekly local reset timestamp (e.g., `2026/10/18 16:00`)
-- `14.` 💎 **Subscription plan tier (`plan-tier`)** — current subscription plan level
-- `15.` 📧 **Account email (`account-email`)** — logged-in account email address
+- `6.` 🔋   **5-hour available quota (`quota`)** — 5-hour API remaining percentage, four-tier color-coded
+- `7.` 🔋   **5-hour available quota bar graph (`quota-bar`)** — 10-block 5-hour quota bar (`[████████░░]`)
+- `8.` ⏳   **5-hour quota reset countdown (`quota-reset-countdown`)** — time remaining until 5-hour quota refresh
+- `9.` 🕒   **5-hour reset time (`quota-reset-time`)** — local timezone reset timestamp (`HH:mm` same day, `yyyy/MM/dd HH:mm` across days)
+- `10.` 📅   **Weekly available quota (`quota-weekly`)** — weekly API remaining percentage, four-tier color-coded
+- `11.` 📅   **Weekly available quota bar graph (`quota-weekly-bar`)** — 10-block weekly quota bar (`[███████░░░]`)
+- `12.` ⏲️   **Weekly quota reset countdown (`quota-weekly-countdown`)** — time remaining until weekly refresh
+- `13.` 🗓️   **Weekly reset time (`quota-weekly-reset-time`)** — weekly local reset timestamp (e.g., `2026/10/18 16:00`)
+- `14.` 💎   **Subscription plan tier (`plan-tier`)** — current subscription plan level
+- `15.` 📧   **Account email (`account-email`)** — logged-in account email address
 
 **3. Context & Tokens (8 items)**
-- `16.` 🧠 **Context used percentage (`context-used`)** — percentage of context window consumed
-- `17.` 🧠 **Context used bar graph (`context-used-bar`)** — 10-block context consumed bar (`[█░░░░░░░░░]`)
-- `18.` 💰 **Exact token count (`token-count`)** — token usage in the current session
-- `19.` 💰 **Token count bar graph (`token-count-bar`)** — 10-block token consumed bar (`[█░░░░░░░░░]`)
-- `20.` 🎯 **Single-turn prompt cache hit rate (`cache-hit`)** — latest-turn prompt cache hit rate percentage (`cacheRead / (input + cacheRead + cacheCreation)`), four-tier color-coded (`--` in gray when unavailable)
-- `21.` 🎯 **Single-turn cache hit rate bar graph (`cache-hit-bar`)** — 10-block single-turn prompt cache hit rate bar (`[█████████░]`)
-- `22.` 📊 **Cumulative prompt cache hit rate (`cache-hit-total`)** — full-session cumulative prompt cache hit rate percentage (`sum(cacheRead) / sum(input + cacheRead + cacheCreation)`), four-tier color-coded (`--` in gray when unavailable)
-- `23.` 📊 **Cumulative cache hit rate bar graph (`cache-hit-total-bar`)** — 10-block cumulative prompt cache hit rate bar (`[█████████░]`)
+- `16.` 🧠   **Context used percentage (`context-used`)** — percentage of context window consumed
+- `17.` 🧠   **Context used bar graph (`context-used-bar`)** — 10-block context consumed bar (`[█░░░░░░░░░]`)
+- `18.` 💰   **Exact token count (`token-count`)** — token usage in the current session
+- `19.` 💰   **Token count bar graph (`token-count-bar`)** — 10-block token consumed bar (`[█░░░░░░░░░]`)
+- `20.` 🎯   **Single-turn prompt cache hit rate (`cache-hit`)** — latest-turn prompt cache hit rate percentage (`cacheRead / (input + cacheRead + cacheCreation)`), four-tier color-coded (`--` in gray when unavailable)
+- `21.` 🎯   **Single-turn cache hit rate bar graph (`cache-hit-bar`)** — 10-block single-turn prompt cache hit rate bar (`[█████████░]`)
+- `22.` 📊   **Cumulative prompt cache hit rate (`cache-hit-total`)** — full-session cumulative prompt cache hit rate percentage (`sum(cacheRead) / sum(input + cacheRead + cacheCreation)`), four-tier color-coded (`--` in gray when unavailable)
+- `23.` 📊   **Cumulative cache hit rate bar graph (`cache-hit-total-bar`)** — 10-block cumulative prompt cache hit rate bar (`[█████████░]`)
 
 **4. Workspace & VCS (5 items)**
-- `24.` 📁 **Workspace short path (`project-path`)** — current workspace directory basename
-- `25.` 📍 **Workspace full path (`project-full-path`)** — absolute workspace directory path
-- `26.` 🔀 **Current Git branch (`git-branch`)** — active branch name
-- `27.` 🔍 **VCS uncommitted status (`vcs-dirty`)** — `uncommitted / no changes`
-- `28.` 🗃️ **VCS type (`vcs-type`)** — `git / jj / fig`
+- `24.` 📁   **Workspace short path (`project-path`)** — current workspace directory basename
+- `25.` 📍   **Workspace full path (`project-full-path`)** — absolute workspace directory path
+- `26.` 🔀   **Current Git branch (`git-branch`)** — active branch name
+- `27.` 🔍   **VCS uncommitted status (`vcs-dirty`)** — `uncommitted / no changes`
+- `28.` 🗃️   **VCS type (`vcs-type`)** — `git / jj / fig`
 
 **5. System Status & Background Tasks (13 items)**
-- `29.` 💾 **CLI RAM usage (`memory-usage`)** — RSS memory consumed by the `agy` process
-- `30.` 🚀 **Antigravity CLI version (`cli-version`)** — installed `agy` CLI version (`Agy CLI Version:` in text mode; auto-detected in both CLI and 2.0)
-- `31.` 💬 **Conversation ID (`conversation-id`)** — first 8 characters of conversation ID for debugging
-- `32.` 📝 **Conversation title (`conversation-title`)** — active session title (`Session:` in text mode; displays gray `None` when unset)
-- `33.` 🛡️ **Sandbox status (`sandbox-status`)** — `off / on (net) / on (no-net)`
-- `34.` 🔔 **Pending tool confirmation (`tool-confirmation`)** — whether a tool confirmation dialog is awaiting response
-- `35.` 📥 **Pending user inputs (`pending-input`)** — queued user inputs waiting to run
-- `36.` 🔄 **Running background tasks (`background-tasks`)** — active background task count
-- `37.` 👥 **Active subagents (`subagents`)** — running subagent count
-- `38.` 📄 **Total artifacts (`artifacts`)** — cumulative files/outputs produced in this session
-- `39.` 🧩 **Statusline version (`plugin-version`)** — displays installed `antigravity-cli-statusline` version only (`Statusline Version:` in text mode; does not trigger update checks or reminders)
-- `40.` 🆕 **Statusline update reminder (`plugin-update`)** — checks GitHub Releases once per interactive `agy` launch (skipping `agy -p`), auto-hides when up to date, and renders a 2-line update command at its configured position when behind
-- `41.` 💻 **Antigravity 2.0 App version (`app-version`)** — installed Antigravity 2.0 desktop app version (`Agy 2.0 Version:` in text mode; auto-detected in both CLI and 2.0)
+- `29.` 💾   **CLI RAM usage (`memory-usage`)** — RSS memory consumed by the `agy` process
+- `30.` 🚀   **Antigravity CLI version (`cli-version`)** — installed `agy` CLI version (`Agy CLI Version:` in text mode; auto-detected in both CLI and 2.0)
+- `31.` 💬   **Conversation ID (`conversation-id`)** — first 8 characters of conversation ID for debugging
+- `32.` 📝   **Conversation title (`conversation-title`)** — active session title (`Session:` in text mode; displays gray `None` when unset)
+- `33.` 🛡️   **Sandbox status (`sandbox-status`)** — `off / on`
+- `34.` 🔔   **Pending tool confirmation (`tool-confirmation`)** — whether a tool confirmation dialog is awaiting response
+- `35.` 📥   **Pending user inputs (`pending-input`)** — queued user inputs waiting to run
+- `36.` 🔄   **Running background tasks (`background-tasks`)** — active background task count
+- `37.` 👥   **Active subagents (`subagents`)** — running subagent count
+- `38.` 📄   **Total artifacts (`artifacts`)** — cumulative files/outputs produced in this session
+- `39.` 🧩   **Statusline version (`plugin-version`)** — displays installed `antigravity-cli-statusline` version only (`Statusline Version:` in text mode; does not trigger update checks or reminders)
+- `40.` 🆕   **Statusline update reminder (`plugin-update`)** — checks GitHub Releases once per interactive `agy` launch (skipping `agy -p`), auto-hides when up to date, and renders a 2-line update command at its configured position when behind
+- `41.` 💻   **Antigravity 2.0 App version (`app-version`)** — installed Antigravity 2.0 desktop app version (`Agy 2.0 Version:` in text mode; auto-detected in both CLI and 2.0)
 
 ### Sorting Rules & Style Configuration
 
@@ -225,10 +225,10 @@ In Step 4 of the CLI wizard (or via the order import/export box in Antigravity 2
 
 #### Output Preview (Mixed Mode)
 
-4 logical groups across 9 content lines separated by blank lines (the 6 `nf:` items render Nerd Font glyphs—shown as placeholder boxes in browsers without a Nerd Font, or as built-in inline SVGs in Antigravity 2.0; when up to date, `e:plugin-update` hides automatically and trims the trailing blank lines):
+4 logical groups across 9 content lines combining **Text (`text`)**, **Emoji (`emoji`)**, and **Nerd Font (`nf`)** styles separated by blank lines (the 6 `nf:` items render Nerd Font glyphs—shown as placeholder boxes in browsers without a Nerd Font; view the animated SVG demo above or the Antigravity 2.0 panel for built-in inline vector SVGs; when up to date, `e:plugin-update` hides automatically and trims the trailing blank lines):
 
 ```text
-  Orchestrator (Neon) │ Orchestrator: Pending │ 📧 anandydy529@gmail.com │ 💎 Google AI Pro │ 🛡️ on (no-net)
+  Orchestrator (Neon) │ Orchestrator: Pending │ 📧 anandydy529@gmail.com │ 💎 Google AI Pro │ 🛡️ on
 Profile: Default │ Agent: idle │ Subagents: 0 │ Outputs: 0 │ Queue: 0 │ BG: 0 │ Awaiting You: none
 
   0.0% [░░░░░░░░░░] │   0 / 512.0k [░░░░░░░░░░] │   -- [░░░░░░░░░░] │   -- [░░░░░░░░░░]
@@ -239,17 +239,37 @@ VCS Status: no changes │ VCS: git │ 🔀 main
 📁 antigravity-cli-statusline │ Project Path: /Users/andyawd/Project/antigravity-cli-statusline
 
 ⚙️ Auto │ 💬 Unknown │ Session: None
-  321MB │ Agy CLI Version: v1.6.4 │ Agy 2.0 Version: v2.43.1 │ Statusline Version: v2.4.0
+  321MB │ Agy CLI Version: v1.6.4 │ Agy 2.0 Version: v2.43.1 │ Statusline Version: v2.4.2
+```
+
+#### Style Comparison Preview (Emoji vs. Nerd Font)
+
+Side-by-side output for the same representative indicators using pure `emoji` vs. pure `nf` style (Nerd Font glyphs require a Nerd Font in terminals/browsers; see the SVG demo above for vector rendering):
+
+**Emoji (`emoji`)**
+
+```text
+🤖 Orchestrator (Neon) │ 🪄 Pending │ 📧 anandydy529@gmail.com │ 💎 Google AI Pro │ 🛡️ on
+🧠 0.0% [░░░░░░░░░░] │ 💰 0 / 512.0k [░░░░░░░░░░] │ 🔋 41% [████░░░░░░]
+🔀 main │ 📁 antigravity-cli-statusline │ 💾 321MB │ 🧩 v2.4.2
+```
+
+**Nerd Font (`nf`)**
+
+```text
+  Orchestrator (Neon) │   Pending │   anandydy529@gmail.com │   Google AI Pro │   on
+  0.0% [░░░░░░░░░░] │   0 / 512.0k [░░░░░░░░░░] │   41% [████░░░░░░]
+  main │   antigravity-cli-statusline │   321MB │   v2.4.2
 ```
 
 When a newer GitHub Release is available, `e:plugin-update` appends two standalone notice lines after the blank line (the warning disappears automatically after running `agy plugin install` in your terminal; sync outdated CLI hooks via **Sync to 2.0 + CLI** in Antigravity 2.0 or `/antigravity-cli-statusline:agy-cli-statusline` in CLI, or inspect status with `node skills/agy-cli-statusline/scripts/diagnose-statusline.mjs`):
 
 ```text
-🆕 v2.3.1 → v2.4.0
+🆕 v2.4.1 → v2.4.2
 agy plugin install https://github.com/AndyAWD/antigravity-cli-statusline
 ```
 
-*(In Text style `40` / `plugin-update`, the first line renders as `⚠️ Statusline update available (current v2.3.1 → latest v2.4.0). Run to update:`.)*
+*(In Text style `40` / `plugin-update`, the first line renders as `⚠️ Statusline update available (current v2.4.1 → latest v2.4.2). Run to update:`; in Nerd Font style `nf40` / `nf:plugin-update`, it renders as `  v2.4.1 → v2.4.2`.)*
 
 ## Contributing
 

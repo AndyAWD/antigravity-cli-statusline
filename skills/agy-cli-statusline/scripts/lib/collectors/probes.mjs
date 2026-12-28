@@ -591,15 +591,9 @@ export async function extractMetricsAsync(meta, lang, fallbackModel, cache, cach
   const vcsType = meta?.vcs?.type || 'git';
 
   const sandboxEnabled = !!meta?.sandbox?.enabled;
-  const sandboxAllowNet = !!meta?.sandbox?.allow_network;
-  let sandboxStatusVal;
-  if (!sandboxEnabled) {
-    sandboxStatusVal = normLang === 'zh-tw' ? '關閉' : (normLang === 'zh-cn' ? '关闭' : (normLang === 'jp' ? 'オフ' : 'off'));
-  } else if (sandboxAllowNet) {
-    sandboxStatusVal = normLang === 'zh-tw' ? '啟用（聯網）' : (normLang === 'zh-cn' ? '启用（联网）' : (normLang === 'jp' ? 'オン（ネット）' : 'on (net)'));
-  } else {
-    sandboxStatusVal = normLang === 'zh-tw' ? '啟用（離線）' : (normLang === 'zh-cn' ? '启用（离线）' : (normLang === 'jp' ? 'オン（オフライン）' : 'on (no-net)'));
-  }
+  const sandboxStatusVal = sandboxEnabled
+    ? (normLang === 'zh-tw' ? '啟用' : (normLang === 'zh-cn' ? '启用' : (normLang === 'jp' ? 'オン' : 'on')))
+    : (normLang === 'zh-tw' ? '關閉' : (normLang === 'zh-cn' ? '关闭' : (normLang === 'jp' ? 'オフ' : 'off')));
 
   let agentProfileName = 'Default';
   if (typeof meta?.agent === 'string') agentProfileName = meta.agent;
@@ -652,7 +646,7 @@ export async function extractMetricsAsync(meta, lang, fallbackModel, cache, cach
     countdownVal, gitBranch, projectName, projectFullPath, planTier, accountEmail,
     agentState, toolConfirmPending, pendingInputCount, backgroundTasksCount, subagentsCount,
     artifactsCount, vcsDirtyFlag, vcsDirtyGlyph, vcsDirtyLabel, vcsType, sandboxEnabled,
-    sandboxAllowNet, sandboxStatusVal, cliVersion, appVersion, pluginVersion, conversationIdShort, conversationTitle, agentProfileName,
+    sandboxStatusVal, cliVersion, appVersion, pluginVersion, conversationIdShort, conversationTitle, agentProfileName,
     weeklyQuotaColor, weeklyQuotaVal, weeklyCountdownVal, mode,
     quotaResetTimeVal, weeklyResetTimeVal, quotaBarVal, weeklyQuotaBarVal, contextBarVal, tokenBarVal,
     cacheHitRatePct, cacheHitRateColor, cacheHitRateVal, cacheHitRateBarVal,

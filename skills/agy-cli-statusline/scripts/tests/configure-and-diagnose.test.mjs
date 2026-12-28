@@ -762,11 +762,14 @@ async function testCase9LabelStyleConfig() {
     const cliSettings2 = JSON.parse(fs.readFileSync(cliSettingsPath, 'utf8'));
     assert.strictEqual(cliSettings2.ui.footer.labelStyle, 'text', 'CLI 設定檔必須更新為 labelStyle: "text"');
 
-    // 2b. 傳入 Nerd Font 圖示選項切換為 nf
+    // 2b. 傳入實際 questions.json 的 Nerd Font 圖示選項（含 \uEE0D 範例）切換為 nf
     const argsNf = [
       '--lang', 'zh-tw',
-      '--style', 'Nerd Font 圖示（需終端支援 Nerd Font）（nf）',
-      '--selected', selected,
+      '--style', questionsData['zh-tw'].style_options[2],
+      '--selected', JSON.stringify([
+        "🤖 \uEE0D  目前使用的人工智慧模型名稱（model-name）",
+        "🔋 \uF240  帳號五小時可用額度百分比（quota）"
+      ]),
       '--order', '1,2',
       '--workspace', sandbox
     ];
@@ -774,6 +777,7 @@ async function testCase9LabelStyleConfig() {
     assert.strictEqual(resNf.code, 0, '傳入 --style nf 選項時配置腳本必須成功執行');
     const cliSettingsNf = JSON.parse(fs.readFileSync(cliSettingsPath, 'utf8'));
     assert.strictEqual(cliSettingsNf.ui.footer.labelStyle, 'nf', 'CLI 設定檔必須更新為 labelStyle: "nf"');
+    assert.deepStrictEqual(cliSettingsNf.ui.footer.items, ['model-name', 'quota']);
 
     // 3. 若未提供 --style，且原先無 labelStyle 時，預設回退為 text
     const sandbox2 = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-test-case9-default-'));

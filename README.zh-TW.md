@@ -141,60 +141,60 @@ antigravity-cli-statusline/
 
 ## 指標、排序與換行
 
-### 可顯示的指標（1–39）
+### 可顯示的指標（1–41）
 
-以下編號對應技能步驟 3 問卷（`resources/questions.json`）中五大分類分頁選項序號（從 1 起算），以及各指標在 `emoji` 模式下對應的繪圖符號：
+以下編號對應技能步驟 3 問卷（`resources/questions.json`）中五大分類分頁選項序號（從 1 起算），以及各指標並列對應的繪圖符號（`emoji`）與 Nerd Font（`nf`）圖示前綴（未安裝 Nerd Font 字型的瀏覽器可能會將 NF 字元顯示為方塊，實際向量圖示請參閱頁首動態 SVG 展示圖或 Antigravity 2.0 面板）：
 
 **1. 模型與代理（5 項）**
-- `1.` 🤖 **目前使用的人工智慧模型名稱（`model-name`）**：即時顯示對話正在使用的模型（於 Orchestrator 模式下顯示外層包裝模型名稱，如 `Orchestrator (Neon)`）
-- `2.` 🪪 **使用中代理（`agent-profile`）**：目前載入的 Agent Profile 名稱
-- `3.` ⚡ **代理當前狀態（`agent-state`）**：`閒置 / 思考中 / 執行中 / 呼叫工具 / 初始化`
-- `4.` ⚙️ **目前運行模式（`mode`）**：`default / code-only / plan / interactive / accept-edits`
-- `5.` 🪄 **協調器當前實際執行的底層模型（`active-model`）**：使用 Orchestrator 時即時顯示實際執行的底層模型與角色分工（文字樣式為 `規劃者:`／`執行者:`，繪圖符號為 `🪄 規劃者 →`／`🪄 執行者 →`；尚未路由前顯示 `協調器: 待命`）；非 Orchestrator 模式一律以紅色顯示 `關閉`
+- `1.` 🤖   **目前使用的人工智慧模型名稱（`model-name`）**：即時顯示對話正在使用的模型（於 Orchestrator 模式下顯示外層包裝模型名稱，如 `Orchestrator (Neon)`）
+- `2.` 🪪   **使用中代理（`agent-profile`）**：目前載入的 Agent Profile 名稱
+- `3.` ⚡   **代理當前狀態（`agent-state`）**：`閒置 / 思考中 / 執行中 / 呼叫工具 / 初始化`
+- `4.` ⚙️   **目前運行模式（`mode`）**：`default / code-only / plan / interactive / accept-edits`
+- `5.` 🪄   **協調器當前實際執行的底層模型（`active-model`）**：使用 Orchestrator 時即時顯示實際執行的底層模型與角色分工（文字樣式為 `規劃者:`／`執行者:`，繪圖符號為 `🪄 規劃者 →`／`🪄 執行者 →`，Nerd Font 為 `  規劃者 →`／`  執行者 →`；尚未路由前顯示 `協調器: 待命`）；非 Orchestrator 模式一律以紅色顯示 `關閉`
 
 **2. 額度、計費與帳號（10 項）**
-- `6.` 🔋 **帳號五小時可用額度百分比（`quota`）**：五小時應用程式介面可用額度百分比，搭配四階配色
-- `7.` 🔋 **五小時可用額度長條圖（`quota-bar`）**：10 格五小時可用額度長條圖（`[████████░░]`）
-- `8.` ⏳ **帳號五小時額度重置時間倒數（`quota-reset-countdown`）**：距離五小時額度重置的剩餘時間
-- `9.` 🕒 **五小時重置時間（`quota-reset-time`）**：本機時區絕對重置時間（預設同日 `HH:mm`、跨日 `yyyy/MM/dd HH:mm`）
-- `10.` 📅 **帳號每週可用額度百分比（`quota-weekly`）**：每週應用程式介面可用額度百分比，搭配四階配色
-- `11.` 📅 **每週可用額度長條圖（`quota-weekly-bar`）**：10 格每週可用額度長條圖（`[███████░░░]`）
-- `12.` ⏲️ **帳號每週額度重置時間倒數（`quota-weekly-countdown`）**：距離每週額度重置的剩餘時間
-- `13.` 🗓️ **每週重置時間（`quota-weekly-reset-time`）**：每週額度重置的本機絕對時間（如 `2026/10/18 16:00`）
-- `14.` 💎 **目前訂閱方案等級（`plan-tier`）**：目前帳號的訂閱等級
-- `15.` 📧 **帳號電子郵件（`account-email`）**：目前登入的帳號信箱
+- `6.` 🔋   **帳號五小時可用額度百分比（`quota`）**：五小時應用程式介面可用額度百分比，搭配四階配色
+- `7.` 🔋   **五小時可用額度長條圖（`quota-bar`）**：10 格五小時可用額度長條圖（`[████████░░]`）
+- `8.` ⏳   **帳號五小時額度重置時間倒數（`quota-reset-countdown`）**：距離五小時額度重置的剩餘時間
+- `9.` 🕒   **五小時重置時間（`quota-reset-time`）**：本機時區絕對重置時間（預設同日 `HH:mm`、跨日 `yyyy/MM/dd HH:mm`）
+- `10.` 📅   **帳號每週可用額度百分比（`quota-weekly`）**：每週應用程式介面可用額度百分比，搭配四階配色
+- `11.` 📅   **每週可用額度長條圖（`quota-weekly-bar`）**：10 格每週可用額度長條圖（`[███████░░░]`）
+- `12.` ⏲️   **帳號每週額度重置時間倒數（`quota-weekly-countdown`）**：距離每週額度重置的剩餘時間
+- `13.` 🗓️   **每週重置時間（`quota-weekly-reset-time`）**：每週額度重置的本機絕對時間（如 `2026/10/18 16:00`）
+- `14.` 💎   **目前訂閱方案等級（`plan-tier`）**：目前帳號的訂閱等級
+- `15.` 📧   **帳號電子郵件（`account-email`）**：目前登入的帳號信箱
 
 **3. 脈絡與權杖（8 項）**
-- `16.` 🧠 **目前對話已消耗的脈絡用量比例（`context-used`）**：脈絡視窗已消耗百分比
-- `17.` 🧠 **脈絡用量長條圖（`context-used-bar`）**：10 格脈絡消耗長條圖（`[█░░░░░░░░░]`）
-- `18.` 💰 **目前工作階段（Session）消耗的精確權杖數量（`token-count`）**：目前對話累計權杖數
-- `19.` 💰 **權杖數長條圖（`token-count-bar`）**：10 格權杖消耗長條圖（`[█░░░░░░░░░]`）
-- `20.` 🎯 **單輪提示快取命中率（`cache-hit`）**：最新一輪提示快取命中率百分比（`cacheRead / (input + cacheRead + cacheCreation)`），搭配四階配色（無資料時灰色顯示 `--`）
-- `21.` 🎯 **單輪快取命中長條圖（`cache-hit-bar`）**：10 格單輪快取命中率長條圖（`[█████████░]`）
-- `22.` 📊 **全對話累計提示快取命中率（`cache-hit-total`）**：全對話累計提示快取命中率百分比（`sum(cacheRead) / sum(input + cacheRead + cacheCreation)`），搭配四階配色（無資料時灰色顯示 `--`）
-- `23.` 📊 **累計快取命中長條圖（`cache-hit-total-bar`）**：10 格累計快取命中率長條圖（`[█████████░]`）
+- `16.` 🧠   **目前對話已消耗的脈絡用量比例（`context-used`）**：脈絡視窗已消耗百分比
+- `17.` 🧠   **脈絡用量長條圖（`context-used-bar`）**：10 格脈絡消耗長條圖（`[█░░░░░░░░░]`）
+- `18.` 💰   **目前工作階段（Session）消耗的精確權杖數量（`token-count`）**：目前對話累計權杖數
+- `19.` 💰   **權杖數長條圖（`token-count-bar`）**：10 格權杖消耗長條圖（`[█░░░░░░░░░]`）
+- `20.` 🎯   **單輪提示快取命中率（`cache-hit`）**：最新一輪提示快取命中率百分比（`cacheRead / (input + cacheRead + cacheCreation)`），搭配四階配色（無資料時灰色顯示 `--`）
+- `21.` 🎯   **單輪快取命中長條圖（`cache-hit-bar`）**：10 格單輪快取命中率長條圖（`[█████████░]`）
+- `22.` 📊   **全對話累計提示快取命中率（`cache-hit-total`）**：全對話累計提示快取命中率百分比（`sum(cacheRead) / sum(input + cacheRead + cacheCreation)`），搭配四階配色（無資料時灰色顯示 `--`）
+- `23.` 📊   **累計快取命中長條圖（`cache-hit-total-bar`）**：10 格累計快取命中率長條圖（`[█████████░]`）
 
 **4. 工作區與版本控制（5 項）**
-- `24.` 📁 **目前工作區專案短路徑（`project-path`）**：工作區資料夾名稱
-- `25.` 📍 **目前工作區專案完整路徑（`project-full-path`）**：工作區絕對路徑
-- `26.` 🔀 **目前工作區專案的 Git 分支（`git-branch`）**：目前所在的 Git 分支名稱
-- `27.` 🔍 **工作區是否有未提交變更（`vcs-dirty`）**：`未提交 / 無變更`
-- `28.` 🗃️ **版本控制類型（`vcs-type`）**：`git / jj / fig`
+- `24.` 📁   **目前工作區專案短路徑（`project-path`）**：工作區資料夾名稱
+- `25.` 📍   **目前工作區專案完整路徑（`project-full-path`）**：工作區絕對路徑
+- `26.` 🔀   **目前工作區專案的 Git 分支（`git-branch`）**：目前所在的 Git 分支名稱
+- `27.` 🔍   **工作區是否有未提交變更（`vcs-dirty`）**：`未提交 / 無變更`
+- `28.` 🗃️   **版本控制類型（`vcs-type`）**：`git / jj / fig`
 
 **5. 系統狀態與背景任務（13 項）**
-- `29.` 💾 **命令列介面行程所消耗的隨機存取記憶體量（`memory-usage`）**：`agy` 行程佔用的記憶體大小
-- `30.` 🚀 **Antigravity 命令列介面版本號（`cli-version`）**：已安裝的 `agy` 命令列介面版本（文字模式標籤為 `Agy CLI 版本:`；於 CLI 與 2.0 皆會自動偵測顯示）
-- `31.` 💬 **目前對話識別碼前 8 碼（`conversation-id`）**：供除錯定位使用
-- `32.` 📝 **目前對話標題（`conversation-title`）**：目前對話的自動生成或自訂標題（文字模式標籤為 `對話標題:`；尚未命名時顯示灰色 `無`）
-- `33.` 🛡️ **沙盒模式狀態（`sandbox-status`）**：`off / on (net) / on (no-net)`
-- `34.` 🔔 **是否有等你回應的工具確認對話方塊（`tool-confirmation`）**：提示是否有工具正在等待使用者確認
-- `35.` 📥 **佇列中待處理的使用者輸入數（`pending-input`）**：排隊等待執行的輸入數量
-- `36.` 🔄 **進行中的背景任務數（`background-tasks`）**：執行中的背景行程數量
-- `37.` 👥 **活躍子代理數（`subagents`）**：運行中的子代理數量
-- `38.` 📄 **本次對話人工智慧累計產出的檔案數量（`artifacts`）**：本次對話產出的 Artifacts 數量
-- `39.` 🧩 **狀態列版本號（`plugin-version`）**：僅顯示已安裝的 `antigravity-cli-statusline` 版本號（文字模式標籤為 `狀態列版本:`；不觸發更新檢查或提醒）
-- `40.` 🆕 **狀態列新版本更新提醒（`plugin-update`）**：於每次開啟互動式 `agy` 時檢查一次 GitHub Releases（略過 `agy -p`），無更新自動隱藏，有新版時於排定位置顯示兩行更新提醒
-- `41.` 💻 **Antigravity 2.0 應用程式版本號（`app-version`）**：已安裝的 Antigravity 2.0 桌面應用程式版本號（文字模式標籤為 `Agy 2.0 版本:`；於 CLI 與 2.0 皆會自動偵測顯示）
+- `29.` 💾   **命令列介面行程所消耗的隨機存取記憶體量（`memory-usage`）**：`agy` 行程佔用的記憶體大小
+- `30.` 🚀   **Antigravity 命令列介面版本號（`cli-version`）**：已安裝的 `agy` 命令列介面版本（文字模式標籤為 `Agy CLI 版本:`；於 CLI 與 2.0 皆會自動偵測顯示）
+- `31.` 💬   **目前對話識別碼前 8 碼（`conversation-id`）**：供除錯定位使用
+- `32.` 📝   **目前對話標題（`conversation-title`）**：目前對話的自動生成或自訂標題（文字模式標籤為 `對話標題:`；尚未命名時顯示灰色 `無`）
+- `33.` 🛡️   **沙盒模式狀態（`sandbox-status`）**：`關閉 / 啟用`
+- `34.` 🔔   **是否有等你回應的工具確認對話方塊（`tool-confirmation`）**：提示是否有工具正在等待使用者確認
+- `35.` 📥   **佇列中待處理的使用者輸入數（`pending-input`）**：排隊等待執行的輸入數量
+- `36.` 🔄   **進行中的背景任務數（`background-tasks`）**：執行中的背景行程數量
+- `37.` 👥   **活躍子代理數（`subagents`）**：運行中的子代理數量
+- `38.` 📄   **本次對話人工智慧累計產出的檔案數量（`artifacts`）**：本次對話產出的 Artifacts 數量
+- `39.` 🧩   **狀態列版本號（`plugin-version`）**：僅顯示已安裝的 `antigravity-cli-statusline` 版本號（文字模式標籤為 `狀態列版本:`；不觸發更新檢查或提醒）
+- `40.` 🆕   **狀態列新版本更新提醒（`plugin-update`）**：於每次開啟互動式 `agy` 時檢查一次 GitHub Releases（略過 `agy -p`），無更新自動隱藏，有新版時於排定位置顯示兩行更新提醒
+- `41.` 💻   **Antigravity 2.0 應用程式版本號（`app-version`）**：已安裝的 Antigravity 2.0 桌面應用程式版本號（文字模式標籤為 `Agy 2.0 版本:`；於 CLI 與 2.0 皆會自動偵測顯示）
 
 ### 排序規則與樣式設定
 
@@ -225,10 +225,10 @@ antigravity-cli-statusline/
 
 #### 效果預覽（混搭模式）
 
-包含四大邏輯分區、共 9 行資訊並搭配空白分隔行（6 項 `nf:` 指標會輸出 Nerd Font 圖示字元，未安裝 Nerd Font 的瀏覽器可能顯示方塊，於 Nerd Font 終端機或 Antigravity 2.0 面板會正常顯示圖示；版本已是最新時，`e:plugin-update` 會自動隱藏並修剪尾端空行）：
+包含四大邏輯分區、共 9 行資訊並搭配空白分隔行，同時混合**文字（`text`）**、**繪圖符號（`emoji`）**與 **Nerd Font（`nf`）**三種風格（6 項 `nf:` 指標會輸出 Nerd Font 圖示字元，未安裝 Nerd Font 的瀏覽器可能顯示方塊；無字型瀏覽器可參閱頁首內嵌向量 SVG 展示圖或 Antigravity 2.0 面板；版本已是最新時，`e:plugin-update` 會自動隱藏並修剪尾端空行）：
 
 ```text
-  Orchestrator (Neon) │ 協調器: 待命 │ 📧 anandydy529@gmail.com │ 💎 Google AI Pro │ 🛡️ 啟用（離線）
+  Orchestrator (Neon) │ 協調器: 待命 │ 📧 anandydy529@gmail.com │ 💎 Google AI Pro │ 🛡️ 啟用
 代理角色: Default │ 代理狀態: 閒置 │ 子代理: 0 │ 產出檔案: 0 │ 待處理輸入: 0 │ 背景任務: 0 │ 工具待確認: 無
 
   0.0% [░░░░░░░░░░] │   0 / 512.0k [░░░░░░░░░░] │   -- [░░░░░░░░░░] │   -- [░░░░░░░░░░]
@@ -239,17 +239,37 @@ antigravity-cli-statusline/
 📁 antigravity-cli-statusline │ 完整路徑: /Users/andyawd/Project/antigravity-cli-statusline
 
 ⚙️ Auto │ 💬 未知 │ 對話標題: 無
-  321MB │ Agy CLI 版本: v1.6.4 │ Agy 2.0 版本: v2.43.1 │ 狀態列版本: v2.4.0
+  321MB │ Agy CLI 版本: v1.6.4 │ Agy 2.0 版本: v2.43.1 │ 狀態列版本: v2.4.2
+```
+
+#### 雙圖示風格對照預覽（Emoji vs. Nerd Font）
+
+以下以同一組代表性指標分別展示純 `emoji` 與純 `nf` 樣式的輸出（Nerd Font 字元需終端或瀏覽器安裝 Nerd Font 字型，向量渲染效果請參考頁首動態 SVG 展示圖）：
+
+**繪圖符號（`emoji`）**
+
+```text
+🤖 Orchestrator (Neon) │ 🪄 待命 │ 📧 anandydy529@gmail.com │ 💎 Google AI Pro │ 🛡️ 啟用
+🧠 0.0% [░░░░░░░░░░] │ 💰 0 / 512.0k [░░░░░░░░░░] │ 🔋 41% [████░░░░░░]
+🔀 main │ 📁 antigravity-cli-statusline │ 💾 321MB │ 🧩 v2.4.2
+```
+
+**Nerd Font（`nf`）**
+
+```text
+  Orchestrator (Neon) │   待命 │   anandydy529@gmail.com │   Google AI Pro │   啟用
+  0.0% [░░░░░░░░░░] │   0 / 512.0k [░░░░░░░░░░] │   41% [████░░░░░░]
+  main │   antigravity-cli-statusline │   321MB │   v2.4.2
 ```
 
 當啟用 `plugin-update`（`#40`）且偵測到較新的 GitHub Release 時，會於設定的位置獨立顯示兩行更新提醒（在終端機執行 `agy plugin install` 後版本即追平並自動消除提醒；如需同步過舊的 CLI 掛鉤腳本，可在 Antigravity 2.0 點選「同步套用至 2.0 ＋ CLI」或於 CLI 重跑 `/antigravity-cli-statusline:agy-cli-statusline`，亦可執行 `node skills/agy-cli-statusline/scripts/diagnose-statusline.mjs` 檢查版號差異）：
 
 ```text
-⚠️ 狀態列有新版本可用（目前 v2.3.1 → 最新 v2.4.0），請執行以下指令更新：
+⚠️ 狀態列有新版本可用（目前 v2.4.1 → 最新 v2.4.2），請執行以下指令更新：
 agy plugin install https://github.com/AndyAWD/antigravity-cli-statusline
 ```
 
-採用繪圖符號樣式（`e40` / `e:plugin-update`）時，第一行會精簡顯示為 `🆕 v2.3.1 → v2.4.0` 並搭配第二行獨立更新指令；若版本已是最新則自動隱藏並修剪頭尾純空白行。
+採用繪圖符號樣式（`e40` / `e:plugin-update`）時，第一行會精簡顯示為 `🆕 v2.4.1 → v2.4.2`，Nerd Font 樣式（`nf40` / `nf:plugin-update`）則顯示為 `  v2.4.1 → v2.4.2`，並搭配第二行獨立更新指令；若版本已是最新則自動隱藏並修剪頭尾純空白行。
 
 ## 貢獻指南
 

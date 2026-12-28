@@ -8,6 +8,7 @@ import {
   preprocessAdjacentItems,
   renderBarGraph
 } from './statusline-quota.mjs';
+import { NF_ICON_SPECS } from '../../../src/app/nf-icons.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -47,8 +48,36 @@ function generateLogoSvg(startX = 44, startY = 48, bw = 6, bh = 6, step = 7) {
 }
 
 // =============================================================================
-// 2. ANSI to SVG tspan Converter
+// 2. Display Width, Inline Nerd Font Vector SVG & ANSI Row Converter
 // =============================================================================
+const CELL_W = 7.55;
+const WIDE_SYMBOL_SET = new Set([
+  '⚡', '⏱', '⚙', '⏰', '✨', '🤖', '🔀', '🪪', '🔍', '🗃', '💾',
+  '⏳', '⏲', '🗓', '🪄', '📄', '🔔', '📥', '🔄', '👥', '🧩', '🆕', '💻', '🛡'
+]);
+
+function charWidth(ch) {
+  const cp = ch.codePointAt(0);
+  if (ch === '\ufe0f' || ch === '\ufe0e') return 0;
+  if (cp >= 0x2500 && cp <= 0x257f) return 1;
+  if (cp >= 0x2190 && cp <= 0x21ff) return 1;
+  if (cp > 0x1f000 && cp < 0x1faff) return 2;
+  if (WIDE_SYMBOL_SET.has(ch)) return 2;
+  if ((cp >= 0x4e00 && cp <= 0x9fff) || (cp >= 0x3400 && cp <= 0x4dbf) || (cp >= 0x3040 && cp <= 0x30ff) || (cp >= 0xff01 && cp <= 0xff60)) return 2;
+  return 1;
+}
+
+function strWidth(str) {
+  let w = 0;
+  for (const ch of str) w += charWidth(ch);
+  return w;
+}
+
+function padDisplayWidth(str, targetWidth) {
+  const diff = targetWidth - strWidth(str);
+  return diff > 0 ? str + ' '.repeat(diff) : str;
+}
+
 function escapeXml(str) {
   return str
     .replace(/&/g, '&amp;')
@@ -58,21 +87,74 @@ function escapeXml(str) {
     .replace(/'/g, '&apos;');
 }
 
-function ansiToTspans(ansiLine) {
+function renderNfVectorSvg(glyph, x, y, color, size = 13) {
+  const primitives = NF_ICON_SPECS[glyph];
+  if (!primitives) return '';
+  const body = primitives.map(([tag, attrs]) => {
+    const attrStr = Object.entries(attrs)
+      .map(([k, v]) => {
+        const resolved = (k === 'fill' && v === 'currentColor') ? color : v;
+        return `${k}="${escapeXml(String(resolved))}"`;
+      })
+      .join(' ');
+    return `<${tag} ${attrStr}/>`;
+  }).join('');
+  return `<svg class="nf-icon" x="${x}" y="${y}" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="${escapeXml(color)}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${body}</svg>`;
+}
+
+function renderAnsiRowToSvg(ansiLine, y) {
   const regex = /\x1b\[([0-9;]+)m/g;
   let lastIndex = 0;
   let currentColor = '#c9d1d9';
   let isBold = false;
+  let col = 0;
+  let pendingCollapseAfterNf = false;
   const tspans = [];
+  const icons = [];
+
+  function appendSegment(rawText) {
+    if (!rawText) return;
+    const chars = Array.from(rawText);
+    let startIdx = 0;
+    if (pendingCollapseAfterNf && chars.length > 0) {
+      if (chars[0] === ' ' && chars[1] === ' ') {
+        startIdx = 1;
+      }
+      pendingCollapseAfterNf = false;
+    }
+    let buf = '';
+    for (let i = startIdx; i < chars.length; i++) {
+      const ch = chars[i];
+      if (NF_ICON_SPECS[ch]) {
+        const hasTwoSpaces = chars[i + 1] === ' ' && chars[i + 2] === ' ';
+        icons.push({
+          glyph: ch,
+          x: +(24 + col * CELL_W).toFixed(1),
+          y: +(y - 10.5).toFixed(1),
+          color: currentColor
+        });
+        if (hasTwoSpaces) {
+          buf += '   ';
+          col += 3;
+          i += 2;
+        } else {
+          buf += '  ';
+          col += 2;
+          pendingCollapseAfterNf = true;
+        }
+      } else {
+        buf += ch;
+        col += charWidth(ch);
+      }
+    }
+    if (!buf) return;
+    const boldAttr = isBold ? ' font-weight="700"' : '';
+    tspans.push(`<tspan fill="${currentColor}"${boldAttr}>${escapeXml(buf)}</tspan>`);
+  }
 
   let match;
   while ((match = regex.exec(ansiLine)) !== null) {
-    const rawText = ansiLine.substring(lastIndex, match.index);
-    if (rawText) {
-      const escaped = escapeXml(rawText);
-      const boldAttr = isBold ? ' font-weight="700"' : '';
-      tspans.push(`<tspan fill="${currentColor}"${boldAttr}>${escaped}</tspan>`);
-    }
+    appendSegment(ansiLine.substring(lastIndex, match.index));
     const code = match[1];
     if (code === '0') {
       currentColor = '#c9d1d9';
@@ -87,13 +169,29 @@ function ansiToTspans(ansiLine) {
     }
     lastIndex = regex.lastIndex;
   }
-  const remaining = ansiLine.substring(lastIndex);
-  if (remaining) {
-    const escaped = escapeXml(remaining);
-    const boldAttr = isBold ? ' font-weight="700"' : '';
-    tspans.push(`<tspan fill="${currentColor}"${boldAttr}>${escaped}</tspan>`);
-  }
-  return tspans.join('');
+  appendSegment(ansiLine.substring(lastIndex));
+
+  const iconXml = icons.map(ic => `\n  ${renderNfVectorSvg(ic.glyph, ic.x, ic.y, ic.color, 13)}`).join('');
+  return `  <text x="24" y="${y}">${tspans.join('')}</text>${iconXml}`;
+}
+
+const FRAME6_COL_NF_X = [100, 326.5, 553];
+function buildFrame6TableRows(rowsSpec) {
+  const ys = [192, 210, 228, 246];
+  return rowsSpec.map((cols, rIdx) => {
+    const y = ys[rIdx];
+    const iconY = +(y - 10.5).toFixed(1);
+    const colParts = cols.map((c) => {
+      const numStr = String(c.num).padStart(2, ' ');
+      const cell = padDisplayWidth(` ${c.emoji}    ${c.label}`, 24);
+      return `│ <tspan fill="#57caff" font-weight="700">${numStr}</tspan> │${cell}`;
+    });
+    const textLine = `  <text x="24" y="${y}" fill="#c9d1d9">${colParts.join('')}│</text>`;
+    const iconsXml = cols.map((c, cIdx) =>
+      `\n  ${renderNfVectorSvg(c.nf, FRAME6_COL_NF_X[cIdx], iconY, '#c9d1d9', 12.5)}`
+    ).join('');
+    return textLine + iconsXml;
+  }).join('\n');
 }
 
 // =============================================================================
@@ -104,8 +202,8 @@ function ansiToTspans(ansiLine) {
 // quota,quota-bar,quota-reset-countdown,quota-reset-time,n,
 // quota-weekly,quota-weekly-bar,quota-weekly-countdown,quota-weekly-reset-time,n,n,
 // vcs-dirty,vcs-type,e:git-branch,n,
-// e:project-path,project-full-path,n,
-// e:mode,e:conversation-id,e:memory-usage,cli-version,app-version,plugin-version,plugin-update]
+// e:project-path,project-full-path,e:mode,n,
+// e:conversation-id,nf:memory-usage,cli-version,app-version,plugin-version,plugin-update]
 // =============================================================================
 const USER_SORTED_ITEMS = [
   'model-name', 'account-email', 'plan-tier', 'sandbox-status', 'n',
@@ -114,21 +212,25 @@ const USER_SORTED_ITEMS = [
   'quota', 'quota-bar', 'quota-reset-countdown', 'quota-reset-time', 'n',
   'quota-weekly', 'quota-weekly-bar', 'quota-weekly-countdown', 'quota-weekly-reset-time', 'n', 'n',
   'vcs-dirty', 'vcs-type', 'git-branch', 'n',
-  'project-path', 'project-full-path', 'n',
-  'mode', 'conversation-id', 'memory-usage', 'cli-version', 'app-version', 'plugin-version', 'plugin-update'
+  'project-path', 'project-full-path', 'mode', 'n',
+  'conversation-id', 'memory-usage', 'cli-version', 'app-version', 'plugin-version', 'plugin-update'
 ];
 
 const USER_ITEM_STYLES = {
-  'model-name': 'emoji',
+  'model-name': 'nf',
   'account-email': 'emoji',
   'plan-tier': 'emoji',
   'sandbox-status': 'emoji',
   'agent-profile': 'emoji',
+  'context-used': 'nf',
+  'context-used-bar': 'nf',
+  'token-count': 'nf',
+  'token-count-bar': 'nf',
   'git-branch': 'emoji',
   'project-path': 'emoji',
   'mode': 'emoji',
   'conversation-id': 'emoji',
-  'memory-usage': 'emoji'
+  'memory-usage': 'nf'
 };
 
 function renderStatusRows(items, activeDict, itemStyles) {
@@ -182,7 +284,6 @@ function getScenarios(lang) {
     conversationIdShort: '557d1ccd',
     conversationTitle: '',
     sandboxEnabled: false,
-    sandboxAllowNet: false,
     sandboxStatusVal: isZhTw ? '關閉' : (isZhCn ? '关闭' : (isJp ? 'オフ' : 'off'))
   };
 
@@ -356,8 +457,7 @@ export function generateDemoSvg(lang) {
       if (!r || r.trim() === '') {
         return `  <!-- Empty row ${idx} from n,n -->\n  <text x="24" y="${y}"> </text>`;
       }
-      const tspans = ansiToTspans(r);
-      return `  <text x="24" y="${y}">${tspans}</text>`;
+      return renderAnsiRowToSvg(r, y);
     }).join('\n');
   }
 
@@ -381,7 +481,7 @@ export function generateDemoSvg(lang) {
       '④ 指標分頁勾選 (3/5 脈絡與權杖) · 勾選脈絡比例、權杖數、單輪/累計快取命中與長條圖等 8 項',
       '⑤ 指標分頁勾選 (4/5 工作區與版控) · 勾選專案短/完整路徑、Git 分支、未提交變更與 VCS 類型',
       '⑥ 指標分頁勾選 (5/5 系統與背景任務) · 勾選 RAM、Agy CLI 版本、狀態列版本與更新提醒、子代理與產出等 13 項',
-      '⑦ 手動排序與個別樣式 Write-in · 支援 e: 指定 Emoji 圖示、n/n,n 換行排版',
+      '⑦ 手動排序與個別樣式 Write-in · 支援 e: 指定 Emoji、nf: 指定 Nerd Font、n/n,n 換行排版',
       '⑧ 設定部署完成與即時熱重載 · 三層 settings.json 同步，立即呈現 10 列自訂狀態列',
       '⑨ 完整狀態列即時遙測運作 · 依指定排序即時追蹤長條圖、權杖用量與子代理'
     ]
@@ -393,7 +493,7 @@ export function generateDemoSvg(lang) {
         '④ 指标分页勾选 (3/5 上下文与令牌) · 勾选上下文比例、令牌数、单轮/累计缓存命中与长条图等 8 项',
         '⑤ 指标分页勾选 (4/5 工作区与版控) · 勾选项目短/完整路径、Git 分支、未提交变更与 VCS 类型',
         '⑥ 指标分页勾选 (5/5 系统与后台任务) · 勾选 RAM、Agy CLI 版本、状态栏版本与更新提醒、子代理与产出等 13 项',
-        '⑦ 手动排序与个别样式 Write-in · 支持 e: 指定 Emoji 图标、n/n,n 换行排版',
+        '⑦ 手动排序与个别样式 Write-in · 支持 e: 指定 Emoji、nf: 指定 Nerd Font、n/n,n 换行排版',
         '⑧ 设置部署与即时热重载 · 三层 settings.json 同步，立即呈现 10 列自订状态栏',
         '⑨ 完整状态栏即时遥测运作 · 依指定排序即时追踪长条图、令牌用量与子代理'
       ]
@@ -405,7 +505,7 @@ export function generateDemoSvg(lang) {
           '④ 指標ウィザード (3/5 コンテキスト・トークン) · コンテキスト使用率・トークン・直近/累計キャッシュ命中率・バー 8 項目',
           '⑤ 指標ウィザード (4/5 ワークスペース・VCS) · プロジェクトパス、Gitブランチ、未コミット変更、VCS種別',
           '⑥ 指標ウィザード (5/5 システム・タスク) · メモリ、CLI/ステータスライン版・更新通知、会話ID、サブ代理等13項目',
-          '⑦ 並び順・スタイル直接入力 · e: 接頭辞で絵文字指定、n/n,n で自在に改行',
+          '⑦ 並び順・スタイル直接入力 · e: で絵文字、nf: で Nerd Font、n/n,n で自在に改行',
           '⑧ 設定の反映と即時ホットリロード · 3 層 settings.json 同期、10 列レイアウト即時適用',
           '⑨ リアルタイムテレメトリ稼働 · 指定順序でプログレスバー、トークン、サブ代理を追跡'
         ]
@@ -416,7 +516,7 @@ export function generateDemoSvg(lang) {
           '④ Indicator Selection (3/5 Context & Tokens) · Select context, token count, turn/total cache hit & bars (8 items)',
           '⑤ Indicator Selection (4/5 Workspace & VCS) · Select project path, full path, Git branch, dirty status & VCS type',
           '⑥ Indicator Selection (5/5 System & Tasks) · Select RAM, Agy CLI & statusline version & update, subagents & artifacts (13 items)',
-          '⑦ Custom Order & Styles Write-in · Supports e: for Emoji, text styles, and n/n,n line breaks',
+          '⑦ Custom Order & Styles Write-in · Supports e: (Emoji), nf: (Nerd Font), text, and n/n,n line breaks',
           '⑧ Config Deployment & Hot Reload · Sync 3-tier settings.json & activate 10-row statusline',
           '⑨ Live Telemetry Statusline in Action · Real-time tracking of bars, tokens, and subagents'
         ]));
@@ -504,6 +604,14 @@ export function generateDemoSvg(lang) {
 
     const optionLines = options.map((opt, i) => {
       const y = startY + i * stepY;
+      const puaMatch = opt.match(/([\uE000-\uF8FF])(  )?/);
+      if (puaMatch) {
+        const glyph = puaMatch[1];
+        const placeholder = puaMatch[2] ? '   ' : '  ';
+        const displayOpt = opt.replace(puaMatch[0], placeholder);
+        const iconSvg = renderNfVectorSvg(glyph, 98, +(y - 10.5).toFixed(1), '#39c5cf', 13);
+        return `  <text x="44" y="${y}" fill="#39c5cf">[✓] ${escapeXml(displayOpt)}</text>\n  ${iconSvg}`;
+      }
       return `  <text x="44" y="${y}" fill="#39c5cf">[✓] ${escapeXml(opt)}</text>`;
     }).join('\n');
 
@@ -528,17 +636,42 @@ ${optionLines}
   const termContentF4 = renderCategoryWizardFrame(3);
   const termContentF5 = renderCategoryWizardFrame(4);
 
+  const frame6TableSvg = buildFrame6TableRows(isZhTw
+    ? [
+      [{ num: 1, emoji: '🤖', nf: '\uEE0D', label: '模型 (model)' }, { num: 14, emoji: '💎', nf: '\uF219', label: '方案 (plan)' }, { num: 29, emoji: '💾', nf: '\uEFC5', label: '記憶體 (mem)' }],
+      [{ num: 2, emoji: '🪪', nf: '\uF2C2', label: '代理 (prof)' }, { num: 15, emoji: '📧', nf: '\uF0E0', label: '信箱 (email)' }, { num: 30, emoji: '🚀', nf: '\uF135', label: 'CLI (cli-ver)' }],
+      [{ num: 3, emoji: '⚡', nf: '\uF0E7', label: '狀態 (state)' }, { num: 16, emoji: '🧠', nf: '\uEE9C', label: '脈絡 (ctx)' }, { num: 31, emoji: '💬', nf: '\uF075', label: '對話 (conv)' }],
+      [{ num: 4, emoji: '⚙️', nf: '\uF013', label: '模式 (mode)' }, { num: 17, emoji: '🧠', nf: '\uEE9C', label: '脈絡條 (bar)' }, { num: 32, emoji: '📝', nf: '\uF044', label: '標題 (title)' }]
+    ]
+    : (isZhCn
+      ? [
+        [{ num: 1, emoji: '🤖', nf: '\uEE0D', label: '模型 (model)' }, { num: 14, emoji: '💎', nf: '\uF219', label: '计划 (plan)' }, { num: 29, emoji: '💾', nf: '\uEFC5', label: '内存 (mem)' }],
+        [{ num: 2, emoji: '🪪', nf: '\uF2C2', label: '代理 (prof)' }, { num: 15, emoji: '📧', nf: '\uF0E0', label: '邮箱 (email)' }, { num: 30, emoji: '🚀', nf: '\uF135', label: 'CLI (cli-ver)' }],
+        [{ num: 3, emoji: '⚡', nf: '\uF0E7', label: '状态 (state)' }, { num: 16, emoji: '🧠', nf: '\uEE9C', label: '上下文 (ctx)' }, { num: 31, emoji: '💬', nf: '\uF075', label: '对话 (conv)' }],
+        [{ num: 4, emoji: '⚙️', nf: '\uF013', label: '模式 (mode)' }, { num: 17, emoji: '🧠', nf: '\uEE9C', label: '上下文条 (bar)' }, { num: 32, emoji: '📝', nf: '\uF044', label: '标题 (title)' }]
+      ]
+      : (isJp
+        ? [
+          [{ num: 1, emoji: '🤖', nf: '\uEE0D', label: 'モデル (model)' }, { num: 14, emoji: '💎', nf: '\uF219', label: 'プラン (plan)' }, { num: 29, emoji: '💾', nf: '\uEFC5', label: 'メモリ (mem)' }],
+          [{ num: 2, emoji: '🪪', nf: '\uF2C2', label: '代理 (prof)' }, { num: 15, emoji: '📧', nf: '\uF0E0', label: 'メール (email)' }, { num: 30, emoji: '🚀', nf: '\uF135', label: 'CLI (cli-ver)' }],
+          [{ num: 3, emoji: '⚡', nf: '\uF0E7', label: '状態 (state)' }, { num: 16, emoji: '🧠', nf: '\uEE9C', label: '文脈 (ctx)' }, { num: 31, emoji: '💬', nf: '\uF075', label: '会話 (conv)' }],
+          [{ num: 4, emoji: '⚙️', nf: '\uF013', label: 'モード (mode)' }, { num: 17, emoji: '🧠', nf: '\uEE9C', label: '使用バー (bar)' }, { num: 32, emoji: '📝', nf: '\uF044', label: '題名 (title)' }]
+        ]
+        : [
+          [{ num: 1, emoji: '🤖', nf: '\uEE0D', label: 'Model (model)' }, { num: 14, emoji: '💎', nf: '\uF219', label: 'Plan (plan)' }, { num: 29, emoji: '💾', nf: '\uEFC5', label: 'Mem (memory)' }],
+          [{ num: 2, emoji: '🪪', nf: '\uF2C2', label: 'Prof (prof)' }, { num: 15, emoji: '📧', nf: '\uF0E0', label: 'Email (email)' }, { num: 30, emoji: '🚀', nf: '\uF135', label: 'CLI (cli-ver)' }],
+          [{ num: 3, emoji: '⚡', nf: '\uF0E7', label: 'State (state)' }, { num: 16, emoji: '🧠', nf: '\uEE9C', label: 'Ctx (ctx)' }, { num: 31, emoji: '💬', nf: '\uF075', label: 'Conv (conv)' }],
+          [{ num: 4, emoji: '⚙️', nf: '\uF013', label: 'Mode (mode)' }, { num: 17, emoji: '🧠', nf: '\uEE9C', label: 'CtxBar (bar)' }, { num: 32, emoji: '📝', nf: '\uF044', label: 'Title (title)' }]
+        ])));
+
   const termContentF6 = isZhTw
     ? `  <!-- 3-Column Reference Table & Question 3: Manual Order & Styles Write-in -->
   <text x="24" y="156" fill="#8b949e">📋</text>
   <text x="44" y="156" fill="#c9d1d9" font-weight="700">目前已選取的狀態列指標（共 41 項）</text>
-  <text x="290" y="156" fill="#8b949e">— 於 Write-in 輸入自訂順序（e: 為 Emoji，n 為換行，n,n 為空白行）：</text>
+  <text x="290" y="156" fill="#8b949e">— 於 Write-in 輸入排序（e: Emoji、nf: Nerd Font、n 換行）：</text>
   
   <text x="24" y="174" fill="#383e5a">┌────┬────────────────────────┬────┬────────────────────────┬────┬────────────────────────┐</text>
-  <text x="24" y="192" fill="#c9d1d9">│ <tspan fill="#57caff" font-weight="700"> 1</tspan> │ 🤖 模型 (model-name)   │ <tspan fill="#57caff" font-weight="700">14</tspan> │ 💎 訂閱方案 (plan)     │ <tspan fill="#57caff" font-weight="700">27</tspan> │ 💾 記憶體量 (memory)   │</text>
-  <text x="24" y="210" fill="#c9d1d9">│ <tspan fill="#57caff" font-weight="700"> 2</tspan> │ 🪪 代理 (profile)      │ <tspan fill="#57caff" font-weight="700">15</tspan> │ 📧 帳號信箱 (email)    │ <tspan fill="#57caff" font-weight="700">28</tspan> │ 🚀 Agy CLI (cli-ver)   │</text>
-  <text x="24" y="228" fill="#c9d1d9">│ <tspan fill="#57caff" font-weight="700"> 3</tspan> │ ⚡ 狀態 (agent-state)  │ <tspan fill="#57caff" font-weight="700">16</tspan> │ 🧠 脈絡比例 (ctx)      │ <tspan fill="#57caff" font-weight="700">29</tspan> │ 💬 對話 ID (conv-id)   │</text>
-  <text x="24" y="246" fill="#c9d1d9">│ <tspan fill="#57caff" font-weight="700"> 4</tspan> │ ⚙️ 模式 (mode)         │ <tspan fill="#57caff" font-weight="700">17</tspan> │ 🧠 脈絡長條圖 (bar)    │ <tspan fill="#57caff" font-weight="700">30</tspan> │ 📝 對話標題 (title)    │</text>
+${frame6TableSvg}
   <text x="24" y="264" fill="#383e5a">└────┴────────────────────────┴────┴────────────────────────┴────┴────────────────────────┘</text>
 
   <text x="24" y="290" fill="#57caff" font-weight="700">?</text>
@@ -546,22 +679,19 @@ ${optionLines}
   <text x="44" y="312" fill="#8b949e">○ 略過，使用原勾選順序啟用全部指標（預設文字樣式）</text>
   <text x="44" y="334" fill="#39c5cf" font-weight="700">● 手動排序與設定樣式（請在下方「Write-in...」欄位中填寫）</text>
   <text x="44" y="356" fill="#ffd427" font-weight="700">Write-in &gt; </text>
-  <text x="135" y="356" fill="#57caff">[e:model-name,e:account-email,e:plan-tier,e:sandbox-status,n,</text>
+  <text x="135" y="356" fill="#57caff">[nf:model-name,e:account-email,e:plan-tier,e:sandbox-status,n,</text>
   <text x="44" y="376" fill="#57caff">  e:agent-profile,agent-state,subagents,artifacts,pending-input,background-tasks,tool-confirmation,n,n,</text>
-  <text x="44" y="396" fill="#57caff">  context-used,context-used-bar,token-count,token-count-bar,n,quota,quota-bar,quota-reset-countdown,...]</text>
+  <text x="44" y="396" fill="#57caff">  nf:context-used,nf:context-used-bar,nf:token-count,nf:token-count-bar,n,quota,quota-bar,quota-reset,...]</text>
   <rect class="cur" x="830" y="384" width="8" height="15" fill="#57caff"/>
   <text x="24" y="422" fill="#6e7681">依使用者指定排序與圖示前綴，將自動編排為 10 列高資訊密度狀態列</text>`
     : (isZhCn
       ? `  <!-- 3-Column Reference Table & Question 3: Manual Order & Styles Write-in -->
   <text x="24" y="156" fill="#8b949e">📋</text>
   <text x="44" y="156" fill="#c9d1d9" font-weight="700">目前已选取的状态栏指标（共 41 项）</text>
-  <text x="290" y="156" fill="#8b949e">— 于 Write-in 输入自定义顺序（e: 为 Emoji，n 为换行，n,n 为空白行）：</text>
+  <text x="290" y="156" fill="#8b949e">— 于 Write-in 输入排序（e: Emoji、nf: Nerd Font、n 换行）：</text>
   
   <text x="24" y="174" fill="#383e5a">┌────┬────────────────────────┬────┬────────────────────────┬────┬────────────────────────┐</text>
-  <text x="24" y="192" fill="#c9d1d9">│ <tspan fill="#57caff" font-weight="700"> 1</tspan> │ 🤖 模型 (model-name)   │ <tspan fill="#57caff" font-weight="700">14</tspan> │ 💎 订阅计划 (plan)     │ <tspan fill="#57caff" font-weight="700">27</tspan> │ 💾 内存用量 (memory)   │</text>
-  <text x="24" y="210" fill="#c9d1d9">│ <tspan fill="#57caff" font-weight="700"> 2</tspan> │ 🪪 代理 (profile)      │ <tspan fill="#57caff" font-weight="700">15</tspan> │ 📧 账号邮箱 (email)    │ <tspan fill="#57caff" font-weight="700">28</tspan> │ 🚀 Agy CLI (cli-ver)   │</text>
-  <text x="24" y="228" fill="#c9d1d9">│ <tspan fill="#57caff" font-weight="700"> 3</tspan> │ ⚡ 状态 (agent-state)  │ <tspan fill="#57caff" font-weight="700">16</tspan> │ 🧠 上下文 (context)    │ <tspan fill="#57caff" font-weight="700">29</tspan> │ 💬 对话 ID (conv-id)   │</text>
-  <text x="24" y="246" fill="#c9d1d9">│ <tspan fill="#57caff" font-weight="700"> 4</tspan> │ ⚙️ 模式 (mode)         │ <tspan fill="#57caff" font-weight="700">17</tspan> │ 🧠 上下文条 (ctx-bar)  │ <tspan fill="#57caff" font-weight="700">30</tspan> │ 📝 对话标题 (title)    │</text>
+${frame6TableSvg}
   <text x="24" y="264" fill="#383e5a">└────┴────────────────────────┴────┴────────────────────────┴────┴────────────────────────┘</text>
 
   <text x="24" y="290" fill="#57caff" font-weight="700">?</text>
@@ -569,22 +699,19 @@ ${optionLines}
   <text x="44" y="312" fill="#8b949e">○ 跳过，使用原勾选顺序启用全部指标（默认文本样式）</text>
   <text x="44" y="334" fill="#39c5cf" font-weight="700">● 手动排序与设定样式（请在下方“Write-in...”栏位中填写）</text>
   <text x="44" y="356" fill="#ffd427" font-weight="700">Write-in &gt; </text>
-  <text x="135" y="356" fill="#57caff">[e:model-name,e:account-email,e:plan-tier,e:sandbox-status,n,</text>
+  <text x="135" y="356" fill="#57caff">[nf:model-name,e:account-email,e:plan-tier,e:sandbox-status,n,</text>
   <text x="44" y="376" fill="#57caff">  e:agent-profile,agent-state,subagents,artifacts,pending-input,background-tasks,tool-confirmation,n,n,</text>
-  <text x="44" y="396" fill="#57caff">  context-used,context-used-bar,token-count,token-count-bar,n,quota,quota-bar,quota-reset-countdown,...]</text>
+  <text x="44" y="396" fill="#57caff">  nf:context-used,nf:context-used-bar,nf:token-count,nf:token-count-bar,n,quota,quota-bar,quota-reset,...]</text>
   <rect class="cur" x="830" y="384" width="8" height="15" fill="#57caff"/>
   <text x="24" y="422" fill="#6e7681">依使用者指定排序与图标前缀，将自动编排为 10 列高信息密度状态栏</text>`
       : (isJp
         ? `  <!-- 3-Column Reference Table & Question 3: Manual Order & Styles Write-in -->
   <text x="24" y="156" fill="#8b949e">📋</text>
   <text x="44" y="156" fill="#c9d1d9" font-weight="700">現在選択中の指標（全 41 項目）</text>
-  <text x="280" y="156" fill="#8b949e">— 下の Write-in に並び順を入力（e: で絵文字、n で改行、n,n で空行）：</text>
+  <text x="280" y="156" fill="#8b949e">— Write-in 入力（e: 絵文字、nf: Nerd Font、n 改行）：</text>
   
   <text x="24" y="174" fill="#383e5a">┌────┬────────────────────────┬────┬────────────────────────┬────┬────────────────────────┐</text>
-  <text x="24" y="192" fill="#c9d1d9">│ <tspan fill="#57caff" font-weight="700"> 1</tspan> │ 🤖 モデル (model-name) │ <tspan fill="#57caff" font-weight="700">14</tspan> │ 💎 プラン (plan)       │ <tspan fill="#57caff" font-weight="700">27</tspan> │ 💾 メモリ (memory)     │</text>
-  <text x="24" y="210" fill="#c9d1d9">│ <tspan fill="#57caff" font-weight="700"> 2</tspan> │ 🪪 プロファイル (prof) │ <tspan fill="#57caff" font-weight="700">15</tspan> │ 📧 メール (email)      │ <tspan fill="#57caff" font-weight="700">28</tspan> │ 🚀 Agy CLI (cli-ver)   │</text>
-  <text x="24" y="228" fill="#c9d1d9">│ <tspan fill="#57caff" font-weight="700"> 3</tspan> │ ⚡ 状態 (agent-state)  │ <tspan fill="#57caff" font-weight="700">16</tspan> │ 🧠 コンテキスト (ctx)  │ <tspan fill="#57caff" font-weight="700">29</tspan> │ 💬 会話番号 (conv-id)  │</text>
-  <text x="24" y="246" fill="#c9d1d9">│ <tspan fill="#57caff" font-weight="700"> 4</tspan> │ ⚙️ モード (mode)       │ <tspan fill="#57caff" font-weight="700">17</tspan> │ 🧠 使用バー (ctx-bar)  │ <tspan fill="#57caff" font-weight="700">30</tspan> │ 📝 タイトル (title)    │</text>
+${frame6TableSvg}
   <text x="24" y="264" fill="#383e5a">└────┴────────────────────────┴────┴────────────────────────┴────┴────────────────────────┘</text>
 
   <text x="24" y="290" fill="#57caff" font-weight="700">?</text>
@@ -592,21 +719,18 @@ ${optionLines}
   <text x="44" y="312" fill="#8b949e">○ スキップ、選択順で全指標を有効化（デフォルトテキスト形式）</text>
   <text x="44" y="334" fill="#39c5cf" font-weight="700">● 手動で並び順とスタイルを設定（下の「Write-in...」欄に入力）</text>
   <text x="44" y="356" fill="#ffd427" font-weight="700">Write-in &gt; </text>
-  <text x="135" y="356" fill="#57caff">[e:model-name,e:account-email,e:plan-tier,e:sandbox-status,n,</text>
+  <text x="135" y="356" fill="#57caff">[nf:model-name,e:account-email,e:plan-tier,e:sandbox-status,n,</text>
   <text x="44" y="376" fill="#57caff">  e:agent-profile,agent-state,subagents,artifacts,pending-input,background-tasks,tool-confirmation,n,n,</text>
-  <text x="44" y="396" fill="#57caff">  context-used,context-used-bar,token-count,token-count-bar,n,quota,quota-bar,quota-reset-countdown,...]</text>
+  <text x="44" y="396" fill="#57caff">  nf:context-used,nf:context-used-bar,nf:token-count,nf:token-count-bar,n,quota,quota-bar,quota-reset,...]</text>
   <rect class="cur" x="830" y="384" width="8" height="15" fill="#57caff"/>
   <text x="24" y="422" fill="#6e7681">指定された順序とスタイルに基づき、10 列の高密度ステータスラインを自動構築</text>`
         : `  <!-- 3-Column Reference Table & Question 3: Manual Order & Styles Write-in -->
   <text x="24" y="156" fill="#8b949e">📋</text>
   <text x="44" y="156" fill="#c9d1d9" font-weight="700">Currently Selected Metrics (Total 41)</text>
-  <text x="330" y="156" fill="#8b949e">— Enter custom order below (e: for Emoji, n for newline):</text>
+  <text x="330" y="156" fill="#8b949e">— Enter order (e: Emoji, nf: Nerd Font, n newline):</text>
   
   <text x="24" y="174" fill="#383e5a">┌────┬────────────────────────┬────┬────────────────────────┬────┬────────────────────────┐</text>
-  <text x="24" y="192" fill="#c9d1d9">│ <tspan fill="#57caff" font-weight="700"> 1</tspan> │ 🤖 Model (model-name)  │ <tspan fill="#57caff" font-weight="700">14</tspan> │ 💎 Plan Tier (plan)    │ <tspan fill="#57caff" font-weight="700">27</tspan> │ 💾 Memory (memory)     │</text>
-  <text x="24" y="210" fill="#c9d1d9">│ <tspan fill="#57caff" font-weight="700"> 2</tspan> │ 🪪 Profile (profile)   │ <tspan fill="#57caff" font-weight="700">15</tspan> │ 📧 Email (email)       │ <tspan fill="#57caff" font-weight="700">28</tspan> │ 🚀 Agy CLI (cli-ver)   │</text>
-  <text x="24" y="228" fill="#c9d1d9">│ <tspan fill="#57caff" font-weight="700"> 3</tspan> │ ⚡ State (agent-state) │ <tspan fill="#57caff" font-weight="700">16</tspan> │ 🧠 Context (ctx)       │ <tspan fill="#57caff" font-weight="700">29</tspan> │ 💬 Conv ID (conv-id)   │</text>
-  <text x="24" y="246" fill="#c9d1d9">│ <tspan fill="#57caff" font-weight="700"> 4</tspan> │ ⚙️ Mode (mode)         │ <tspan fill="#57caff" font-weight="700">17</tspan> │ 🧠 Ctx Bar (ctx-bar)   │ <tspan fill="#57caff" font-weight="700">30</tspan> │ 📝 Session (title)     │</text>
+${frame6TableSvg}
   <text x="24" y="264" fill="#383e5a">└────┴────────────────────────┴────┴────────────────────────┴────┴────────────────────────┘</text>
 
   <text x="24" y="290" fill="#57caff" font-weight="700">?</text>
@@ -614,9 +738,9 @@ ${optionLines}
   <text x="44" y="312" fill="#8b949e">○ Skip, keep current selection order (default text labels)</text>
   <text x="44" y="334" fill="#39c5cf" font-weight="700">● Manual order &amp; styles (fill in the &apos;Write-in...&apos; box below)</text>
   <text x="44" y="356" fill="#ffd427" font-weight="700">Write-in &gt; </text>
-  <text x="135" y="356" fill="#57caff">[e:model-name,e:account-email,e:plan-tier,e:sandbox-status,n,</text>
+  <text x="135" y="356" fill="#57caff">[nf:model-name,e:account-email,e:plan-tier,e:sandbox-status,n,</text>
   <text x="44" y="376" fill="#57caff">  e:agent-profile,agent-state,subagents,artifacts,pending-input,background-tasks,tool-confirmation,n,n,</text>
-  <text x="44" y="396" fill="#57caff">  context-used,context-used-bar,token-count,token-count-bar,n,quota,quota-bar,quota-reset-countdown,...]</text>
+  <text x="44" y="396" fill="#57caff">  nf:context-used,nf:context-used-bar,nf:token-count,nf:token-count-bar,n,quota,quota-bar,quota-reset,...]</text>
   <rect class="cur" x="830" y="384" width="8" height="15" fill="#57caff"/>
   <text x="24" y="422" fill="#6e7681">Compiles custom array into a 10-row high-density statusline with auto-merged bars</text>`));
 
@@ -627,7 +751,7 @@ ${optionLines}
   <text x="24" y="180" fill="#5cdb6d" font-weight="700">✓</text>
   <text x="44" y="180" fill="#c9d1d9">跨平台 Hook 腳本部署完成，已寫入版本同步資訊（.hook-version.json）</text>
   <text x="24" y="204" fill="#57caff" font-weight="700">★</text>
-  <text x="44" y="204" fill="#57caff" font-weight="700">狀態列已熱重載生效！已套用自訂 10 列排版與 Emoji/Text 混合風格</text>
+  <text x="44" y="204" fill="#57caff" font-weight="700">狀態列已熱重載生效！已套用自訂 10 列排版與 Text / Emoji / Nerd Font 混合風格</text>
   <text x="44" y="226" fill="#8b949e">⎿ 46 個指標與排版單元已解析 · 自動合併相鄰額度與長條圖 · 支援 GitHub Release 版本檢查</text>
   <line x1="24" y1="294" x2="936" y2="294" stroke="#383e5a" stroke-width="1"/>
   <text x="24" y="314" fill="#57caff">&gt;</text>
@@ -640,7 +764,7 @@ ${optionLines}
   <text x="24" y="180" fill="#5cdb6d" font-weight="700">✓</text>
   <text x="44" y="180" fill="#c9d1d9">跨平台 Hook 脚本部署完成，已写入版本同步信息（.hook-version.json）</text>
   <text x="24" y="204" fill="#57caff" font-weight="700">★</text>
-  <text x="44" y="204" fill="#57caff" font-weight="700">状态栏已热重载生效！已应用自定义 10 列排版与 Emoji/Text 混合风格</text>
+  <text x="44" y="204" fill="#57caff" font-weight="700">状态栏已热重载生效！已应用自定义 10 列排版与 Text / Emoji / Nerd Font 混合风格</text>
   <text x="44" y="226" fill="#8b949e">⎿ 46 个指标与排版单元已解析 · 自动合并相邻额度与长条图 · 支持 GitHub Release 版本检查</text>
   <line x1="24" y1="294" x2="936" y2="294" stroke="#383e5a" stroke-width="1"/>
   <text x="24" y="314" fill="#57caff">&gt;</text>
@@ -653,7 +777,7 @@ ${optionLines}
   <text x="24" y="180" fill="#5cdb6d" font-weight="700">✓</text>
   <text x="44" y="180" fill="#c9d1d9">フックを配置しバージョン同期情報（.hook-version.json）を記録</text>
   <text x="24" y="204" fill="#57caff" font-weight="700">★</text>
-  <text x="44" y="204" fill="#57caff" font-weight="700">ステータスラインが即時反映！10 列のカスタム並び順と混合スタイルを適用</text>
+  <text x="44" y="204" fill="#57caff" font-weight="700">ステータスライン即時反映！10 列レイアウトと Text / 絵文字 / Nerd Font 混合を適用</text>
   <text x="44" y="226" fill="#8b949e">⎿ 46 の指標・改行要素を解決 · 隣接バーの自動統合 · GitHub Release 更新確認に対応</text>
   <line x1="24" y1="294" x2="936" y2="294" stroke="#383e5a" stroke-width="1"/>
   <text x="24" y="314" fill="#57caff">&gt;</text>
@@ -665,7 +789,7 @@ ${optionLines}
   <text x="24" y="180" fill="#5cdb6d" font-weight="700">✓</text>
   <text x="44" y="180" fill="#c9d1d9">Cross-platform hook deployed &amp; version sync recorded (.hook-version.json)</text>
   <text x="24" y="204" fill="#57caff" font-weight="700">★</text>
-  <text x="44" y="204" fill="#57caff" font-weight="700">Statusline hot reloaded! Applied custom 10-row layout with mixed Emoji/Text</text>
+  <text x="44" y="204" fill="#57caff" font-weight="700">Statusline hot reloaded! Applied 10-row layout with Text / Emoji / Nerd Font</text>
   <text x="44" y="226" fill="#8b949e">⎿ 46 metrics &amp; layout tokens resolved · Auto-merged bars · GitHub Release check enabled</text>
   <line x1="24" y1="294" x2="936" y2="294" stroke="#383e5a" stroke-width="1"/>
   <text x="24" y="314" fill="#57caff">&gt;</text>

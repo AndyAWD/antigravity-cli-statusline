@@ -181,7 +181,13 @@ async function main() {
       assert.strictEqual(localeData.options.length, 41, `${locale} options must have 41 items`);
 
       const extractedIds = [];
-      for (const opt of localeData.options) {
+      for (let idx = 0; idx < localeData.options.length; idx++) {
+        const opt = localeData.options[idx];
+        const metric = METRICS[idx];
+        assert.ok(
+          opt.startsWith(`${metric.emoji} ${metric.nf}  `),
+          `[${locale}] Option must start with paired Emoji + Nerd Font + 2 spaces for ${metric.id}: "${opt}"`
+        );
         const openParens = (opt.match(/[\(（]/g) || []).length;
         const closeParens = (opt.match(/[\)）]/g) || []).length;
         assert.strictEqual(openParens, 1, `[${locale}] Option must have no extra opening parentheses: "${opt}"`);

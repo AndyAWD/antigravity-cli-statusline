@@ -22,7 +22,7 @@ This project uses a 4-layer modular architecture (`core/`, `collectors/`, `metri
 ### 1. Modify `skills/agy-cli-statusline/scripts/lib/metrics/registry.mjs` & Sync Resources
 - Add `'[LANG_CODE]'` to `SUPPORTED_LOCALES`.
 - Add `'[LANG_CODE]'` entries to `LOCALE_WIZARD_META` (including Step 1 option `"[Target Language] ([LANG_CODE])"`, Step 2 missing-Node.js prompt, Step 4 table title/header, and Step 4 single-line order question).
-- Translate all 5 category titles/questions in `METRIC_CATEGORIES` and all **41 statusline indicators** (`#1` `model-name` through `#41` `app-version`) in `METRICS` into [Target Language] using `"<Emoji> <Localized Description> (<indicator-id>)"` (do NOT include extra parentheses besides the trailing `(<indicator-id>)`).
+- Translate all 5 category titles/questions in `METRIC_CATEGORIES` and all **41 statusline indicators** (`#1` `model-name` through `#41` `app-version`) in `METRICS` (`descriptions`) into [Target Language] — `formatMetricOption` automatically outputs `"<Emoji> <Nerd Font>  <Localized Description> (<indicator-id>)"` (do NOT include extra parentheses besides the trailing `(<indicator-id>)`).
 - Run `node skills/agy-cli-statusline/scripts/sync-resources.mjs` (or `npm run sync:resources`) to regenerate `skills/agy-cli-statusline/resources/questions.json` and `skills/agy-cli-statusline/resources/prompts.json`.
 
 ### 2. Modify `skills/agy-cli-statusline/scripts/lib/core/normalize.mjs`
@@ -33,7 +33,7 @@ This project uses a 4-layer modular architecture (`core/`, `collectors/`, `metri
 - Add `'[LANG_CODE]'` translations inside `formatAgentState(state, normLang)` (its internal `map` in `lib/metrics/i18n.mjs`) and `formatPluginUpdateNoticeLines()`.
 
 ### 4. Modify `skills/agy-cli-statusline/scripts/lib/collectors/probes.mjs` (and metric collectors)
-- Add `'[LANG_CODE]'` translations for `"No VC"` (`getGitBranch`), `"Unknown"`, `"None"` / `"N/A"`, `"uncommitted"` / `"no changes"` (`vcsDirtyLabel`), and sandbox status strings (`off` / `on (net)` / `on (no-net)`).
+- Add `'[LANG_CODE]'` translations for `"No VC"` (`getGitBranch`), `"Unknown"`, `"None"` / `"N/A"`, `"uncommitted"` / `"no changes"` (`vcsDirtyLabel`), and sandbox status strings (`off` / `on`).
 
 ### 5. Update `src/app/i18n.js` & Rebuild Antigravity 2.0 App
 - Add `'[LANG_CODE]'` shell strings to `APP_UI_STRINGS` in `src/app/i18n.js` matching all keys of `APP_UI_STRINGS.us`, then run `npm run build:app`.
@@ -104,7 +104,7 @@ We welcome contributions! If you have ideas for new features, bug fixes, or impr
 ### 1. 修改 `skills/agy-cli-statusline/scripts/lib/metrics/registry.mjs` 並同步資源
 - 將 `'[LANG_CODE]'` 加入 `SUPPORTED_LOCALES`。
 - 於 `LOCALE_WIZARD_META` 補上 `'[LANG_CODE]'` 的精靈提示（包含步驟 1 選項 `"【目標語言】 ([LANG_CODE])"`、步驟 2 缺少 Node.js 警告、步驟 4 表格標題／表頭與單行排序問卷）。
-- 於 `METRIC_CATEGORIES` 翻譯五大分類標題／問題，並於 `METRICS` 翻譯全部 **41 個狀態列指標**（`#1` `model-name` 至 `#41` `app-version`），格式維持 `"<繪圖符號> <目標語言說明> (<英文識別碼>)"`（除末尾 `(<英文識別碼>)` 外，不得出現額外括號）。
+- 於 `METRIC_CATEGORIES` 翻譯五大分類標題／問題，並於 `METRICS` 翻譯全部 **41 個狀態列指標**（`#1` `model-name` 至 `#41` `app-version`）的 `descriptions`——`formatMetricOption` 會自動輸出 `"<繪圖符號> <Nerd Font>  <目標語言說明>（<英文識別碼>）"` 格式（`us` 語系為半形括號；除末尾識別碼外，不得出現額外括號）。
 - 執行 `node skills/agy-cli-statusline/scripts/sync-resources.mjs`（或 `npm run sync:resources`），自動重新生成 `skills/agy-cli-statusline/resources/questions.json` 與 `skills/agy-cli-statusline/resources/prompts.json`。
 
 ### 2. 修改 `skills/agy-cli-statusline/scripts/lib/core/normalize.mjs`
@@ -115,7 +115,7 @@ We welcome contributions! If you have ideas for new features, bug fixes, or impr
 - 同步於 `formatAgentState(state, normLang)` 內部 `map`（位於 `lib/metrics/i18n.mjs`）與 `formatPluginUpdateNoticeLines()` 補上 `'[LANG_CODE]'` 翻譯。
 
 ### 4. 修改 `skills/agy-cli-statusline/scripts/lib/collectors/probes.mjs`（及資料採集模組）
-- 補上 `'[LANG_CODE]'` 對應的「無版本控制（No VC）」（`getGitBranch`）、「未知」、「無」、「未提交 / 無變更」（`vcsDirtyLabel`）與沙盒狀態文字（`off` / `on (net)` / `on (no-net)`）。
+- 補上 `'[LANG_CODE]'` 對應的「無版本控制（No VC）」（`getGitBranch`）、「未知」、「無」、「未提交 / 無變更」（`vcsDirtyLabel`）與沙盒狀態文字（`off` / `on`）。
 
 ### 5. 更新 `src/app/i18n.js` 並重新編譯 Antigravity 2.0 面板
 - 於 `src/app/i18n.js` 的 `APP_UI_STRINGS` 補上與 `us` 完全一致鍵值的 `'[LANG_CODE]'` 外殼翻譯，並執行 `npm run build:app`。
@@ -186,7 +186,7 @@ node skills/agy-cli-statusline/scripts/diagnose-statusline.mjs
 ### 1. 修改 `skills/agy-cli-statusline/scripts/lib/metrics/registry.mjs` 并同步资源
 - 将 `'[LANG_CODE]'` 加入 `SUPPORTED_LOCALES`。
 - 在 `LOCALE_WIZARD_META` 补上 `'[LANG_CODE]'` 的向导提示（包含步骤 1 选项 `"【目标语言】 ([LANG_CODE])"`、步骤 2 缺少 Node.js 警告、步骤 4 表格标题／表头与单行排序问卷）。
-- 在 `METRIC_CATEGORIES` 翻译五大分类标题／问题，并在 `METRICS` 翻译全部 **41 个状态栏指标**（`#1` `model-name` 至 `#41` `app-version`），格式维持 `"<表情符号> <目标语言说明> (<英文标识码>)"`（除末尾 `(<英文标识码>)` 外，不得出现额外括号）。
+- 在 `METRIC_CATEGORIES` 翻译五大分类标题／问题，并在 `METRICS` 翻译全部 **41 个状态栏指标**（`#1` `model-name` 至 `#41` `app-version`）的 `descriptions`——`formatMetricOption` 会自动输出 `"<表情符号> <Nerd Font>  <目标语言说明>（<英文标识码>）"` 格式（`us` 语系为半角括号；除末尾标识码外，不得出现额外括号）。
 - 运行 `node skills/agy-cli-statusline/scripts/sync-resources.mjs`（或 `npm run sync:resources`），自动重新生成 `skills/agy-cli-statusline/resources/questions.json` 与 `skills/agy-cli-statusline/resources/prompts.json`。
 
 ### 2. 修改 `skills/agy-cli-statusline/scripts/lib/core/normalize.mjs`
@@ -197,7 +197,7 @@ node skills/agy-cli-statusline/scripts/diagnose-statusline.mjs
 - 同步在 `formatAgentState(state, normLang)` 内部 `map`（位于 `lib/metrics/i18n.mjs`）与 `formatPluginUpdateNoticeLines()` 补上 `'[LANG_CODE]'` 翻译。
 
 ### 4. 修改 `skills/agy-cli-statusline/scripts/lib/collectors/probes.mjs`（及数据采集模块）
-- 补上 `'[LANG_CODE]'` 对应的“无版本控制（No VC）”（`getGitBranch`）、“未知”、“无”、“未提交 / 无变更”（`vcsDirtyLabel`）与沙盒状态文本（`off` / `on (net)` / `on (no-net)`）。
+- 补上 `'[LANG_CODE]'` 对应的“无版本控制（No VC）”（`getGitBranch`）、“未知”、“无”、“未提交 / 无变更”（`vcsDirtyLabel`）与沙盒状态文本（`off` / `on`）。
 
 ### 5. 更新 `src/app/i18n.js` 并重新编译 Antigravity 2.0 面板
 - 在 `src/app/i18n.js` 的 `APP_UI_STRINGS` 补上与 `us` 完全一致键值的 `'[LANG_CODE]'` 外壳翻译，并运行 `npm run build:app`。

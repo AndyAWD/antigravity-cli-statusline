@@ -520,7 +520,6 @@ async function main() {
       vcsDirtyLabel: 'clean',
       vcsType: 'git',
       sandboxEnabled: false,
-      sandboxAllowNet: false,
       sandboxStatusVal: 'off',
       cliVersion: 'v1.7.0',
       pluginVersion: 'v1.11.4',

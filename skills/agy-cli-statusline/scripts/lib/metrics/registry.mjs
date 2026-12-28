@@ -612,7 +612,7 @@ export const LOCALE_WIZARD_META = {
       style_options: [
         '文字標籤（例如：模型: Gemini 3.1 Pro）（text）',
         'Emoji 圖示（例如：🤖 Gemini 3.1 Pro）（emoji）',
-        'Nerd Font 圖示（需終端支援 Nerd Font）（nf）'
+        'Nerd Font 圖示（例如：\uEE0D  Gemini 3.1 Pro；需終端支援 Nerd Font）（nf）'
       ],
       question: '選擇要顯示的狀態列指標（下一步將進行排序）',
       step2_missing_node: {
@@ -651,7 +651,7 @@ export const LOCALE_WIZARD_META = {
       style_options: [
         '文字标签（例如：模型: Gemini 3.1 Pro）（text）',
         'Emoji 图标（例如：🤖 Gemini 3.1 Pro）（emoji）',
-        'Nerd Font 图标（需终端支持 Nerd Font）（nf）'
+        'Nerd Font 图标（例如：\uEE0D  Gemini 3.1 Pro；需终端支持 Nerd Font）（nf）'
       ],
       question: '选择要显示的状态栏指标（下一步将进行排序）',
       step2_missing_node: {
@@ -690,7 +690,7 @@ export const LOCALE_WIZARD_META = {
       style_options: [
         'Text labels (e.g., Model: Gemini 3.1 Pro) (text)',
         'Emoji icons (e.g., 🤖 Gemini 3.1 Pro) (emoji)',
-        'Nerd Font icons (requires Nerd Font in terminal) (nf)'
+        'Nerd Font icons (e.g., \uEE0D  Gemini 3.1 Pro; requires Nerd Font in terminal) (nf)'
       ],
       question: 'Select statusline metrics to display (sorting will be done in the next step)',
       step2_missing_node: {
@@ -729,7 +729,7 @@ export const LOCALE_WIZARD_META = {
       style_options: [
         'テキストラベル（例：モデル: Gemini 3.1 Pro）（text）',
         '絵文字アイコン（例：🤖 Gemini 3.1 Pro）（emoji）',
-        'Nerd Font アイコン（Nerd Font 対応端末が必要）（nf）'
+        'Nerd Font アイコン（例：\uEE0D  Gemini 3.1 Pro；Nerd Font 対応端末が必要）（nf）'
       ],
       question: '表示するステータスラインの指標を選択してください（並べ替えは次のステップで行います）',
       step2_missing_node: {
@@ -767,17 +767,17 @@ export const LOCALE_WIZARD_META = {
 };
 
 /**
- * 依語系格式化單一指標問卷選項文字（末尾保留唯一識別碼括號）。
- * @param {{ id: string, emoji: string, descriptions: Record<string, string> }} metric
+ * 依語系格式化單一指標問卷選項文字（並列 Emoji 與 Nerd Font 雙圖示，末尾保留唯一識別碼括號）。
+ * @param {{ id: string, emoji: string, nf: string, descriptions: Record<string, string> }} metric
  * @param {string} locale
  * @returns {string}
  */
 function formatMetricOption(metric, locale) {
   const desc = metric.descriptions[locale];
   if (locale === 'us') {
-    return `${metric.emoji} ${desc} (${metric.id})`;
+    return `${metric.emoji} ${metric.nf}  ${desc} (${metric.id})`;
   }
-  return `${metric.emoji} ${desc}（${metric.id}）`;
+  return `${metric.emoji} ${metric.nf}  ${desc}（${metric.id}）`;
 }
 
 /**

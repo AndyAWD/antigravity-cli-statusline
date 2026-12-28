@@ -15,6 +15,10 @@ import {
   startIndependentProbes
 } from '../lib/collectors/probes.mjs';
 import {
+  GREEN,
+  RED
+} from '../lib/renderers/ansi.mjs';
+import {
   runStatusline
 } from './helpers.mjs';
 
@@ -474,6 +478,62 @@ async function main() {
       writeFileSync(lockPath, '', 'utf8');
       writeFileSync(trackedPath, 'modified\n', 'utf8');
       assert.strictEqual(await getGitDirty(lockSafeRepo), true, 'getGitDirty must still detect dirty worktree when .git/index.lock exists');
+
+      // 9. sandbox-status follows binary official spec (meta.sandbox.enabled only) across 4 locales & E2E
+      const sandboxExpectations = {
+        'zh-tw': { on: '啟用', off: '關閉' },
+        'zh-cn': { on: '启用', off: '关闭' },
+        'us': { on: 'on', off: 'off' },
+        'jp': { on: 'オン', off: 'オフ' }
+      };
+      const disabledSandboxCases = [
+        { desc: 'enabled=false', patch: { sandbox: { enabled: false } } },
+        { desc: 'missing sandbox', patch: {} },
+        { desc: 'sandbox=null', patch: { sandbox: null } },
+        { desc: 'sandbox={}', patch: { sandbox: {} } }
+      ];
+      for (const [locale, exp] of Object.entries(sandboxExpectations)) {
+        const mOn = await extractMetricsAsync(
+          { ...metaR34, sandbox: { enabled: true } },
+          locale, 'Gemini 3.5 Flash', null, {}, quotaInfoR34, ctxInfoR34, quotaInfoR34,
+          { footerItems: ['sandbox-status'], execFn: async () => ({ stdout: '', ok: false, notFound: false }) }
+        );
+        assert.strictEqual(mOn.sandboxEnabled, true, `[${locale}] enabled=true must set sandboxEnabled=true`);
+        assert.strictEqual(mOn.sandboxStatusVal, exp.on, `[${locale}] enabled=true mismatch`);
+        assert.deepStrictEqual(
+          Object.keys(mOn).filter(k => k.toLowerCase().includes('sandbox')).sort(),
+          ['sandboxEnabled', 'sandboxStatusVal'],
+          `[${locale}] must only expose binary sandbox fields`
+        );
+
+        for (const c of disabledSandboxCases) {
+          const mOff = await extractMetricsAsync(
+            { ...metaR34, ...c.patch },
+            locale, 'Gemini 3.5 Flash', null, {}, quotaInfoR34, ctxInfoR34, quotaInfoR34,
+            { footerItems: ['sandbox-status'], execFn: async () => ({ stdout: '', ok: false, notFound: false }) }
+          );
+          assert.strictEqual(mOff.sandboxEnabled, false, `[${locale}] ${c.desc} must set sandboxEnabled=false`);
+          assert.strictEqual(mOff.sandboxStatusVal, exp.off, `[${locale}] ${c.desc} mismatch`);
+          assert.deepStrictEqual(
+            Object.keys(mOff).filter(k => k.toLowerCase().includes('sandbox')).sort(),
+            ['sandboxEnabled', 'sandboxStatusVal'],
+            `[${locale}] ${c.desc} must only expose binary sandbox fields`
+          );
+        }
+      }
+
+      writeFileSync(join(homeR34, '.gemini', 'settings.json'), JSON.stringify({
+        ui: { language: 'zh-tw', footer: { items: ['sandbox-status'] } }
+      }), 'utf8');
+      const resSandboxOn = await runStatusline({ ...metaR34, sandbox: { enabled: true } }, homeR34);
+      assert.strictEqual(resSandboxOn.code, 0, resSandboxOn.stderr);
+      assert.ok(resSandboxOn.stdout.includes(GREEN), `Expected GREEN for sandbox enabled in: ${JSON.stringify(resSandboxOn.stdout)}`);
+      assert.strictEqual(stripAnsi(resSandboxOn.stdout).trim(), '沙盒狀態: 啟用');
+
+      const resSandboxOff = await runStatusline({ ...metaR34, sandbox: { enabled: false } }, homeR34);
+      assert.strictEqual(resSandboxOff.code, 0, resSandboxOff.stderr);
+      assert.ok(resSandboxOff.stdout.includes(RED), `Expected RED for sandbox disabled in: ${JSON.stringify(resSandboxOff.stdout)}`);
+      assert.strictEqual(stripAnsi(resSandboxOff.stdout).trim(), '沙盒狀態: 關閉');
 
       console.log("✅ Test R34 passed! (Subprocess and filesystem probes are gated on configured footer items)");
     } finally {

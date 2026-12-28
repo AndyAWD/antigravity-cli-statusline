@@ -279,7 +279,6 @@ test('active-model renders across all 4 locales (text & emoji) and shows red off
     vcsDirtyLabel: 'ok',
     vcsType: 'git',
     sandboxEnabled: false,
-    sandboxAllowNet: false,
     sandboxStatusVal: 'off',
     cliVersion: 'v1.5.15',
     appVersion: 'v2.34.0',
