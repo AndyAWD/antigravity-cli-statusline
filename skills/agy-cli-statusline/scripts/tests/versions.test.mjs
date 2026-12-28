@@ -452,7 +452,6 @@ test('app-version and cli-version render across all 4 locales (text & emoji) and
     vcsDirtyLabel: 'ok',
     vcsType: 'git',
     sandboxEnabled: false,
-    sandboxAllowNet: false,
     sandboxStatusVal: 'off',
     cliVersion: 'v1.5.15',
     appVersion: 'v2.34.0',

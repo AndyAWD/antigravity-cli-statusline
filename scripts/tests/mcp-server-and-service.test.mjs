@@ -39,8 +39,8 @@ test('MCP server hides statusline_save_config from non-UI clients (CLI) and enfo
       fetchReleaseFn: async () => ({ ok: true, latestVersion: '1.12.0', latestTag: 'v1.12.0' }),
       collectLsTelemetryFn: async () => ({
         cache: {
-          shortTerm: { gemini: { remaining_percentage: 82, reset_time: '2026-12-01T00:00:00Z' } },
-          weekly: { gemini: { remaining_percentage: 90, reset_time: '2026-12-07T00:00:00Z' } },
+          shortTerm: { gemini: { remaining_percentage: 82, reset_time: new Date(Date.now() + 3600 * 1000).toISOString() } },
+          weekly: { gemini: { remaining_percentage: 90, reset_time: new Date(Date.now() + 7 * 24 * 3600 * 1000).toISOString() } },
           email: 'user@example.com',
           planTier: 'Pro'
         },
@@ -1623,8 +1623,8 @@ test('StatuslineService gates conversation-title, renders Session/📝 cleanly, 
         observedFlags.push(Boolean(opts.includeConversationTitle));
         return {
           cache: {
-            shortTerm: { gemini: { remaining_percentage: 85, reset_time: '2026-12-01T00:00:00Z' } },
-            weekly: { gemini: { remaining_percentage: 90, reset_time: '2026-12-07T00:00:00Z' } },
+            shortTerm: { gemini: { remaining_percentage: 85, reset_time: new Date(Date.now() + 3600 * 1000).toISOString() } },
+            weekly: { gemini: { remaining_percentage: 90, reset_time: new Date(Date.now() + 7 * 24 * 3600 * 1000).toISOString() } },
             email: 'dev@example.com',
             planTier: 'Pro'
           },

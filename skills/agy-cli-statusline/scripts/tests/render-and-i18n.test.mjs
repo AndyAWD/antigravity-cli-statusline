@@ -19,6 +19,10 @@ import {
 import { buildRightColumnCells } from '../lib/renderers/standard.mjs';
 import { resolveRightEdgeWidth } from '../lib/core/settings.mjs';
 import {
+  GREEN,
+  RED,
+  YELLOW,
+  getSandboxColor,
   sanitizeConversationTitle,
   truncateToDisplayWidth
 } from '../lib/renderers/ansi.mjs';
@@ -29,6 +33,53 @@ import {
   GREEN_BOLD,
   RESET
 } from './helpers.mjs';
+
+// R26 / R27 與 sandbox-status 共用之 i18n 夾具
+const dummyMetrics = {
+  fallbackModel: 'Gemini 3.5 Flash',
+  quotaColor: '\x1b[38;2;87;202;255m',
+  quotaVal: '88%',
+  contextColor: '\x1b[38;2;92;219;109m',
+  usedPct: '15.2%',
+  memUsage: '50MB',
+  tokenCount: '12.5k / 1.0M',
+  countdownVal: '3h 10m',
+  weeklyQuotaColor: '\x1b[38;2;87;202;255m',
+  weeklyQuotaVal: '90%',
+  weeklyCountdownVal: '4d 11h',
+  mode: 'Default',
+  quotaResetTimeVal: '15:50',
+  weeklyResetTimeVal: '2026/10/20 10:50',
+  quotaBarVal: '[████████░░]',
+  weeklyQuotaBarVal: '[█████████░]',
+  contextBarVal: '[█░░░░░░░░░]',
+  tokenBarVal: '[██░░░░░░░░]',
+  cacheHitRatePct: 90,
+  cacheHitRateColor: '\x1b[38;2;87;202;255m',
+  cacheHitRateVal: '90.0%',
+  cacheHitRateBarVal: '[█████████░]',
+  gitBranch: 'main',
+  projectName: 'project',
+  projectFullPath: '/path/project',
+  planTier: 'Pro',
+  accountEmail: 'user@example.com',
+  agentState: 'idle',
+  toolConfirmPending: false,
+  pendingInputCount: 0,
+  backgroundTasksCount: 0,
+  subagentsCount: 0,
+  artifactsCount: 0,
+  vcsDirtyFlag: false,
+  vcsDirtyGlyph: '✓',
+  vcsDirtyLabel: 'clean',
+  vcsType: 'git',
+  sandboxEnabled: false,
+  sandboxStatusVal: 'off',
+  cliVersion: 'v1.7.0',
+  pluginVersion: 'v1.11.4',
+  conversationIdShort: '12345678',
+  agentProfileName: 'Default'
+};
 
 test('narrow terminal uses the same live and cached widths without canvas inversion', () => {
   const widths = (w, cache = {}) => [
@@ -227,54 +278,6 @@ test('R8, R16-R30 render, i18n, right column, Nerd Font mix, and cache-hit-total
     }
 
 
-    // R26 / R27 共用之 i18n 夾具（原定義於 R12，拆檔後於此重新宣告）
-    const dummyMetrics = {
-      fallbackModel: 'Gemini 3.5 Flash',
-      quotaColor: '\x1b[38;2;87;202;255m',
-      quotaVal: '88%',
-      contextColor: '\x1b[38;2;92;219;109m',
-      usedPct: '15.2%',
-      memUsage: '50MB',
-      tokenCount: '12.5k / 1.0M',
-      countdownVal: '3h 10m',
-      weeklyQuotaColor: '\x1b[38;2;87;202;255m',
-      weeklyQuotaVal: '90%',
-      weeklyCountdownVal: '4d 11h',
-      mode: 'Default',
-      quotaResetTimeVal: '15:50',
-      weeklyResetTimeVal: '2026/10/20 10:50',
-      quotaBarVal: '[████████░░]',
-      weeklyQuotaBarVal: '[█████████░]',
-      contextBarVal: '[█░░░░░░░░░]',
-      tokenBarVal: '[██░░░░░░░░]',
-      cacheHitRatePct: 90,
-      cacheHitRateColor: '\x1b[38;2;87;202;255m',
-      cacheHitRateVal: '90.0%',
-      cacheHitRateBarVal: '[█████████░]',
-      gitBranch: 'main',
-      projectName: 'project',
-      projectFullPath: '/path/project',
-      planTier: 'Pro',
-      accountEmail: 'user@example.com',
-      agentState: 'idle',
-      toolConfirmPending: false,
-      pendingInputCount: 0,
-      backgroundTasksCount: 0,
-      subagentsCount: 0,
-      artifactsCount: 0,
-      vcsDirtyFlag: false,
-      vcsDirtyGlyph: '✓',
-      vcsDirtyLabel: 'clean',
-      vcsType: 'git',
-      sandboxEnabled: false,
-      sandboxAllowNet: false,
-      sandboxStatusVal: 'off',
-      cliVersion: 'v1.7.0',
-      pluginVersion: 'v1.11.4',
-      conversationIdShort: '12345678',
-      agentProfileName: 'Default'
-    };
-
     // ----------------------------------------------------
     // Test Case R16: Fallback when ui.footer.items is empty array [] (dino bug reproduction)
     // ----------------------------------------------------
@@ -460,8 +463,7 @@ test('R8, R16-R30 render, i18n, right column, Nerd Font mix, and cache-hit-total
       projectFullPath: '/Users/dev/my/proj',
       memUsage: '128MB',
       sandboxEnabled: true,
-      sandboxAllowNet: true,
-      sandboxStatusVal: '啟用（聯網）',
+      sandboxStatusVal: '啟用',
       cliVersion: 'v1.2.3',
       appVersion: 'v2.34.0',
       pluginVersion: 'v1.11.4',
@@ -535,7 +537,7 @@ test('R8, R16-R30 render, i18n, right column, Nerd Font mix, and cache-hit-total
     assert.strictEqual(stripAnsi(zhTwEmojiDict['agent-state']), '⚡ 執行中');
     assert.strictEqual(stripAnsi(zhTwEmojiDict['tool-confirmation']), '🔔 待確認');
     assert.strictEqual(stripAnsi(zhTwEmojiDict['vcs-dirty']), '🔍 無變更');
-    assert.strictEqual(stripAnsi(zhTwEmojiDict['sandbox-status']), '🛡️ 啟用（聯網）');
+    assert.strictEqual(stripAnsi(zhTwEmojiDict['sandbox-status']), '🛡️ 啟用');
     assert.strictEqual(stripAnsi(zhTwEmojiDict['agent-profile']), '🪪 Default');
     assert.strictEqual(stripAnsi(zhTwEmojiDict['quota+bar']), '🔋 100% [██████████]');
 
@@ -1748,4 +1750,45 @@ test('R8, R16-R30 render, i18n, right column, Nerd Font mix, and cache-hit-total
     }
 
   console.log("\n🎉 All render-and-i18n.test.mjs (R8, R16-R30) tests passed successfully!");
+});
+
+test('sandbox-status uses binary GREEN/RED colors and localized on/off text across 4 locales and 3 styles', () => {
+  assert.strictEqual(getSandboxColor(true), GREEN);
+  assert.strictEqual(getSandboxColor(false), RED);
+  assert.strictEqual(getSandboxColor(undefined), RED);
+  assert.notStrictEqual(getSandboxColor(true), YELLOW);
+  assert.notStrictEqual(getSandboxColor(false), YELLOW);
+
+  const expected = {
+    'zh-tw': { label: '沙盒狀態:', on: '啟用', off: '關閉' },
+    'zh-cn': { label: '沙箱状态:', on: '启用', off: '关闭' },
+    'us': { label: 'Sandbox:', on: 'on', off: 'off' },
+    'jp': { label: 'サンドボックス:', on: 'オン', off: 'オフ' }
+  };
+
+  for (const [lang, exp] of Object.entries(expected)) {
+    const onMetrics = { ...dummyMetrics, sandboxEnabled: true, sandboxStatusVal: exp.on };
+    const offMetrics = { ...dummyMetrics, sandboxEnabled: false, sandboxStatusVal: exp.off };
+
+    const textOn = buildI18nDict(lang, onMetrics, 'text')['sandbox-status'];
+    const textOff = buildI18nDict(lang, offMetrics, 'text')['sandbox-status'];
+    assert.ok(textOn.includes(GREEN) && !textOn.includes(YELLOW), `[${lang}] text on must use GREEN`);
+    assert.ok(textOff.includes(RED) && !textOff.includes(YELLOW), `[${lang}] text off must use RED`);
+    assert.strictEqual(stripAnsi(textOn), `${exp.label} ${exp.on}`);
+    assert.strictEqual(stripAnsi(textOff), `${exp.label} ${exp.off}`);
+
+    const emojiOn = buildI18nDict(lang, onMetrics, 'emoji')['sandbox-status'];
+    const emojiOff = buildI18nDict(lang, offMetrics, 'emoji')['sandbox-status'];
+    assert.ok(emojiOn.includes(GREEN), `[${lang}] emoji on must use GREEN`);
+    assert.ok(emojiOff.includes(RED), `[${lang}] emoji off must use RED`);
+    assert.strictEqual(stripAnsi(emojiOn), `${EMOJI_MAP['sandbox-status']} ${exp.on}`);
+    assert.strictEqual(stripAnsi(emojiOff), `${EMOJI_MAP['sandbox-status']} ${exp.off}`);
+
+    const nfOn = buildI18nDict(lang, onMetrics, 'nf')['sandbox-status'];
+    const nfOff = buildI18nDict(lang, offMetrics, 'nf')['sandbox-status'];
+    assert.ok(nfOn.includes(GREEN), `[${lang}] nf on must use GREEN`);
+    assert.ok(nfOff.includes(RED), `[${lang}] nf off must use RED`);
+    assert.strictEqual(stripAnsi(nfOn), `${NERD_FONT_MAP['sandbox-status']}  ${exp.on}`);
+    assert.strictEqual(stripAnsi(nfOff), `${NERD_FONT_MAP['sandbox-status']}  ${exp.off}`);
+  }
 });

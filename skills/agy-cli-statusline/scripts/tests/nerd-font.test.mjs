@@ -79,8 +79,7 @@ const sampleMetrics = {
   projectFullPath: '/Users/dev/my/proj',
   memUsage: '128MB',
   sandboxEnabled: true,
-  sandboxAllowNet: true,
-  sandboxStatusVal: '啟用（聯網）',
+  sandboxStatusVal: '啟用',
   cliVersion: 'v1.2.3',
   appVersion: 'v2.34.0',
   pluginVersion: 'v2.2.2',
@@ -499,8 +498,8 @@ test('11. Antigravity 2.0 StatuslineService renders nf items, exposes nerdFontMa
       resolveAppVersionFn: async () => ({ version: '2.34.0', tag: 'v2.34.0', installed: true, source: 'mock' }),
       collectLsTelemetryFn: async () => ({
         cache: {
-          shortTerm: { gemini: { remaining_percentage: 85, reset_time: '2026-12-20T00:00:00Z' } },
-          weekly: { gemini: { remaining_percentage: 95, reset_time: '2026-12-27T00:00:00Z' } }
+          shortTerm: { gemini: { remaining_percentage: 85, reset_time: new Date(Date.now() + 3600 * 1000).toISOString() } },
+          weekly: { gemini: { remaining_percentage: 95, reset_time: new Date(Date.now() + 7 * 24 * 3600 * 1000).toISOString() } }
         },
         runtimeTelemetry: {
           modelDisplayName: 'Gemini 4 Neon',
