@@ -105,14 +105,12 @@ export function getAgentStateColor(state) {
 }
 
 /**
- * 依沙盒啟用與聯網狀態取得對應顏色。
+ * 依沙盒啟用狀態取得對應顏色（啟用為綠、關閉為紅）。
  * @param {boolean} enabled
- * @param {boolean} allowNet
  * @returns {string}
  */
-export function getSandboxColor(enabled, allowNet) {
-  if (!enabled) return RED;
-  return allowNet ? YELLOW : GREEN;
+export function getSandboxColor(enabled) {
+  return enabled ? GREEN : RED;
 }
 
 /**

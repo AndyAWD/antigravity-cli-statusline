@@ -182,7 +182,6 @@ function getScenarios(lang) {
     conversationIdShort: '557d1ccd',
     conversationTitle: '',
     sandboxEnabled: false,
-    sandboxAllowNet: false,
     sandboxStatusVal: isZhTw ? '關閉' : (isZhCn ? '关闭' : (isJp ? 'オフ' : 'off'))
   };
 
