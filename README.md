@@ -187,7 +187,7 @@ The numbers below correspond to the 1-based option indices across the 5 categori
 - `30.` 🚀 **Antigravity CLI version (`cli-version`)** — installed `agy` CLI version (`Agy CLI Version:` in text mode; auto-detected in both CLI and 2.0)
 - `31.` 💬 **Conversation ID (`conversation-id`)** — first 8 characters of conversation ID for debugging
 - `32.` 📝 **Conversation title (`conversation-title`)** — active session title (`Session:` in text mode; displays gray `None` when unset)
-- `33.` 🛡️ **Sandbox status (`sandbox-status`)** — `off / on (net) / on (no-net)`
+- `33.` 🛡️ **Sandbox status (`sandbox-status`)** — `off / on`
 - `34.` 🔔 **Pending tool confirmation (`tool-confirmation`)** — whether a tool confirmation dialog is awaiting response
 - `35.` 📥 **Pending user inputs (`pending-input`)** — queued user inputs waiting to run
 - `36.` 🔄 **Running background tasks (`background-tasks`)** — active background task count

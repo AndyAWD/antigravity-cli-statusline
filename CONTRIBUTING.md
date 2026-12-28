@@ -33,7 +33,7 @@ This project uses a 4-layer modular architecture (`core/`, `collectors/`, `metri
 - Add `'[LANG_CODE]'` translations inside `formatAgentState(state, normLang)` (its internal `map` in `lib/metrics/i18n.mjs`) and `formatPluginUpdateNoticeLines()`.
 
 ### 4. Modify `skills/agy-cli-statusline/scripts/lib/collectors/probes.mjs` (and metric collectors)
-- Add `'[LANG_CODE]'` translations for `"No VC"` (`getGitBranch`), `"Unknown"`, `"None"` / `"N/A"`, `"uncommitted"` / `"no changes"` (`vcsDirtyLabel`), and sandbox status strings (`off` / `on (net)` / `on (no-net)`).
+- Add `'[LANG_CODE]'` translations for `"No VC"` (`getGitBranch`), `"Unknown"`, `"None"` / `"N/A"`, `"uncommitted"` / `"no changes"` (`vcsDirtyLabel`), and sandbox status strings (`off` / `on`).
 
 ### 5. Update `src/app/i18n.js` & Rebuild Antigravity 2.0 App
 - Add `'[LANG_CODE]'` shell strings to `APP_UI_STRINGS` in `src/app/i18n.js` matching all keys of `APP_UI_STRINGS.us`, then run `npm run build:app`.
@@ -115,7 +115,7 @@ We welcome contributions! If you have ideas for new features, bug fixes, or impr
 - 同步於 `formatAgentState(state, normLang)` 內部 `map`（位於 `lib/metrics/i18n.mjs`）與 `formatPluginUpdateNoticeLines()` 補上 `'[LANG_CODE]'` 翻譯。
 
 ### 4. 修改 `skills/agy-cli-statusline/scripts/lib/collectors/probes.mjs`（及資料採集模組）
-- 補上 `'[LANG_CODE]'` 對應的「無版本控制（No VC）」（`getGitBranch`）、「未知」、「無」、「未提交 / 無變更」（`vcsDirtyLabel`）與沙盒狀態文字（`off` / `on (net)` / `on (no-net)`）。
+- 補上 `'[LANG_CODE]'` 對應的「無版本控制（No VC）」（`getGitBranch`）、「未知」、「無」、「未提交 / 無變更」（`vcsDirtyLabel`）與沙盒狀態文字（`off` / `on`）。
 
 ### 5. 更新 `src/app/i18n.js` 並重新編譯 Antigravity 2.0 面板
 - 於 `src/app/i18n.js` 的 `APP_UI_STRINGS` 補上與 `us` 完全一致鍵值的 `'[LANG_CODE]'` 外殼翻譯，並執行 `npm run build:app`。
@@ -197,7 +197,7 @@ node skills/agy-cli-statusline/scripts/diagnose-statusline.mjs
 - 同步在 `formatAgentState(state, normLang)` 内部 `map`（位于 `lib/metrics/i18n.mjs`）与 `formatPluginUpdateNoticeLines()` 补上 `'[LANG_CODE]'` 翻译。
 
 ### 4. 修改 `skills/agy-cli-statusline/scripts/lib/collectors/probes.mjs`（及数据采集模块）
-- 补上 `'[LANG_CODE]'` 对应的“无版本控制（No VC）”（`getGitBranch`）、“未知”、“无”、“未提交 / 无变更”（`vcsDirtyLabel`）与沙盒状态文本（`off` / `on (net)` / `on (no-net)`）。
+- 补上 `'[LANG_CODE]'` 对应的“无版本控制（No VC）”（`getGitBranch`）、“未知”、“无”、“未提交 / 无变更”（`vcsDirtyLabel`）与沙盒状态文本（`off` / `on`）。
 
 ### 5. 更新 `src/app/i18n.js` 并重新编译 Antigravity 2.0 面板
 - 在 `src/app/i18n.js` 的 `APP_UI_STRINGS` 补上与 `us` 完全一致键值的 `'[LANG_CODE]'` 外壳翻译，并运行 `npm run build:app`。

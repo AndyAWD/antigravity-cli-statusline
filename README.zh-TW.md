@@ -187,7 +187,7 @@ antigravity-cli-statusline/
 - `30.` 🚀 **Antigravity 命令列介面版本號（`cli-version`）**：已安裝的 `agy` 命令列介面版本（文字模式標籤為 `Agy CLI 版本:`；於 CLI 與 2.0 皆會自動偵測顯示）
 - `31.` 💬 **目前對話識別碼前 8 碼（`conversation-id`）**：供除錯定位使用
 - `32.` 📝 **目前對話標題（`conversation-title`）**：目前對話的自動生成或自訂標題（文字模式標籤為 `對話標題:`；尚未命名時顯示灰色 `無`）
-- `33.` 🛡️ **沙盒模式狀態（`sandbox-status`）**：`off / on (net) / on (no-net)`
+- `33.` 🛡️ **沙盒模式狀態（`sandbox-status`）**：`關閉 / 啟用`
 - `34.` 🔔 **是否有等你回應的工具確認對話方塊（`tool-confirmation`）**：提示是否有工具正在等待使用者確認
 - `35.` 📥 **佇列中待處理的使用者輸入數（`pending-input`）**：排隊等待執行的輸入數量
 - `36.` 🔄 **進行中的背景任務數（`background-tasks`）**：執行中的背景行程數量
