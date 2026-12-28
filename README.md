@@ -228,7 +228,7 @@ In Step 4 of the CLI wizard (or via the order import/export box in Antigravity 2
 4 logical groups across 9 content lines separated by blank lines (the 6 `nf:` items render Nerd Font glyphs—shown as placeholder boxes in browsers without a Nerd Font, or as built-in inline SVGs in Antigravity 2.0; when up to date, `e:plugin-update` hides automatically and trims the trailing blank lines):
 
 ```text
-  Orchestrator (Neon) │ Orchestrator: Pending │ 📧 anandydy529@gmail.com │ 💎 Google AI Pro │ 🛡️ on (no-net)
+  Orchestrator (Neon) │ Orchestrator: Pending │ 📧 anandydy529@gmail.com │ 💎 Google AI Pro │ 🛡️ on
 Profile: Default │ Agent: idle │ Subagents: 0 │ Outputs: 0 │ Queue: 0 │ BG: 0 │ Awaiting You: none
 
   0.0% [░░░░░░░░░░] │   0 / 512.0k [░░░░░░░░░░] │   -- [░░░░░░░░░░] │   -- [░░░░░░░░░░]

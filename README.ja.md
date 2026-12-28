@@ -242,7 +242,7 @@ CLI ウィザードのステップ 4 入力欄（または Antigravity 2.0 パ�
 4 つの論理グループ、空行で区切られた計 9 行の情報（6 項目の `nf:` 指標は Nerd Font アイコン文字を出力するため、Nerd Font 未導入のブラウザでは四角で表示される場合がありますが、Nerd Font 対応端末や Antigravity 2.0 パネルでは正常に表示されます；最新バージョン時は `e:plugin-update` が自動非表示となり末尾の空行もトリムされます）：
 
 ```text
-  Orchestrator (Neon) │ Orchestrator: 待機中 │ 📧 anandydy529@gmail.com │ 💎 Google AI Pro │ 🛡️ オン（オフライン）
+  Orchestrator (Neon) │ Orchestrator: 待機中 │ 📧 anandydy529@gmail.com │ 💎 Google AI Pro │ 🛡️ オン
 プロファイル: Default │ 状態: 待機 │ サブ代理: 0 │ 成果物: 0 │ 入力キュー: 0 │ BGタスク: 0 │ ご承認待ち: なし
 
   0.0% [░░░░░░░░░░] │   0 / 512.0k [░░░░░░░░░░] │   -- [░░░░░░░░░░] │   -- [░░░░░░░░░░]

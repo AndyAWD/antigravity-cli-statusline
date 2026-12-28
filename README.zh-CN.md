@@ -228,7 +228,7 @@ antigravity-cli-statusline/
 包含四大逻辑分区、共 9 行信息并搭配空白分隔行（6 项 `nf:` 指标会输出 Nerd Font 图标字符，未安装 Nerd Font 的浏览器可能显示方块，在 Nerd Font 终端或 Antigravity 2.0 面板会正常显示图标；版本已是最新时，`e:plugin-update` 会自动隐藏并修剪尾端空行）：
 
 ```text
-  Orchestrator (Neon) │ 协调器: 待命 │ 📧 anandydy529@gmail.com │ 💎 Google AI Pro │ 🛡️ 启用（离线）
+  Orchestrator (Neon) │ 协调器: 待命 │ 📧 anandydy529@gmail.com │ 💎 Google AI Pro │ 🛡️ 启用
 代理角色: Default │ 代理状态: 闲置 │ 子代理: 0 │ 产出文件: 0 │ 待处理输入: 0 │ 后台任务: 0 │ 工具待确认: 无
 
   0.0% [░░░░░░░░░░] │   0 / 512.0k [░░░░░░░░░░] │   -- [░░░░░░░░░░] │   -- [░░░░░░░░░░]
