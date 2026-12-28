@@ -39,8 +39,15 @@ function getGitFallbackPaths() {
 
 function runGitAsync(execFn, gitBin, args, projectPath) {
   const cwd = (typeof projectPath === 'string' && projectPath) ? projectPath : process.cwd();
+  const fullArgs = ['--no-optional-locks', ...args];
   const display = gitBin === 'git' ? 'git' : `"${gitBin}"`;
-  return execFn(`${display} ${args.join(' ')}`, { cwd, execFile: gitBin, execArgs: args });
+  return execFn(`${display} ${fullArgs.join(' ')}`, {
+    cwd,
+    execFile: gitBin,
+    execArgs: fullArgs,
+    env: { ...process.env, GIT_OPTIONAL_LOCKS: '0' },
+    killSignal: 'SIGTERM'
+  });
 }
 
 /**

@@ -1,5 +1,5 @@
 import { parseWeeklyBuckets, parseShortTermBuckets, mergeQuotaBuckets, formatResetTime } from '../fetch-local-quota.mjs';
-import { hasQuotaWindowBackwardJump, inferModelPoolsFromModels, parseMetaQuota, parseModelPools } from '../lib/collectors/quota.mjs';
+import { hasQuotaWindowBackwardJump, inferModelPoolsFromModels, parseMetaQuota, parseModelPools, sanitizeModelPools } from '../lib/collectors/quota.mjs';
 import { extractDetailedRuntimeContext, mergeQuotaCacheSnapshots, mergeRuntimeTelemetry, parseUserStatusModels, requestConversation } from '../lib/collectors/ls-rpc.mjs';
 import { isDifferentAccount, normalizeAccountEmail } from '../lib/core/normalize.mjs';
 import assert from 'assert';
@@ -83,6 +83,8 @@ function testParseWeeklyBucketsWrappedAndCamelCase() {
   console.log("✅ Wrapped + CamelCase format verification passed.");
 }
 
+import { spawn } from 'child_process';
+import { fileURLToPath } from 'url';
 import http from 'http';
 import fs from 'fs';
 import os from 'os';
@@ -1160,6 +1162,7 @@ function testAccountSwitchingCacheIsolation() {
   assert.strictEqual(switchedMerged.models.gemini38flashhigh, undefined, 'Account A models must be discarded');
   assert.ok(switchedMerged.models.gemini4argonmedium, 'Account B models must be kept');
   assert.strictEqual(switchedMerged.modelPools.oldonlymodel, undefined, 'Account A modelPools must be discarded');
+  assert.strictEqual(switchedMerged.suppressedMetaQuota, undefined, 'Account A suppressedMetaQuota must not leak to Account B');
   assert.strictEqual(switchedMerged.modelLimits.oldonlymodel, undefined, 'Account A modelLimits must be discarded');
   assert.strictEqual(switchedMerged.modelLimitsUpdatedAt, undefined, 'Account A modelLimitsUpdatedAt must not leak');
   assert.strictEqual(switchedMerged.planTier, 'Google AI Pro');
@@ -1541,12 +1544,498 @@ async function testDaemonDiscoveryAndProductIsolation() {
   }
 }
 
+function testIssue57LiveLsUpwardUpdateAndPoolPoisoning() {
+  console.log("Testing Issue #57: live LS upward quota updates and Claude 3p pool poisoning prevention...");
+  const now = Date.now();
+  const same5hReset = new Date(now + 4 * 3600 * 1000).toISOString();
+  const sameWeeklyReset = new Date(now + 5 * 24 * 3600 * 1000).toISOString();
+
+  // Bug 1A: Newer live LS snapshot (next.lsUpdatedAt > prev.lsUpdatedAt) must accept upward 7-day & 5-hour updates in same reset window
+  const pinnedPrev = {
+    email: 'user@example.com',
+    updatedAt: now - 20000,
+    lsUpdatedAt: now - 20000,
+    shortTerm: {
+      gemini: { remaining_percentage: 75.17, reset_time: same5hReset, refreshes_in: '4h' },
+      '3p': { remaining_percentage: 82, reset_time: same5hReset, refreshes_in: '4h' }
+    },
+    weekly: {
+      gemini: { remaining_percentage: 75.49, reset_time: sameWeeklyReset, refreshes_in: '5d', window: 'weekly' },
+      '3p': { remaining_percentage: 70, reset_time: sameWeeklyReset, refreshes_in: '5d', window: 'weekly' }
+    },
+    modelPools: {
+      claudeopus55: '3p',
+      claudesonnet55: '3p',
+      claudeopus55low: 'gemini',
+      claudeopus55medium: 'gemini',
+      claudeopus55high: 'gemini',
+      claudesonnet55low: 'gemini',
+      claudesonnet55medium: 'gemini',
+      claudesonnet55high: 'gemini'
+    }
+  };
+  const freshLiveNext = {
+    email: 'user@example.com',
+    updatedAt: now,
+    lsUpdatedAt: now,
+    shortTerm: {
+      gemini: { remaining_percentage: 90.7, reset_time: same5hReset },
+      '3p': { remaining_percentage: 100 }
+    },
+    weekly: {
+      gemini: { remaining_percentage: 89.2, reset_time: sameWeeklyReset, window: 'weekly' },
+      '3p': { remaining_percentage: 100, window: 'weekly' }
+    },
+    modelPools: {
+      gemini4neon: 'gemini',
+      claudeopus55: '3p',
+      claudesonnet55: '3p'
+    }
+  };
+  const mergedLive = mergeQuotaCacheSnapshots(pinnedPrev, freshLiveNext, now);
+  assert.strictEqual(mergedLive.shortTerm.gemini.remaining_percentage, 90.7, 'Fresh LS 5h 90.7% must supersede pinned 75.17% within same reset window');
+  assert.strictEqual(mergedLive.weekly.gemini.remaining_percentage, 89.2, 'Fresh LS weekly 89.2% must supersede pinned 75.49% within same reset window');
+  assert.strictEqual(mergedLive.shortTerm['3p'].remaining_percentage, 100, 'Fresh LS 3p 5h 100% without reset_time must supersede 82%');
+  assert.strictEqual(mergedLive.shortTerm['3p'].reset_time, undefined, 'Fresh unused 3p 5h must clear stale reset_time');
+  assert.strictEqual(mergedLive.weekly['3p'].remaining_percentage, 100, 'Fresh LS 3p weekly 100% must supersede 70%');
+  assert.strictEqual(mergedLive.modelPools.claudeopus55high, undefined, 'Fresh modelPools must replace stale poisoned claudeopus55high entry');
+  assert.strictEqual(mergedLive.modelPools.claudesonnet55high, undefined, 'Fresh modelPools must replace stale poisoned claudesonnet55high entry');
+  assert.strictEqual(mergedLive.modelPools.claudeopus55, '3p');
+  assert.strictEqual(mergedLive.modelPools.gemini4neon, 'gemini');
+  assert.strictEqual(mergedLive.suppressedMetaQuota?.shortTerm?.gemini?.remaining_percentage, 75.17, 'Upward live LS 5h update must record displaced lower value for cooldown suppression');
+  assert.strictEqual(mergedLive.suppressedMetaQuota?.weekly?.gemini?.remaining_percentage, 75.49, 'Upward live LS weekly update must record displaced lower value for cooldown suppression');
+
+  const switchedUpwardCleared = mergeQuotaCacheSnapshots(
+    mergedLive,
+    { ...freshLiveNext, email: 'other-account@example.com', lsUpdatedAt: now + 1000, updatedAt: now + 1000 },
+    now + 1000
+  );
+  assert.strictEqual(switchedUpwardCleared.suppressedMetaQuota, undefined, 'Cross-account merge must clear previous account suppressedMetaQuota');
+
+  // Bug 1B: Newer live LS snapshot when prev had NO lsUpdatedAt (e.g. written from CLI meta.quota) must also accept upward update
+  const metaOnlyPrev = {
+    email: 'user@example.com',
+    updatedAt: now - 5000,
+    shortTerm: { gemini: { remaining_percentage: 75, reset_time: same5hReset } },
+    weekly: { gemini: { remaining_percentage: 75, reset_time: sameWeeklyReset, window: 'weekly' } }
+  };
+  const mergedFromMetaPrev = mergeQuotaCacheSnapshots(metaOnlyPrev, freshLiveNext, now);
+  assert.strictEqual(mergedFromMetaPrev.weekly.gemini.remaining_percentage, 89.2, 'Fresh LS snapshot must supersede meta-only prev cache');
+  assert.strictEqual(mergedFromMetaPrev.shortTerm.gemini.remaining_percentage, 90.7);
+
+  // Bug 1C: Out-of-order older LS snapshot (next.lsUpdatedAt < prev.lsUpdatedAt) must NOT overwrite newer quota (whether higher OR lower), models, planTier, timestamps, or modelPools
+  const newerPrev = {
+    email: 'user@example.com',
+    planTier: 'Google AI Ultra',
+    updatedAt: now,
+    lsUpdatedAt: now,
+    shortTerm: { gemini: { remaining_percentage: 80, reset_time: same5hReset } },
+    weekly: { gemini: { remaining_percentage: 85, reset_time: sameWeeklyReset, window: 'weekly' } },
+    models: { gemini4neonhigh: { name: 'Gemini 4 Neon (High)', remaining_percentage: 80, reset_time: same5hReset } },
+    modelPools: { gemini4neon: 'gemini', claudeopus55: '3p' }
+  };
+  const olderHigherNext = {
+    email: 'user@example.com',
+    planTier: 'Google AI Pro',
+    updatedAt: now - 10000,
+    lsUpdatedAt: now - 10000,
+    shortTerm: { gemini: { remaining_percentage: 95, reset_time: same5hReset } },
+    weekly: { gemini: { remaining_percentage: 98, reset_time: sameWeeklyReset, window: 'weekly' } },
+    models: { gemini4neonhigh: { name: 'Gemini 4 Neon (High)', remaining_percentage: 95, reset_time: same5hReset } },
+    modelPools: { oldmodel: 'gemini' }
+  };
+  const mergedOutOfOrder = mergeQuotaCacheSnapshots(newerPrev, olderHigherNext, now);
+  assert.strictEqual(mergedOutOfOrder.shortTerm.gemini.remaining_percentage, 80, 'Older LS snapshot must not clobber newer lower 5h quota');
+  assert.strictEqual(mergedOutOfOrder.weekly.gemini.remaining_percentage, 85, 'Older LS snapshot must not clobber newer lower weekly quota');
+  assert.strictEqual(mergedOutOfOrder.models.gemini4neonhigh.remaining_percentage, 80, 'Older LS snapshot must not overwrite newer models entry');
+  assert.strictEqual(mergedOutOfOrder.lsUpdatedAt, now, 'Older LS snapshot must not rewind lsUpdatedAt');
+  assert.strictEqual(mergedOutOfOrder.updatedAt, now, 'Older LS snapshot must not rewind updatedAt');
+  assert.strictEqual(mergedOutOfOrder.planTier, 'Google AI Ultra', 'Older LS snapshot must not revert newer planTier');
+  assert.strictEqual(mergedOutOfOrder.modelPools.claudeopus55, '3p', 'Older LS snapshot must not replace newer modelPools');
+  assert.strictEqual(mergedOutOfOrder.modelPools.oldmodel, undefined);
+
+  // Bug 1C-lower: Out-of-order older LS snapshot with LOWER pre-upgrade quota (75%) must NOT re-pin newer upgraded LS snapshot (90.7% / 89.2%), while still backfilling missing pools
+  const newerUpgradedPrev = {
+    email: 'user@example.com',
+    planTier: 'Google AI Ultra',
+    updatedAt: now,
+    lsUpdatedAt: now,
+    shortTerm: { gemini: { remaining_percentage: 90.7, reset_time: same5hReset } },
+    weekly: { gemini: { remaining_percentage: 89.2, reset_time: sameWeeklyReset, window: 'weekly' } },
+    models: { gemini4neonhigh: { name: 'Gemini 4 Neon (High)', remaining_percentage: 90.7, reset_time: same5hReset } },
+    modelPools: { gemini4neon: 'gemini', claudeopus55: '3p' }
+  };
+  const olderLowerNext = {
+    email: 'user@example.com',
+    planTier: 'Google AI Pro',
+    updatedAt: now - 10000,
+    lsUpdatedAt: now - 10000,
+    shortTerm: {
+      gemini: { remaining_percentage: 75.17, reset_time: same5hReset },
+      '3p': { remaining_percentage: 66, reset_time: same5hReset }
+    },
+    weekly: { gemini: { remaining_percentage: 75.49, reset_time: sameWeeklyReset, window: 'weekly' } },
+    models: {
+      gemini4neonhigh: { name: 'Gemini 4 Neon (High)', remaining_percentage: 75.17, reset_time: same5hReset },
+      extramodel: { name: 'Extra', remaining_percentage: 50, reset_time: same5hReset }
+    },
+    modelPools: { oldmodel: 'gemini' }
+  };
+  const mergedOlderLower = mergeQuotaCacheSnapshots(newerUpgradedPrev, olderLowerNext, now);
+  assert.strictEqual(mergedOlderLower.shortTerm.gemini.remaining_percentage, 90.7, 'Older lower LS snapshot must NOT re-pin newer upgraded 5h quota back to 75.17%');
+  assert.strictEqual(mergedOlderLower.weekly.gemini.remaining_percentage, 89.2, 'Older lower LS snapshot must NOT re-pin newer upgraded weekly quota back to 75.49%');
+  assert.strictEqual(mergedOlderLower.shortTerm['3p'].remaining_percentage, 66, 'Older snapshot may still backfill missing non-expired pools');
+  assert.strictEqual(mergedOlderLower.models.gemini4neonhigh.remaining_percentage, 90.7, 'Newer models entry must win over older lower models entry');
+  assert.strictEqual(mergedOlderLower.models.extramodel.remaining_percentage, 50, 'Missing non-expired model entry may still backfill');
+  assert.strictEqual(mergedOlderLower.lsUpdatedAt, now, 'lsUpdatedAt must stay at newer timestamp');
+  assert.strictEqual(mergedOlderLower.planTier, 'Google AI Ultra');
+
+  // Bug 1C-no-lsTs: Non-LS snapshot without lsUpdatedAt must preserve prev.lsUpdatedAt
+  const noLsTsNext = {
+    email: 'user@example.com',
+    updatedAt: now + 1000,
+    shortTerm: { gemini: { remaining_percentage: 99, reset_time: same5hReset } }
+  };
+  const mergedPreserveLsTs = mergeQuotaCacheSnapshots(newerUpgradedPrev, noLsTsNext, now);
+  assert.strictEqual(mergedPreserveLsTs.lsUpdatedAt, now, 'Incoming snapshot without lsUpdatedAt must preserve prev.lsUpdatedAt');
+
+  // Bug 1D: Newer live LS snapshot with empty shortTerm/weekly (transient RetrieveUserQuotaSummary failure) must still preserve non-expired prev buckets and sanitize fallback modelPools
+  const partialNext = {
+    email: 'user@example.com',
+    updatedAt: now,
+    lsUpdatedAt: now,
+    shortTerm: {},
+    weekly: {},
+    modelPools: {}
+  };
+  const mergedPartial = mergeQuotaCacheSnapshots(pinnedPrev, partialNext, now);
+  assert.strictEqual(mergedPartial.weekly.gemini.remaining_percentage, 75.49, 'Non-expired prev weekly must be preserved when incoming weekly is empty');
+  assert.strictEqual(mergedPartial.shortTerm.gemini.remaining_percentage, 75.17, 'Non-expired prev shortTerm must be preserved when incoming shortTerm is empty');
+  assert.strictEqual(mergedPartial.modelPools.claudeopus55, '3p', 'Valid prev modelPools entry must survive transient empty next.modelPools');
+  assert.strictEqual(mergedPartial.modelPools.claudeopus55high, undefined, 'Cross-brand poisoned prev modelPools entry must be stripped even on fallback');
+
+  // Bug 2A: inferModelPoolsFromModels must reject brand-contradicting inferences (Issue #57 exact repro)
+  const inferredIssue57 = inferModelPoolsFromModels(
+    {
+      claudeopus55low: { name: 'Claude Opus 5.5 (Low)', remaining_percentage: 100, reset_time: same5hReset },
+      claudeopus55medium: { name: 'Claude Opus 5.5 (Medium)', remaining_percentage: 100, reset_time: same5hReset },
+      claudeopus55high: { name: 'Claude Opus 5.5 (High)', remaining_percentage: 100, reset_time: same5hReset },
+      claudesonnet55low: { name: 'Claude Sonnet 5.5 (Low)', remaining_percentage: 100, reset_time: same5hReset },
+      claudesonnet55medium: { name: 'Claude Sonnet 5.5 (Medium)', remaining_percentage: 100, reset_time: same5hReset },
+      claudesonnet55high: { name: 'Claude Sonnet 5.5 (High)', remaining_percentage: 100, reset_time: same5hReset },
+      gptoss120b: { name: 'GPT-OSS 120B', remaining_percentage: 100, reset_time: same5hReset },
+      openaio3: { name: 'OpenAI o3', remaining_percentage: 100, reset_time: same5hReset },
+      anthropicclaude: { name: 'Anthropic Claude', remaining_percentage: 100, reset_time: same5hReset },
+      gemini4neonhigh: { name: 'Gemini 4 Neon (High)', remaining_percentage: 98, reset_time: same5hReset },
+      modelplaceholderm601: { name: 'Claude Opus 5.5 (High)', remaining_percentage: 100, reset_time: same5hReset }
+    },
+    {
+      gemini: { remaining_percentage: 98, reset_time: same5hReset },
+      '3p': { remaining_percentage: 100 }
+    }
+  );
+  assert.strictEqual(inferredIssue57.claudeopus55low, undefined, 'claudeopus55low must never be inferred into gemini');
+  assert.strictEqual(inferredIssue57.claudeopus55medium, undefined, 'claudeopus55medium must never be inferred into gemini');
+  assert.strictEqual(inferredIssue57.claudeopus55high, undefined, 'claudeopus55high must never be inferred into gemini');
+  assert.strictEqual(inferredIssue57.claudesonnet55low, undefined, 'claudesonnet55low must never be inferred into gemini');
+  assert.strictEqual(inferredIssue57.claudesonnet55medium, undefined, 'claudesonnet55medium must never be inferred into gemini');
+  assert.strictEqual(inferredIssue57.claudesonnet55high, undefined, 'claudesonnet55high must never be inferred into gemini');
+  assert.strictEqual(inferredIssue57.gptoss120b, undefined, 'gptoss120b must never be inferred into gemini');
+  assert.strictEqual(inferredIssue57.openaio3, undefined, 'openaio3 must never be inferred into gemini');
+  assert.strictEqual(inferredIssue57.anthropicclaude, undefined, 'anthropicclaude must never be inferred into gemini');
+  assert.strictEqual(inferredIssue57.modelplaceholderm601, undefined, 'Placeholder key whose entry.name is Claude must never be inferred into gemini');
+  assert.strictEqual(inferredIssue57.gemini4neonhigh, 'gemini', 'Same-brand Gemini model must still infer into gemini');
+
+  // Bug 2B: Reverse direction (Gemini/Google model must never be inferred into 3p)
+  const inferredReverse = inferModelPoolsFromModels(
+    {
+      gemini4neonhigh: { name: 'Gemini 4 Neon (High)', remaining_percentage: 100, reset_time: same5hReset },
+      googleflash: { name: 'Google Flash', remaining_percentage: 100, reset_time: same5hReset },
+      claudeopus55high: { name: 'Claude Opus 5.5 (High)', remaining_percentage: 97, reset_time: same5hReset }
+    },
+    {
+      gemini: { remaining_percentage: 100 },
+      '3p': { remaining_percentage: 98, reset_time: same5hReset }
+    }
+  );
+  assert.strictEqual(inferredReverse.gemini4neonhigh, undefined, 'gemini4neonhigh must never be inferred into 3p');
+  assert.strictEqual(inferredReverse.googleflash, undefined, 'googleflash must never be inferred into 3p');
+  assert.strictEqual(inferredReverse.claudeopus55high, '3p', 'Same-brand Claude model may infer into 3p');
+
+  // Bug 2C: Unbranded model variant (including placeholder key via entry.name) whose base model is already authoritatively mapped in knownPools must not be inferred into a conflicting pool
+  const inferredWithKnownPools = inferModelPoolsFromModels(
+    {
+      novaprohigh: { name: 'Nova Pro (High)', remaining_percentage: 100, reset_time: same5hReset },
+      modelplaceholderm999: { name: 'Nova Pro (High)', remaining_percentage: 100, reset_time: same5hReset },
+      brandnewcodename: { name: 'Brand New Codename', remaining_percentage: 98, reset_time: same5hReset }
+    },
+    {
+      gemini: { remaining_percentage: 98, reset_time: same5hReset },
+      nova: { remaining_percentage: 100 }
+    },
+    { novapro: 'nova' }
+  );
+  assert.strictEqual(inferredWithKnownPools.novaprohigh, undefined, 'Variant of authoritative knownPools entry novapro -> nova must not be inferred into gemini');
+  assert.strictEqual(inferredWithKnownPools.modelplaceholderm999, undefined, 'Placeholder key whose entry.name matches knownPools novapro -> nova must not be inferred into gemini');
+  assert.strictEqual(inferredWithKnownPools.brandnewcodename, 'gemini', 'Consumed (<100%) unmapped unbranded model may still infer into gemini');
+
+  // Bug 2D: Symmetric sub-pool inference (Gemini 5 Ultra -> ultra, placeholder Claude -> claude) and sub-brand guard (GPT -> claude rejected)
+  const inferredDedicatedSubPools = inferModelPoolsFromModels(
+    {
+      gemini5ultra: { name: 'Gemini 5 Ultra', remaining_percentage: 80, reset_time: same5hReset }
+    },
+    {
+      ultra: { remaining_percentage: 80, reset_time: same5hReset }
+    }
+  );
+  assert.strictEqual(inferredDedicatedSubPools.gemini5ultra, 'ultra', 'Dedicated Gemini sub-pool matching model name must infer cleanly');
+
+  const inferredClaudeSubPool = inferModelPoolsFromModels(
+    {
+      modelplaceholderm26: { name: 'Claude Opus 5.5 (High)', remaining_percentage: 80, reset_time: same5hReset },
+      gptoss120b: { name: 'GPT-OSS 120B', remaining_percentage: 80, reset_time: same5hReset }
+    },
+    {
+      claude: { remaining_percentage: 80, reset_time: same5hReset }
+    }
+  );
+  assert.strictEqual(inferredClaudeSubPool.modelplaceholderm26, 'claude', 'Placeholder key whose entry.name matches claude sub-pool must infer cleanly');
+  assert.strictEqual(inferredClaudeSubPool.gptoss120b, undefined, 'GPT model must not infer into a claude-only pool');
+
+  // Bug 2E: Unbranded 100% model must NOT be poisoned into gemini when another non-Argon pool (e.g. 3p) is unused at 100% and omitted reset_time
+  const inferredUnusedPoolAmbiguity = inferModelPoolsFromModels(
+    {
+      deepseekr2high: { name: 'DeepSeek R2 (High)', remaining_percentage: 100, reset_time: same5hReset },
+      gemini4neonhigh: { name: 'Gemini 4 Neon (High)', remaining_percentage: 100, reset_time: same5hReset },
+      consumedcodename: { name: 'Consumed Codename', remaining_percentage: 98, reset_time: same5hReset }
+    },
+    {
+      gemini: { remaining_percentage: 98, reset_time: same5hReset },
+      '3p': { remaining_percentage: 100 }
+    }
+  );
+  assert.strictEqual(inferredUnusedPoolAmbiguity.deepseekr2high, undefined, 'Unbranded 100% model must not be poisoned into gemini when 3p is unused without reset_time');
+  assert.strictEqual(inferredUnusedPoolAmbiguity.gemini4neonhigh, 'gemini', 'Same-brand 100% Gemini model still unambiguously infers into gemini (3p is brand-conflicting)');
+  assert.strictEqual(inferredUnusedPoolAmbiguity.consumedcodename, 'gemini', 'Consumed (<100%) unbranded model cannot belong to unused 100% 3p pool and infers into gemini');
+
+  // Bug 1E: Cold-start mergeQuotaCacheSnapshots(null, next) must sanitize cross-brand and malformed modelPools (including placeholder keys via models/modelLimits)
+  const mergedNoPrev = mergeQuotaCacheSnapshots(null, {
+    email: 'cold@example.com',
+    updatedAt: now,
+    lsUpdatedAt: now,
+    models: {
+      modelplaceholderm26: { name: 'Claude Opus 5.5 (High)', remaining_percentage: 100 }
+    },
+    modelLimits: {
+      modelplaceholderm418: { displayName: 'Gemini 4 Argon (Medium)', slug: 'gemini-4-argon-medium', limit: 512000 }
+    },
+    modelPools: {
+      gemini4neon: 'gemini',
+      claudeopus55: '3p',
+      claudeopus55high: 'gemini',
+      gemini4hydrogen: '3p',
+      modelplaceholderm26: 'gemini',
+      modelplaceholderm418: '3p'
+    }
+  }, now);
+  assert.deepStrictEqual(mergedNoPrev.modelPools, { gemini4neon: 'gemini', claudeopus55: '3p' });
+  const mergedNoPrevArrayPools = mergeQuotaCacheSnapshots(null, {
+    email: 'cold@example.com',
+    modelPools: ['invalid']
+  }, now);
+  assert.deepStrictEqual(mergedNoPrevArrayPools.modelPools, {});
+
+  // Bug 2F: parseModelPools itself must reject cross-brand group descriptions & structured items (including placeholder paired with conflicting displayName)
+  const parsedClean = parseModelPools({
+    groups: [
+      {
+        displayName: 'Gemini Models',
+        description: 'Models within this group: Gemini 4 Neon, Claude Opus 5.5 (High)',
+        models: [
+          { displayName: 'Claude Opus 5.5 (High)', model: 'MODEL_PLACEHOLDER_M26' },
+          { displayName: 'Gemini 4 Hydrogen', model: 'MODEL_PLACEHOLDER_M525' }
+        ],
+        buckets: [{ bucketId: 'gemini-5h', window: '5h', remainingFraction: 0.9, resetTime: same5hReset }]
+      },
+      {
+        displayName: 'Claude Models',
+        description: 'Models within this group: Claude Opus 5.5, Gemini 4 Neon',
+        models: [
+          { displayName: 'Gemini 4 Argon', model: 'MODEL_PLACEHOLDER_M418' },
+          { displayName: 'Claude Sonnet 5.5', model: 'MODEL_PLACEHOLDER_M27' }
+        ],
+        buckets: [{ bucketId: '3p-5h', window: '5h', remainingFraction: 1.0 }]
+      }
+    ]
+  });
+  assert.strictEqual(parsedClean.gemini4neon, 'gemini');
+  assert.strictEqual(parsedClean.gemini4hydrogen, 'gemini');
+  assert.strictEqual(parsedClean.modelplaceholderm525, 'gemini');
+  assert.strictEqual(parsedClean.claudeopus55, '3p');
+  assert.strictEqual(parsedClean.claudesonnet55, '3p');
+  assert.strictEqual(parsedClean.modelplaceholderm27, '3p');
+  assert.strictEqual(parsedClean.claudeopus55high, undefined, 'parseModelPools must reject Claude in gemini description');
+  assert.strictEqual(parsedClean.modelplaceholderm26, undefined, 'parseModelPools must reject placeholder paired with Claude displayName in gemini group');
+  assert.strictEqual(parsedClean.modelplaceholderm418, undefined, 'parseModelPools must reject placeholder paired with Gemini displayName in 3p group');
+
+  // sanitizeModelPools with catalog context strips placeholder cross-brand entries while preserving non-conflicting dedicated sub-pools
+  assert.deepStrictEqual(
+    sanitizeModelPools(
+      { modelplaceholderm26: 'gemini', modelplaceholderm27: 'claude', claudeopus55: '3p' },
+      {
+        models: {
+          modelplaceholderm26: { name: 'Claude Opus 5.5 (High)' },
+          modelplaceholderm27: { name: 'Claude Sonnet 5.5 (High)' }
+        }
+      }
+    ),
+    { modelplaceholderm27: 'claude', claudeopus55: '3p' }
+  );
+
+  console.log("✅ Issue #57 live LS upward update and pool poisoning tests passed.");
+}
+
+async function testColdStartCliScriptSanitizesModelPools() {
+  console.log("Testing fetch-local-quota.mjs CLI cold start (prev=null) & direct fetchLiveQuotaCache() sanitize modelPools...");
+  const same5hReset = new Date(Date.now() + 4 * 3600 * 1000).toISOString();
+  const thirdParty5hReset = new Date(Date.now() + 3 * 3600 * 1000).toISOString();
+  const server = http.createServer((req, res) => {
+    req.resume();
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    if (req.url === '/exa.language_server_pb.LanguageServerService/GetUserStatus') {
+      res.end(JSON.stringify({
+        userStatus: {
+          email: 'coldcli@example.com',
+          userTier: { name: 'Pro' },
+          cascadeModelConfigData: {
+            clientModelConfigs: [
+              { label: 'Claude Opus 5.5 (High)', quotaInfo: { remainingFraction: 0.85, resetTime: thirdParty5hReset } }
+            ]
+          }
+        }
+      }));
+      return;
+    }
+    if (req.url === '/exa.language_server_pb.LanguageServerService/GetAvailableModels') {
+      res.end(JSON.stringify({
+        response: {
+          models: {
+            'claude-opus-5-5-high': {
+              displayName: 'Claude Opus 5.5 (High)',
+              maxTokens: 200000,
+              model: 'MODEL_PLACEHOLDER_M26'
+            }
+          }
+        }
+      }));
+      return;
+    }
+    if (req.url === '/exa.language_server_pb.LanguageServerService/RetrieveUserQuotaSummary') {
+      res.end(JSON.stringify({
+        groups: [
+          {
+            displayName: 'Gemini Models',
+            description: 'Models within this group: Gemini 4 Neon, Claude Opus 5.5 (High)',
+            models: ['MODEL_PLACEHOLDER_M26'],
+            buckets: [{ bucketId: 'gemini-5h', window: '5h', remainingFraction: 0.88, resetTime: same5hReset }]
+          },
+          {
+            displayName: 'Claude Models',
+            description: 'Models within this group: Claude Opus 5.5, Gemini 4 Hydrogen',
+            buckets: [{ bucketId: '3p-5h', window: '5h', remainingFraction: 0.85, resetTime: thirdParty5hReset }]
+          }
+        ]
+      }));
+      return;
+    }
+    res.end(JSON.stringify({}));
+  });
+
+  const tempHome = fs.mkdtempSync(join(os.tmpdir(), 'fetch-quota-coldstart-'));
+  const origHome = process.env.HOME;
+  const origProfile = process.env.USERPROFILE;
+  const origLs = process.env.ANTIGRAVITY_LS_ADDRESS;
+  const origTok = process.env.ANTIGRAVITY_CSRF_TOKEN;
+  try {
+    await new Promise((resolve, reject) => {
+      server.once('error', reject);
+      server.listen(0, '127.0.0.1', resolve);
+    });
+    const port = server.address().port;
+    // Probe loopback connectivity first so sandbox EPERM is detected cleanly instead of silent child exit
+    await requestUserStatus(port, 'tok-cold-cli', '127.0.0.1', false);
+
+    // 1. Direct caller of fetchLiveQuotaCache() must receive clean modelPools (strips polluted description + placeholder via modelLimits, and allows valid 3p inference!)
+    process.env.HOME = tempHome;
+    process.env.USERPROFILE = tempHome;
+    process.env.ANTIGRAVITY_LS_ADDRESS = `127.0.0.1:${port}`;
+    process.env.ANTIGRAVITY_CSRF_TOKEN = 'tok-cold-cli';
+    const directCache = await fetchLiveQuotaCache();
+    assert.ok(directCache, 'Direct fetchLiveQuotaCache() must return live cache');
+    assert.deepStrictEqual(
+      directCache.modelPools,
+      { gemini4neon: 'gemini', claudeopus55: '3p', claudeopus55high: '3p' },
+      'Direct fetchLiveQuotaCache() must strip cross-brand pollution (including placeholder via modelLimits) and let valid 3p inference succeed'
+    );
+
+    // 2. Cold-start CLI child process (prev=null) writes sanitized modelPools to real_quota_cache.json
+    const scriptPath = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'fetch-local-quota.mjs');
+    const childResult = await new Promise((resolve, reject) => {
+      const child = spawn(process.execPath, [scriptPath], {
+        env: {
+          ...process.env,
+          HOME: tempHome,
+          USERPROFILE: tempHome,
+          ANTIGRAVITY_LS_ADDRESS: `127.0.0.1:${port}`,
+          ANTIGRAVITY_CSRF_TOKEN: 'tok-cold-cli',
+          DISABLE_QUOTA_HOOK: '1'
+        },
+        stdio: ['ignore', 'pipe', 'pipe']
+      });
+      let stderr = '';
+      child.stderr.on('data', chunk => { stderr += chunk; });
+      const timer = setTimeout(() => {
+        child.kill('SIGKILL');
+        reject(new Error('fetch-local-quota.mjs timed out'));
+      }, 5000);
+      child.on('error', err => { clearTimeout(timer); reject(err); });
+      child.on('close', code => { clearTimeout(timer); resolve({ code, stderr }); });
+    });
+    assert.strictEqual(childResult.code, 0, `fetch-local-quota.mjs must exit 0, stderr: ${childResult.stderr}`);
+    const cacheFile = join(tempHome, '.gemini', 'tmp', 'real_quota_cache.json');
+    assert.strictEqual(fs.existsSync(cacheFile), true, 'Cold-start CLI run must write real_quota_cache.json');
+    const saved = JSON.parse(fs.readFileSync(cacheFile, 'utf8'));
+    assert.strictEqual(saved.email, 'coldcli@example.com');
+    assert.deepStrictEqual(
+      saved.modelPools,
+      { gemini4neon: 'gemini', claudeopus55: '3p', claudeopus55high: '3p' },
+      'Cold-start CLI run (prev=null) must persist sanitized modelPools'
+    );
+    console.log("✅ fetch-local-quota.mjs CLI cold start & direct fetchLiveQuotaCache() modelPools sanitization passed.");
+  } catch (err) {
+    if (err?.code === 'EPERM' || err?.message?.includes('EPERM')) {
+      console.log("⚠️ Sandbox network restriction detected (EPERM). Cold start CLI test skipped.");
+      return;
+    }
+    throw err;
+  } finally {
+    if (origHome === undefined) delete process.env.HOME; else process.env.HOME = origHome;
+    if (origProfile === undefined) delete process.env.USERPROFILE; else process.env.USERPROFILE = origProfile;
+    if (origLs === undefined) delete process.env.ANTIGRAVITY_LS_ADDRESS; else process.env.ANTIGRAVITY_LS_ADDRESS = origLs;
+    if (origTok === undefined) delete process.env.ANTIGRAVITY_CSRF_TOKEN; else process.env.ANTIGRAVITY_CSRF_TOKEN = origTok;
+    try { fs.rmSync(tempHome, { recursive: true, force: true }); } catch (_) {}
+    try { await new Promise(resolve => server.close(resolve)); } catch (_) {}
+  }
+}
+
 async function runAll() {
   try {
     testParseWeeklyBucketsUnwrapped();
     testParseWeeklyBucketsWrappedAndCamelCase();
     testMergeQuotaBuckets();
     testAccountSwitchingCacheIsolation();
+    testIssue57LiveLsUpwardUpdateAndPoolPoisoning();
+    await testColdStartCliScriptSanitizesModelPools();
     testParseModelLimitsAndGeneratorContext();
     testParseModelPoolsAndInference();
     await testHttpEndpointAndEnvDiscovery();

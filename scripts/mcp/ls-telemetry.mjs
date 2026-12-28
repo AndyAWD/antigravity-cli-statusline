@@ -27,7 +27,8 @@ import {
   parseModelPools,
   parseUserStatusModels,
   readAnnotationTitleAsync,
-  requestConversation
+  requestConversation,
+  sanitizeModelPools
 } from '../../skills/agy-cli-statusline/scripts/lib/collectors/ls-rpc.mjs';
 import {
   normalizeUsageSnapshot,
@@ -537,19 +538,20 @@ export async function collectLsTelemetryAsync({
 
       const weekly = summaryRes ? parseWeeklyBuckets(summaryRes) : {};
       const shortTerm = summaryRes ? parseShortTermBuckets(summaryRes) : {};
-      const modelPools = summaryRes ? parseModelPools(summaryRes) : {};
-      const inferredPools = inferModelPoolsFromModels(allModels, shortTerm);
+      const modelPools = summaryRes ? sanitizeModelPools(parseModelPools(summaryRes)) : {};
+      const inferredPools = inferModelPoolsFromModels(allModels, shortTerm, modelPools);
       for (const [k, pool] of Object.entries(inferredPools)) {
         if (!modelPools[k]) modelPools[k] = pool;
       }
       const modelLimits = modelsRes ? parseModelLimits(modelsRes) : {};
       const modelLimitsUpdatedAt = Object.keys(modelLimits).length > 0 ? now : 0;
+      const cleanModelPools = sanitizeModelPools(modelPools, { models: allModels, modelLimits });
 
       liveData = {
         models: allModels,
         weekly,
         shortTerm,
-        modelPools,
+        modelPools: cleanModelPools,
         modelLimits,
         ...(modelLimitsUpdatedAt > 0 ? { modelLimitsUpdatedAt } : {}),
         updatedAt: now,
@@ -721,12 +723,15 @@ export async function collectLsTelemetryAsync({
   }
 
   if (liveData) {
+    let prev = null;
     if (pluginQuotaCachePath) {
       try {
-        const prev = await readJsonSafeAsync(pluginQuotaCachePath);
-        if (prev) {
-          liveData = mergeQuotaCacheSnapshots(prev, liveData);
-        }
+        prev = await readJsonSafeAsync(pluginQuotaCachePath);
+      } catch (_) {}
+    }
+    liveData = mergeQuotaCacheSnapshots(prev, liveData);
+    if (pluginQuotaCachePath) {
+      try {
         await writeFileAndVerifyNoBOM(pluginQuotaCachePath, JSON.stringify(liveData, null, 2));
       } catch (_) {}
     }
@@ -750,24 +755,55 @@ export async function collectLsTelemetryAsync({
     readJsonSafeAsync(cliQuotaCachePath)
   ]);
 
+  const sanitizeFallbackCache = (snapshot, catalogContext = snapshot) => {
+    if (!snapshot || typeof snapshot !== 'object') return snapshot;
+    if (snapshot.modelPools === undefined) return snapshot;
+    const cleanPools = sanitizeModelPools(snapshot.modelPools, catalogContext);
+    if (
+      snapshot.modelPools &&
+      typeof snapshot.modelPools === 'object' &&
+      !Array.isArray(snapshot.modelPools) &&
+      Object.keys(cleanPools).length === Object.keys(snapshot.modelPools).length
+    ) {
+      return snapshot;
+    }
+    return { ...snapshot, modelPools: cleanPools };
+  };
+
   const mergeFallbackCatalog = (primary, secondary) => {
-    if (!primary || !secondary || isDifferentAccount(primary.email, secondary.email)) return primary;
-    const primaryHasLimits = Boolean(primary.modelLimits && typeof primary.modelLimits === 'object' && Object.keys(primary.modelLimits).length > 0);
-    const secondaryHasLimits = Boolean(secondary.modelLimits && typeof secondary.modelLimits === 'object' && Object.keys(secondary.modelLimits).length > 0);
-    const primaryHasPools = Boolean(primary.modelPools && typeof primary.modelPools === 'object' && Object.keys(primary.modelPools).length > 0);
-    const secondaryHasPools = Boolean(secondary.modelPools && typeof secondary.modelPools === 'object' && Object.keys(secondary.modelPools).length > 0);
+    const cleanPrimary = sanitizeFallbackCache(primary);
+    if (!cleanPrimary || !secondary || isDifferentAccount(cleanPrimary.email, secondary.email)) {
+      return cleanPrimary;
+    }
+    const mergedCatalogContext = {
+      modelLimits: {
+        ...(secondary.modelLimits && typeof secondary.modelLimits === 'object' && !Array.isArray(secondary.modelLimits) ? secondary.modelLimits : {}),
+        ...(cleanPrimary.modelLimits && typeof cleanPrimary.modelLimits === 'object' && !Array.isArray(cleanPrimary.modelLimits) ? cleanPrimary.modelLimits : {})
+      },
+      models: {
+        ...(secondary.models && typeof secondary.models === 'object' && !Array.isArray(secondary.models) ? secondary.models : {}),
+        ...(cleanPrimary.models && typeof cleanPrimary.models === 'object' && !Array.isArray(cleanPrimary.models) ? cleanPrimary.models : {})
+      }
+    };
+    const sanitizedPrimary = sanitizeFallbackCache(cleanPrimary, mergedCatalogContext);
+    const primaryHasLimits = Boolean(sanitizedPrimary.modelLimits && typeof sanitizedPrimary.modelLimits === 'object' && !Array.isArray(sanitizedPrimary.modelLimits) && Object.keys(sanitizedPrimary.modelLimits).length > 0);
+    const secondaryHasLimits = Boolean(secondary.modelLimits && typeof secondary.modelLimits === 'object' && !Array.isArray(secondary.modelLimits) && Object.keys(secondary.modelLimits).length > 0);
+    const cleanPrimaryPools = sanitizeModelPools(sanitizedPrimary.modelPools, mergedCatalogContext);
+    const cleanSecondaryPools = sanitizeModelPools(secondary.modelPools, mergedCatalogContext);
+    const primaryHasPools = Object.keys(cleanPrimaryPools).length > 0;
+    const secondaryHasPools = Object.keys(cleanSecondaryPools).length > 0;
     if ((primaryHasLimits || !secondaryHasLimits) && (primaryHasPools || !secondaryHasPools)) {
-      return primary;
+      return sanitizedPrimary;
     }
     return {
-      ...primary,
+      ...sanitizedPrimary,
       ...(!primaryHasLimits && secondaryHasLimits
         ? {
             modelLimits: secondary.modelLimits,
             ...(secondary.modelLimitsUpdatedAt ? { modelLimitsUpdatedAt: secondary.modelLimitsUpdatedAt } : {})
           }
         : {}),
-      ...(!primaryHasPools && secondaryHasPools ? { modelPools: secondary.modelPools } : {})
+      ...(!primaryHasPools && secondaryHasPools ? { modelPools: cleanSecondaryPools } : {})
     };
   };
 
@@ -806,7 +842,7 @@ export async function collectLsTelemetryAsync({
 
   if (pluginCache) {
     return {
-      cache: pluginCache,
+      cache: sanitizeFallbackCache(pluginCache),
       runtimeTelemetry,
       runtimeTelemetrySource,
       conversationTitle: resolvedConversationTitle,
@@ -822,7 +858,7 @@ export async function collectLsTelemetryAsync({
 
   if (cliCache) {
     return {
-      cache: cliCache,
+      cache: sanitizeFallbackCache(cliCache),
       runtimeTelemetry,
       runtimeTelemetrySource,
       conversationTitle: resolvedConversationTitle,

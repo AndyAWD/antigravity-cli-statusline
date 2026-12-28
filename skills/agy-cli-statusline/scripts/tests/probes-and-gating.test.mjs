@@ -1,4 +1,4 @@
-import { writeFileSync, readFileSync, mkdirSync, rmSync, mkdtempSync, existsSync, readdirSync } from 'fs';
+import { writeFileSync, readFileSync, mkdirSync, rmSync, mkdtempSync, existsSync, readdirSync, statSync, utimesSync } from 'fs';
 import { join } from 'path';
 import os from 'os';
 import { spawn, execFileSync } from 'child_process';
@@ -7,6 +7,7 @@ import {
   stripAnsi,
   getDisplayWidth,
   getGitBranch,
+  getGitDirty,
   extractMetricsAsync,
   calculateContextUsageAsync
 } from '../statusline-quota.mjs';
@@ -89,18 +90,23 @@ async function main() {
 
       // 2. Single-item gating: enabling one probe runs only that probe
       const branchCalls = [];
+      const branchOpts = [];
       const branchMetrics = await extractMetricsAsync(
         metaR34, 'us', 'Gemini 3.5 Flash', null, {}, quotaInfoR34, ctxInfoR34, quotaInfoR34,
         {
           footerItems: ['git-branch'],
-          execFn: async (cmd) => {
+          execFn: async (cmd, opts) => {
             branchCalls.push(cmd);
+            branchOpts.push(opts);
             return { stdout: 'feat-r34', ok: true, notFound: false };
           }
         }
       );
       assert.strictEqual(branchCalls.length, 1);
       assert.ok(branchCalls[0].includes('branch'), `Expected git branch probe, got: ${branchCalls[0]}`);
+      assert.strictEqual(branchOpts[0]?.execArgs?.[0], '--no-optional-locks', 'git-branch probe must pass --no-optional-locks');
+      assert.strictEqual(branchOpts[0]?.env?.GIT_OPTIONAL_LOCKS, '0', 'git-branch probe must set GIT_OPTIONAL_LOCKS=0');
+      assert.strictEqual(branchOpts[0]?.killSignal, 'SIGTERM', 'git-branch probe must use SIGTERM instead of SIGKILL');
       assert.strictEqual(branchMetrics.gitBranch, 'feat-r34');
       assert.strictEqual(branchMetrics.vcsDirtyFlag, false);
       assert.strictEqual(branchMetrics.memUsage, '0MB');
@@ -110,18 +116,23 @@ async function main() {
       assert.strictEqual(branchMetrics.artifactsCount, 0);
 
       const dirtyCalls = [];
+      const dirtyOpts = [];
       const dirtyMetrics = await extractMetricsAsync(
         metaR34, 'us', 'Gemini 3.5 Flash', null, {}, quotaInfoR34, ctxInfoR34, quotaInfoR34,
         {
           footerItems: ['vcs-dirty'],
-          execFn: async (cmd) => {
+          execFn: async (cmd, opts) => {
             dirtyCalls.push(cmd);
+            dirtyOpts.push(opts);
             return { stdout: '?? dirty.txt', ok: true, notFound: false };
           }
         }
       );
       assert.strictEqual(dirtyCalls.length, 1);
       assert.ok(dirtyCalls[0].includes('status --porcelain'), `Expected git status probe, got: ${dirtyCalls[0]}`);
+      assert.strictEqual(dirtyOpts[0]?.execArgs?.[0], '--no-optional-locks', 'vcs-dirty probe must pass --no-optional-locks');
+      assert.strictEqual(dirtyOpts[0]?.env?.GIT_OPTIONAL_LOCKS, '0', 'vcs-dirty probe must set GIT_OPTIONAL_LOCKS=0');
+      assert.strictEqual(dirtyOpts[0]?.killSignal, 'SIGTERM', 'vcs-dirty probe must use SIGTERM instead of SIGKILL');
       assert.strictEqual(dirtyMetrics.vcsDirtyFlag, true);
       assert.strictEqual(dirtyMetrics.gitBranch, 'No VC');
       assert.strictEqual(dirtyMetrics.memUsage, '0MB');
@@ -438,7 +449,37 @@ async function main() {
       assert.ok(resWatchdog.stdout.trim().length > 0, 'Watchdog statusline must always emit non-empty output');
       assert.ok(watchdogElapsed < 2000, `Watchdog statusline took too long (${watchdogElapsed}ms)`);
 
-      // 8. sandbox-status follows binary official spec (meta.sandbox.enabled only) across 4 locales & E2E
+      // 8. getGitDirty must never acquire index.lock or rewrite .git/index (even with stale index mtime or existing lock)
+      const lockSafeRepo = join(sandboxR34, 'lock-safe-repo');
+      mkdirSync(lockSafeRepo, { recursive: true });
+      execFileSync('git', ['init', '-b', 'main'], { cwd: lockSafeRepo, windowsHide: true, stdio: 'ignore' });
+      execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: lockSafeRepo, windowsHide: true, stdio: 'ignore' });
+      execFileSync('git', ['config', 'user.name', 'Test'], { cwd: lockSafeRepo, windowsHide: true, stdio: 'ignore' });
+      const trackedPath = join(lockSafeRepo, 'tracked.txt');
+      writeFileSync(trackedPath, 'clean\n', 'utf8');
+      execFileSync('git', ['add', 'tracked.txt'], { cwd: lockSafeRepo, windowsHide: true, stdio: 'ignore' });
+      execFileSync('git', ['commit', '-m', 'init'], { cwd: lockSafeRepo, windowsHide: true, stdio: 'ignore' });
+
+      const indexPath = join(lockSafeRepo, '.git', 'index');
+      const lockPath = join(lockSafeRepo, '.git', 'index.lock');
+      const oldTime = new Date('2020-01-01T00:00:00.000Z');
+      utimesSync(indexPath, oldTime, oldTime);
+      const touchedTime = new Date('2021-01-01T00:00:00.000Z');
+      utimesSync(trackedPath, touchedTime, touchedTime);
+
+      assert.strictEqual(await getGitDirty(lockSafeRepo), false, 'Untouched content must report clean without rewriting index');
+      assert.strictEqual(existsSync(lockPath), false, 'getGitDirty must not leave behind .git/index.lock');
+      assert.strictEqual(
+        Math.floor(statSync(indexPath).mtimeMs / 1000),
+        Math.floor(oldTime.getTime() / 1000),
+        'getGitDirty must not rewrite .git/index when refreshing stat cache'
+      );
+
+      writeFileSync(lockPath, '', 'utf8');
+      writeFileSync(trackedPath, 'modified\n', 'utf8');
+      assert.strictEqual(await getGitDirty(lockSafeRepo), true, 'getGitDirty must still detect dirty worktree when .git/index.lock exists');
+
+      // 9. sandbox-status follows binary official spec (meta.sandbox.enabled only) across 4 locales & E2E
       const sandboxExpectations = {
         'zh-tw': { on: '啟用', off: '關閉' },
         'zh-cn': { on: '启用', off: '关闭' },

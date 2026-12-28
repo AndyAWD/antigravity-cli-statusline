@@ -64,12 +64,15 @@ import {
 import { extractMetricsAsync, getGitBranch, getGitDirty, startIndependentProbes } from './lib/collectors/probes.mjs';
 import {
   hasQuotaWindowBackwardJump,
+  mergeMetaQuotaBuckets,
   mergeQuotaBuckets,
   parseMetaQuota,
   resolveModelQuota,
   resolveQuotaPool,
   resolveWeeklyQuota,
-  triggerQuotaUpdateIfNeededAsync
+  sanitizeModelPools,
+  triggerQuotaUpdateIfNeededAsync,
+  updateSuppressedMetaBuckets
 } from './lib/collectors/quota.mjs';
 import {
   formatAbsoluteResetTime,
@@ -577,6 +580,8 @@ async function main() {
     const isCacheStale = (!cache || !lastUpdatedAt || cacheAgeMs >= 15000) && (!lastUpdatedAt || lastAttemptAgeMs >= 15000);
 
     let freshlyFetchedFromLs = false;
+    let freshLsShortTerm = null;
+    let freshLsWeekly = null;
     let timedOut = false;
     let shouldPersistCache = false;
 
@@ -666,6 +671,8 @@ async function main() {
         ({ effectiveMeta, quotaMeta } = buildEffectiveMetas(fallbackModel, effectiveCache));
       }
       freshlyFetchedFromLs = updateRes.freshlyFetchedFromLs;
+      freshLsShortTerm = updateRes.freshLsShortTerm || null;
+      freshLsWeekly = updateRes.freshLsWeekly || null;
       timedOut = updateRes.timedOut;
       if (needsLsForTitle) {
         const homeDir = process.env.HOME || process.env.USERPROFILE || os.homedir();
@@ -711,8 +718,22 @@ async function main() {
           updatedAt: Date.now()
         };
       } else {
-        cache.shortTerm = mergeQuotaBuckets(cache.shortTerm, metaQuota.shortTerm, true);
-        cache.weekly = mergeQuotaBuckets(cache.weekly, metaQuota.weekly, true);
+        const prevSupShort = cache.suppressedMetaQuota?.shortTerm || null;
+        const prevSupWeekly = cache.suppressedMetaQuota?.weekly || null;
+        const mergedShort = mergeMetaQuotaBuckets(cache.shortTerm, metaQuota.shortTerm, freshLsShortTerm, prevSupShort);
+        const mergedWeekly = mergeMetaQuotaBuckets(cache.weekly, metaQuota.weekly, freshLsWeekly, prevSupWeekly);
+        const nextSupShort = updateSuppressedMetaBuckets(mergedShort, metaQuota.shortTerm, freshLsShortTerm, prevSupShort);
+        const nextSupWeekly = updateSuppressedMetaBuckets(mergedWeekly, metaQuota.weekly, freshLsWeekly, prevSupWeekly);
+        cache.shortTerm = mergedShort;
+        cache.weekly = mergedWeekly;
+        if (nextSupShort || nextSupWeekly) {
+          cache.suppressedMetaQuota = {
+            ...(nextSupShort ? { shortTerm: nextSupShort } : {}),
+            ...(nextSupWeekly ? { weekly: nextSupWeekly } : {})
+          };
+        } else if (cache.suppressedMetaQuota) {
+          delete cache.suppressedMetaQuota;
+        }
         if (metaPlanTier) cache.planTier = metaPlanTier;
         if (metaEmail) cache.email = metaEmail;
         if (cache.needsInitialSync) delete cache.needsInitialSync;
@@ -741,6 +762,13 @@ async function main() {
     }
 
     if (cache && typeof cache === 'object') {
+      if (cache.modelPools && typeof cache.modelPools === 'object') {
+        const sanitizedPools = sanitizeModelPools(cache.modelPools, cache);
+        if (Array.isArray(cache.modelPools) || Object.keys(sanitizedPools).length !== Object.keys(cache.modelPools).length) {
+          cache.modelPools = sanitizedPools;
+          shouldPersistCache = true;
+        }
+      }
       if (currentState && cache.lastAgentState !== currentState) {
         cache.lastAgentState = currentState;
         shouldPersistCache = true;

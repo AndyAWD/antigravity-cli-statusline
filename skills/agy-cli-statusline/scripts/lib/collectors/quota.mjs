@@ -25,6 +25,133 @@ function matchBrandPoolFromKey(normKey) {
   return '';
 }
 
+function getPoolBrand(poolName) {
+  const normPool = normalizeModelName(poolName);
+  if (!normPool) return '';
+  if (normPool === '3p' || normPool === 'gemini') return normPool;
+  return matchBrandPoolFromKey(normPool);
+}
+
+function isBrandConflictingWithPool(brand, poolName) {
+  if (!brand) return false;
+  const poolBrand = getPoolBrand(poolName);
+  return Boolean(poolBrand && poolBrand !== brand);
+}
+
+function isCrossBrandPoolConflict(rawKey, poolName) {
+  const normKey = normalizeModelName(rawKey);
+  const keyBrand = matchBrandPoolFromKey(normKey);
+  return isBrandConflictingWithPool(keyBrand, poolName);
+}
+
+function isConflictingInferredPool(rawKey, poolName, entryName = '') {
+  const normKey = normalizeModelName(rawKey);
+  const normEntry = normalizeModelName(entryName);
+  const keyBrand = matchBrandPoolFromKey(normKey) || matchBrandPoolFromKey(normEntry);
+  if (!keyBrand) return false;
+  const normPool = normalizeModelName(poolName);
+  if (!normPool) return true;
+  if (isBrandConflictingWithPool(keyBrand, normPool)) return true;
+  if (normPool === keyBrand) return false;
+  if (keyBrand === 'gemini' && getPoolBrand(normPool) === 'gemini') return false;
+  if (normPool.length >= 3 && (normKey.includes(normPool) || normEntry.includes(normPool))) return false;
+  return true;
+}
+
+function resolveModelBrandFromCandidates(candidates, cache = null) {
+  for (const key of candidates) {
+    const brand = matchBrandPoolFromKey(key);
+    if (brand) return brand;
+  }
+  if (cache?.modelLimits && typeof cache.modelLimits === 'object' && !Array.isArray(cache.modelLimits)) {
+    for (const key of candidates) {
+      const entry = cache.modelLimits[key];
+      if (!entry || typeof entry !== 'object') continue;
+      for (const field of [entry.slug, entry.model, entry.displayName]) {
+        if (typeof field !== 'string' || !field.trim()) continue;
+        const limitBrand = matchBrandPoolFromKey(normalizeModelName(field));
+        if (limitBrand) return limitBrand;
+      }
+    }
+  }
+  if (cache?.models && typeof cache.models === 'object' && !Array.isArray(cache.models)) {
+    for (const key of candidates) {
+      const entry = cache.models[key];
+      if (!entry || typeof entry !== 'object') continue;
+      if (typeof entry.name === 'string' && entry.name.trim()) {
+        const modelBrand = matchBrandPoolFromKey(normalizeModelName(entry.name));
+        if (modelBrand) return modelBrand;
+      }
+    }
+  }
+  return '';
+}
+
+function resolveKnownPoolForKey(normKey, knownPools) {
+  if (!normKey || !knownPools || typeof knownPools !== 'object' || Array.isArray(knownPools)) return '';
+  const exact = knownPools[normKey];
+  if (typeof exact === 'string' && exact && !isCrossBrandPoolConflict(normKey, exact)) {
+    return exact;
+  }
+  let bestPool = '';
+  let bestLen = 0;
+  for (const [knownKey, knownPool] of Object.entries(knownPools)) {
+    if (typeof knownPool !== 'string' || !knownPool || knownKey.length < 4) continue;
+    if (isCrossBrandPoolConflict(knownKey, knownPool) || isCrossBrandPoolConflict(normKey, knownPool)) continue;
+    if (normKey.includes(knownKey) && knownKey.length > bestLen) {
+      bestLen = knownKey.length;
+      bestPool = knownPool;
+    }
+  }
+  return bestPool;
+}
+
+/**
+ * 過濾 modelPools 中明顯跨品牌矛盾的污染條目（例如 claude* -> gemini 或 gemini* -> 3p）；
+ * 若提供快取目錄（modelLimits / models），亦一併辨識並清除跨品牌污染之佔位模型鍵。
+ * @param {object|null|undefined} modelPools
+ * @param {object|null} [cache=null]
+ * @returns {Record<string, string>}
+ */
+export function sanitizeModelPools(modelPools, cache = null) {
+  const clean = {};
+  if (!modelPools || typeof modelPools !== 'object' || Array.isArray(modelPools)) return clean;
+  for (const [key, pool] of Object.entries(modelPools)) {
+    if (!key || typeof pool !== 'string' || !pool) continue;
+    const normKey = normalizeModelName(key);
+    if (isCrossBrandPoolConflict(normKey, pool)) continue;
+    if (cache) {
+      const resolvedBrand = resolveModelBrandFromCandidates([normKey], cache);
+      if (isBrandConflictingWithPool(resolvedBrand, pool)) continue;
+    }
+    clean[key] = pool;
+  }
+  return clean;
+}
+
+/**
+ * 自既有配額桶映射表中移除「已過期且不存在於新傳入快照」的幽靈池條目。
+ * @param {object|null|undefined} prevBuckets
+ * @param {object|null|undefined} incomingBuckets
+ * @param {number} [nowMs=Date.now()]
+ * @returns {object}
+ */
+export function pruneExpiredMissingPools(prevBuckets, incomingBuckets, nowMs = Date.now()) {
+  if (!prevBuckets || typeof prevBuckets !== 'object' || Array.isArray(prevBuckets)) return {};
+  if (!incomingBuckets || typeof incomingBuckets !== 'object' || Object.keys(incomingBuckets).length === 0) {
+    return prevBuckets;
+  }
+  const filtered = {};
+  for (const [pool, entry] of Object.entries(prevBuckets)) {
+    if (!entry || typeof entry !== 'object') continue;
+    const resetMs = parsePositiveResetMs(entry.reset_time);
+    if (incomingBuckets[pool] || !(resetMs > 0 && resetMs <= nowMs)) {
+      filtered[pool] = entry;
+    }
+  }
+  return filtered;
+}
+
 function isArgonPoolName(poolName) {
   const lower = String(poolName || '').toLowerCase();
   return lower.includes('argon') || lower.endsWith('-wtu');
@@ -67,24 +194,9 @@ function collectModelCandidateKeys(fallbackModel, meta = null) {
 }
 
 function resolveBrandFallbackPool(candidates, cache = null) {
-  // 第 2 層：明確品牌關鍵字
-  for (const key of candidates) {
-    const brandPool = matchBrandPoolFromKey(key);
-    if (brandPool) return brandPool;
-  }
-
-  // 第 3 層：動態模型目錄 (cache.modelLimits)
-  if (cache?.modelLimits && typeof cache.modelLimits === 'object') {
-    for (const key of candidates) {
-      const entry = cache.modelLimits[key];
-      if (!entry || typeof entry !== 'object') continue;
-      for (const field of [entry.slug, entry.model, entry.displayName]) {
-        if (typeof field !== 'string' || !field.trim()) continue;
-        const limitPool = matchBrandPoolFromKey(normalizeModelName(field));
-        if (limitPool) return limitPool;
-      }
-    }
-  }
+  // 第 2–3 層：明確品牌關鍵字、動態模型目錄 (cache.modelLimits) 與模型快照名稱 (cache.models)
+  const resolvedBrand = resolveModelBrandFromCandidates(candidates, cache);
+  if (resolvedBrand) return resolvedBrand;
 
   // 第 4 層：無快取冷啟動退讓
   for (const key of candidates) {
@@ -144,7 +256,7 @@ export function parseModelPools(summaryResponse) {
         const listText = descMatch[1].replace(/\.\s*$/, '');
         for (const rawName of listText.split(',')) {
           const norm = normalizeModelName(rawName);
-          if (norm.length >= 2) {
+          if (norm.length >= 2 && !isCrossBrandPoolConflict(norm, pool)) {
             modelPools[norm] = pool;
           }
         }
@@ -158,10 +270,18 @@ export function parseModelPools(summaryResponse) {
       const rawCandidates = typeof item === 'string'
         ? [item]
         : (item && typeof item === 'object' ? [item.displayName, item.label, item.name, item.slug, item.model] : []);
+      const normCandidates = [];
       for (const raw of rawCandidates) {
         if (typeof raw !== 'string') continue;
         const norm = normalizeModelName(raw);
         if (norm.length >= 2) {
+          normCandidates.push(norm);
+        }
+      }
+      const itemBrand = resolveModelBrandFromCandidates(normCandidates);
+      if (isBrandConflictingWithPool(itemBrand, pool)) continue;
+      for (const norm of normCandidates) {
+        if (!isCrossBrandPoolConflict(norm, pool)) {
           modelPools[norm] = pool;
         }
       }
@@ -175,19 +295,27 @@ export function parseModelPools(summaryResponse) {
  * 透過 GetUserStatus 模型快照與 RetrieveUserQuotaSummary 短週期桶之唯一重置時間交叉推斷模型配額池歸屬。
  * @param {object} [models={}]
  * @param {object} [shortTerm={}]
+ * @param {object|null} [knownPools=null]
  * @returns {Record<string, string>}
  */
-export function inferModelPoolsFromModels(models = {}, shortTerm = {}) {
+export function inferModelPoolsFromModels(models = {}, shortTerm = {}, knownPools = null) {
   const inferred = {};
   if (!models || typeof models !== 'object' || !shortTerm || typeof shortTerm !== 'object') {
     return inferred;
   }
 
   const resetTimeToPools = new Map();
+  const unusedPoolsWithoutReset = [];
   for (const [pool, bucket] of Object.entries(shortTerm)) {
-    if (!bucket || typeof bucket !== 'object' || isArgonPoolName(pool) || !bucket.reset_time) continue;
-    const resetMs = new Date(bucket.reset_time).getTime();
-    if (isNaN(resetMs) || resetMs <= 0) continue;
+    if (!bucket || typeof bucket !== 'object' || isArgonPoolName(pool)) continue;
+    const resetMs = parsePositiveResetMs(bucket.reset_time);
+    if (resetMs <= 0) {
+      const hasBucketPct = typeof bucket.remaining_percentage === 'number' && !isNaN(bucket.remaining_percentage);
+      if (!hasBucketPct || bucket.remaining_percentage >= 100) {
+        unusedPoolsWithoutReset.push(pool);
+      }
+      continue;
+    }
     const pools = resetTimeToPools.get(resetMs) || [];
     if (!pools.includes(pool)) {
       pools.push(pool);
@@ -199,15 +327,31 @@ export function inferModelPoolsFromModels(models = {}, shortTerm = {}) {
 
   for (const [normKey, entry] of Object.entries(models)) {
     if (!normKey || !entry || typeof entry !== 'object' || !entry.reset_time) continue;
-    const resetMs = new Date(entry.reset_time).getTime();
-    if (isNaN(resetMs) || resetMs <= 0) continue;
+    const resetMs = parsePositiveResetMs(entry.reset_time);
+    if (resetMs <= 0) continue;
     const matchedPools = resetTimeToPools.get(resetMs);
     if (!matchedPools || matchedPools.length !== 1) continue;
 
     const pool = matchedPools[0];
+    if (isConflictingInferredPool(normKey, pool, entry.name)) continue;
+
+    const normEntryName = normalizeModelName(entry.name);
+    const authoritativePool =
+      resolveKnownPoolForKey(normKey, knownPools) ||
+      (normEntryName && normEntryName !== normKey ? resolveKnownPoolForKey(normEntryName, knownPools) : '');
+    if (authoritativePool && authoritativePool !== pool) continue;
+
     const stEntry = shortTerm[pool];
     const hasModelPct = typeof entry.remaining_percentage === 'number' && !isNaN(entry.remaining_percentage);
     const hasStPct = typeof stEntry?.remaining_percentage === 'number' && !isNaN(stEntry.remaining_percentage);
+
+    // 若其他非 Argon 池因未使用（100%）而省略 reset_time 且與此模型無品牌衝突，則 100% 模型歸屬存在歧義，避免誤判入另一池
+    const isUnusedPoolAmbiguous = (!hasModelPct || entry.remaining_percentage >= 100) &&
+      unusedPoolsWithoutReset.some(
+        otherPool => otherPool !== pool && !isConflictingInferredPool(normKey, otherPool, entry.name)
+      );
+    if (isUnusedPoolAmbiguous) continue;
+
     if (!hasModelPct || !hasStPct || Math.abs(entry.remaining_percentage - stEntry.remaining_percentage) <= 5) {
       inferred[normKey] = pool;
     }
@@ -265,19 +409,30 @@ export function normalizeResolvedQuotaEntry(entry, now = Date.now(), graceMs = E
 export function resolveQuotaPool(fallbackModel, cache = null, meta = null) {
   const candidates = collectModelCandidateKeys(fallbackModel, meta);
   if (candidates.length === 0) return '';
+  const modelBrand = resolveModelBrandFromCandidates(candidates, cache);
 
   // 第 1 層：動態群組對照 (cache.modelPools)
-  if (cache?.modelPools && typeof cache.modelPools === 'object') {
+  if (cache?.modelPools && typeof cache.modelPools === 'object' && !Array.isArray(cache.modelPools)) {
     for (const key of candidates) {
       const exact = cache.modelPools[key];
-      if (typeof exact === 'string' && exact) return exact;
+      if (
+        typeof exact === 'string' &&
+        exact &&
+        !isCrossBrandPoolConflict(key, exact) &&
+        !isBrandConflictingWithPool(modelBrand, exact)
+      ) {
+        return exact;
+      }
     }
 
     let bestPool = '';
     let bestLen = 0;
     for (const [modelKey, poolName] of Object.entries(cache.modelPools)) {
       if (typeof poolName !== 'string' || !poolName || modelKey.length < 4) continue;
-      const matched = candidates.some(k => k.length >= 4 && (k.includes(modelKey) || modelKey.includes(k)));
+      if (isCrossBrandPoolConflict(modelKey, poolName) || isBrandConflictingWithPool(modelBrand, poolName)) continue;
+      const matched = candidates.some(
+        k => k.length >= 4 && !isCrossBrandPoolConflict(k, poolName) && (k.includes(modelKey) || modelKey.includes(k))
+      );
       if (matched && modelKey.length > bestLen) {
         bestLen = modelKey.length;
         bestPool = poolName;
@@ -464,13 +619,15 @@ export function mergeQuotaBuckets(baseBuckets = {}, incomingBuckets = {}, prefer
       continue;
     }
 
-    if (!preferLowerWhenSameReset) {
-      merged[pool] = finalizeMergedBucket(inc, isWeekly);
-      continue;
-    }
-
     const hasExistPct = typeof existing.remaining_percentage === 'number' && !isNaN(existing.remaining_percentage);
     const hasIncPct = typeof inc.remaining_percentage === 'number' && !isNaN(inc.remaining_percentage);
+
+    if (!preferLowerWhenSameReset) {
+      merged[pool] = (hasIncPct || !hasExistPct)
+        ? finalizeMergedBucket(inc, isWeekly)
+        : finalizeMergedBucket(existing, isWeekly);
+      continue;
+    }
     if (hasExistPct && hasIncPct) {
       const lowerEntry = existing.remaining_percentage <= inc.remaining_percentage ? existing : inc;
       const higherEntry = existing.remaining_percentage <= inc.remaining_percentage ? inc : existing;
@@ -499,11 +656,222 @@ export function mergeQuotaBuckets(baseBuckets = {}, incomingBuckets = {}, prefer
 }
 
 /**
+ * 記錄即時語言伺服器同重置窗口內「向上調高」時所推翻的舊低值，
+ * 讓後續輪詢冷卻期內若 CLI stdin meta.quota 仍送出同一過期低值，可避免被反覆拉回。
+ * @param {object|null|undefined} prevBuckets
+ * @param {object|null|undefined} nextBuckets
+ * @param {object|null|undefined} [existingSuppressed=null]
+ * @param {number} [nowMs=Date.now()]
+ * @returns {Record<string, { remaining_percentage: number, reset_time?: string }>|null}
+ */
+export function recordUpwardSuppressedBuckets(prevBuckets, nextBuckets, existingSuppressed = null, nowMs = Date.now()) {
+  const out = {};
+  if (existingSuppressed && typeof existingSuppressed === 'object' && !Array.isArray(existingSuppressed)) {
+    for (const [pool, entry] of Object.entries(existingSuppressed)) {
+      if (!entry || typeof entry !== 'object') continue;
+      if (typeof entry.remaining_percentage !== 'number' || isNaN(entry.remaining_percentage)) continue;
+      const supResetMs = parsePositiveResetMs(entry.reset_time);
+      if (supResetMs > 0 && supResetMs <= nowMs) continue;
+      out[pool] = {
+        remaining_percentage: entry.remaining_percentage,
+        ...(supResetMs > 0 ? { reset_time: entry.reset_time } : {})
+      };
+    }
+  }
+  if (nextBuckets && typeof nextBuckets === 'object' && !Array.isArray(nextBuckets)) {
+    const safePrev = (prevBuckets && typeof prevBuckets === 'object' && !Array.isArray(prevBuckets)) ? prevBuckets : {};
+    for (const [pool, nextEntry] of Object.entries(nextBuckets)) {
+      if (!nextEntry || typeof nextEntry !== 'object') continue;
+      if (typeof nextEntry.remaining_percentage !== 'number' || isNaN(nextEntry.remaining_percentage)) continue;
+      const nextResetMs = parsePositiveResetMs(nextEntry.reset_time);
+      if (nextResetMs > 0 && nextResetMs <= nowMs) {
+        delete out[pool];
+        continue;
+      }
+      const prevEntry = safePrev[pool];
+      if (prevEntry && typeof prevEntry === 'object' && typeof prevEntry.remaining_percentage === 'number' && !isNaN(prevEntry.remaining_percentage)) {
+        const prevResetMs = parsePositiveResetMs(prevEntry.reset_time);
+        const { windowThresholdMs } = classifyQuotaWindow(pool, prevEntry, nextEntry, prevResetMs, nextResetMs, nowMs);
+        const isPrevExpired = prevResetMs > 0 && prevResetMs <= nowMs;
+        const isCrossWindow = prevResetMs > 0 && nextResetMs > 0 && Math.abs(nextResetMs - prevResetMs) > windowThresholdMs;
+        if (isPrevExpired || isCrossWindow) {
+          delete out[pool];
+        } else if ((nextEntry.remaining_percentage - prevEntry.remaining_percentage) > 0.05) {
+          const effectiveReset = (nextResetMs > 0 ? nextEntry.reset_time : '') || (prevResetMs > 0 ? prevEntry.reset_time : '');
+          out[pool] = {
+            remaining_percentage: prevEntry.remaining_percentage,
+            ...(effectiveReset ? { reset_time: effectiveReset } : {})
+          };
+        } else if (out[pool] && nextEntry.remaining_percentage <= out[pool].remaining_percentage + 0.05) {
+          delete out[pool];
+        }
+      } else if (out[pool]) {
+        const supResetMs = parsePositiveResetMs(out[pool].reset_time);
+        const { windowThresholdMs } = classifyQuotaWindow(pool, out[pool], nextEntry, supResetMs, nextResetMs, nowMs);
+        const isCrossWindow = nextResetMs > 0 && supResetMs > 0 && Math.abs(nextResetMs - supResetMs) > windowThresholdMs;
+        if (isCrossWindow || nextEntry.remaining_percentage <= out[pool].remaining_percentage + 0.05) {
+          delete out[pool];
+        }
+      }
+    }
+  }
+  return Object.keys(out).length > 0 ? out : null;
+}
+
+function isSameStaleSuppressedMeta(pool, baseEntry, supEntry, metaEntry, now) {
+  if (!baseEntry || typeof baseEntry !== 'object' || !supEntry || typeof supEntry !== 'object' || !metaEntry || typeof metaEntry !== 'object') {
+    return false;
+  }
+  const hasBasePct = typeof baseEntry.remaining_percentage === 'number' && !isNaN(baseEntry.remaining_percentage);
+  const hasSupPct = typeof supEntry.remaining_percentage === 'number' && !isNaN(supEntry.remaining_percentage);
+  const hasMetaPct = typeof metaEntry.remaining_percentage === 'number' && !isNaN(metaEntry.remaining_percentage);
+  if (!hasBasePct || !hasSupPct || !hasMetaPct) return false;
+  const baseResetMs = Math.max(parsePositiveResetMs(baseEntry.reset_time), parsePositiveResetMs(supEntry.reset_time));
+  const metaResetMs = parsePositiveResetMs(metaEntry.reset_time);
+  const { windowThresholdMs } = classifyQuotaWindow(pool, baseEntry, metaEntry, baseResetMs, metaResetMs, now);
+  const isBaseExpired = baseResetMs > 0 && baseResetMs <= now;
+  const isNewerWindow = baseResetMs > 0 && metaResetMs > now && (metaResetMs - baseResetMs) > windowThresholdMs;
+  return !isBaseExpired &&
+    !isNewerWindow &&
+    (baseEntry.remaining_percentage - supEntry.remaining_percentage) > 0.05 &&
+    Math.abs(metaEntry.remaining_percentage - supEntry.remaining_percentage) <= 0.05;
+}
+
+/**
+ * 將 CLI stdin meta.quota 合併至快取桶：
+ * 若本輪已剛由即時 Language Server 取回該池權威配額，同重置窗口與較舊殘留窗口內不允許過期偏低的 meta.quota 將其覆寫；
+ * 在後續輪詢冷卻期內，若 meta.quota 仍重複送出與先前遭即時快照推翻之相同低值（suppressedBuckets），亦持續抑制直到 meta.quota 數值刷新或跨窗口。
+ * 其餘情況維持 preferLowerWhenSameReset = true 防抖合併。
+ * @param {object} [baseBuckets={}]
+ * @param {object} [metaBuckets={}]
+ * @param {object|null} [freshLsBuckets=null]
+ * @param {object|null} [suppressedBuckets=null]
+ * @returns {object}
+ */
+export function mergeMetaQuotaBuckets(baseBuckets = {}, metaBuckets = {}, freshLsBuckets = null, suppressedBuckets = null) {
+  const hasFreshLs = Boolean(
+    freshLsBuckets &&
+    typeof freshLsBuckets === 'object' &&
+    !Array.isArray(freshLsBuckets) &&
+    Object.keys(freshLsBuckets).length > 0
+  );
+  const hasSuppressed = Boolean(
+    suppressedBuckets &&
+    typeof suppressedBuckets === 'object' &&
+    !Array.isArray(suppressedBuckets) &&
+    Object.keys(suppressedBuckets).length > 0
+  );
+  if (!hasFreshLs && !hasSuppressed) {
+    return mergeQuotaBuckets(baseBuckets, metaBuckets, true);
+  }
+  const safeBase = (baseBuckets && typeof baseBuckets === 'object' && !Array.isArray(baseBuckets)) ? baseBuckets : {};
+  const safeMeta = (metaBuckets && typeof metaBuckets === 'object' && !Array.isArray(metaBuckets)) ? metaBuckets : {};
+  const filteredMeta = {};
+  const now = Date.now();
+  for (const [pool, metaEntry] of Object.entries(safeMeta)) {
+    if (!metaEntry || typeof metaEntry !== 'object') continue;
+    const freshEntry = hasFreshLs ? freshLsBuckets[pool] : null;
+    if (freshEntry && typeof freshEntry === 'object') {
+      const baseEntry = safeBase[pool];
+      const freshResetMs = parsePositiveResetMs(freshEntry.reset_time);
+      const baseResetMs = parsePositiveResetMs(baseEntry?.reset_time);
+      const effectiveResetMs = Math.max(freshResetMs, baseResetMs);
+      const metaResetMs = parsePositiveResetMs(metaEntry.reset_time);
+      const { windowThresholdMs } = classifyQuotaWindow(pool, freshEntry, metaEntry, effectiveResetMs, metaResetMs, now);
+      const isFreshExpired = effectiveResetMs > 0 && effectiveResetMs <= now && (metaResetMs === 0 || metaResetMs > now);
+      const isNewerWindow = effectiveResetMs > 0 && metaResetMs > now && (metaResetMs - effectiveResetMs) > windowThresholdMs;
+      if (isFreshExpired || isNewerWindow) {
+        filteredMeta[pool] = metaEntry;
+      }
+      continue;
+    }
+    const supEntry = hasSuppressed ? suppressedBuckets[pool] : null;
+    if (supEntry && typeof supEntry === 'object') {
+      if (!isSameStaleSuppressedMeta(pool, safeBase[pool], supEntry, metaEntry, now)) {
+        filteredMeta[pool] = metaEntry;
+      }
+      continue;
+    }
+    filteredMeta[pool] = metaEntry;
+  }
+  return mergeQuotaBuckets(safeBase, filteredMeta, true);
+}
+
+/**
+ * 依本輪即時快照與 CLI stdin meta.quota 更新各池的過期低值抑制表；
+ * 當 meta.quota 已刷新為新數值、窗口過期或跨窗口時自動解除抑制。
+ * @param {object} [baseBuckets={}]
+ * @param {object} [metaBuckets={}]
+ * @param {object|null} [freshLsBuckets=null]
+ * @param {object|null} [prevSuppressed=null]
+ * @param {number} [now=Date.now()]
+ * @returns {Record<string, { remaining_percentage: number, reset_time?: string }>|null}
+ */
+export function updateSuppressedMetaBuckets(baseBuckets = {}, metaBuckets = {}, freshLsBuckets = null, prevSuppressed = null, now = Date.now()) {
+  const safeBase = (baseBuckets && typeof baseBuckets === 'object' && !Array.isArray(baseBuckets)) ? baseBuckets : {};
+  const safeMeta = (metaBuckets && typeof metaBuckets === 'object' && !Array.isArray(metaBuckets)) ? metaBuckets : {};
+  const hasFreshLs = Boolean(
+    freshLsBuckets &&
+    typeof freshLsBuckets === 'object' &&
+    !Array.isArray(freshLsBuckets) &&
+    Object.keys(freshLsBuckets).length > 0
+  );
+  const next = {};
+  if (prevSuppressed && typeof prevSuppressed === 'object' && !Array.isArray(prevSuppressed)) {
+    for (const [pool, entry] of Object.entries(prevSuppressed)) {
+      if (!entry || typeof entry !== 'object') continue;
+      if (typeof entry.remaining_percentage !== 'number' || isNaN(entry.remaining_percentage)) continue;
+      const supResetMs = parsePositiveResetMs(entry.reset_time);
+      if (supResetMs > 0 && supResetMs <= now) continue;
+      const baseEntry = safeBase[pool];
+      if (!baseEntry || typeof baseEntry !== 'object') continue;
+      if (typeof baseEntry.remaining_percentage !== 'number' || isNaN(baseEntry.remaining_percentage)) continue;
+      if (baseEntry.remaining_percentage <= entry.remaining_percentage + 0.05) continue;
+      next[pool] = {
+        remaining_percentage: entry.remaining_percentage,
+        ...(supResetMs > 0 ? { reset_time: entry.reset_time } : {})
+      };
+    }
+  }
+  for (const [pool, metaEntry] of Object.entries(safeMeta)) {
+    if (!metaEntry || typeof metaEntry !== 'object') continue;
+    if (typeof metaEntry.remaining_percentage !== 'number' || isNaN(metaEntry.remaining_percentage)) continue;
+    const freshEntry = hasFreshLs ? freshLsBuckets[pool] : null;
+    if (freshEntry && typeof freshEntry === 'object') {
+      const baseEntry = safeBase[pool];
+      const freshResetMs = parsePositiveResetMs(freshEntry.reset_time);
+      const baseResetMs = parsePositiveResetMs(baseEntry?.reset_time);
+      const effectiveResetMs = Math.max(freshResetMs, baseResetMs);
+      const metaResetMs = parsePositiveResetMs(metaEntry.reset_time);
+      const { windowThresholdMs } = classifyQuotaWindow(pool, freshEntry, metaEntry, effectiveResetMs, metaResetMs, now);
+      const isFreshExpired = effectiveResetMs > 0 && effectiveResetMs <= now && (metaResetMs === 0 || metaResetMs > now);
+      const isNewerWindow = effectiveResetMs > 0 && metaResetMs > now && (metaResetMs - effectiveResetMs) > windowThresholdMs;
+      if (isFreshExpired || isNewerWindow) {
+        delete next[pool];
+      } else if (typeof freshEntry.remaining_percentage === 'number' && !isNaN(freshEntry.remaining_percentage) && (freshEntry.remaining_percentage - metaEntry.remaining_percentage) > 0.05) {
+        const effectiveResetTime = (freshResetMs > 0 ? freshEntry.reset_time : '') || (baseResetMs > 0 ? baseEntry?.reset_time : '');
+        next[pool] = {
+          remaining_percentage: metaEntry.remaining_percentage,
+          ...(effectiveResetTime ? { reset_time: effectiveResetTime } : {})
+        };
+      } else {
+        delete next[pool];
+      }
+      continue;
+    }
+    if (next[pool] && !isSameStaleSuppressedMeta(pool, safeBase[pool], next[pool], metaEntry, now)) {
+      delete next[pool];
+    }
+  }
+  return Object.keys(next).length > 0 ? next : null;
+}
+
+/**
  * 依快取年齡、代理狀態轉換、權杖變動或缺少必要欄位決定是否喚起背景語言伺服器配額拉取腳本。
  * @param {object|null} cacheInfo
  * @param {object} [meta={}]
  * @param {object} [options={}]
- * @returns {Promise<{ cache: object|null, freshlyFetchedFromLs: boolean, timedOut: boolean }>}
+ * @returns {Promise<{ cache: object|null, freshlyFetchedFromLs: boolean, timedOut: boolean, freshLsShortTerm?: Record<string, object>, freshLsWeekly?: Record<string, object> }>}
  */
 export async function triggerQuotaUpdateIfNeededAsync(cacheInfo, meta = {}, options = {}) {
   const now = Date.now();
@@ -604,34 +972,137 @@ export async function triggerQuotaUpdateIfNeededAsync(cacheInfo, meta = {}, opti
     if (!timedOut && cachePath) {
       const freshCache = await readJsonSafeAsync(cachePath);
       if (freshCache) {
-        const freshTs = freshCache.lsUpdatedAt || freshCache.updatedAt || 0;
+        const freshNow = Date.now();
+        const prevLsTs = Number(cacheInfo?.lsUpdatedAt) || 0;
+        const freshLsTs = Number(freshCache.lsUpdatedAt) || 0;
+        const freshTs = freshLsTs || Number(freshCache.updatedAt) || 0;
         const accountSwitched = isDifferentAccount(cacheInfo?.email, freshCache.email);
-        if (freshTs > lastUpdatedAt || (lastUpdatedAt === 0 && freshTs > 0) || (accountSwitched && freshTs > 0) || (cacheInfo?.needsInitialSync && !freshCache.needsInitialSync && freshTs > 0)) {
+        const isStaleOrNonLsSnapshot = !accountSwitched && prevLsTs > 0 && freshLsTs <= prevLsTs;
+        if (
+          !isStaleOrNonLsSnapshot &&
+          (
+            freshTs > lastUpdatedAt ||
+            (lastUpdatedAt === 0 && freshTs > 0) ||
+            (prevLsTs === 0 && freshLsTs > 0) ||
+            (accountSwitched && freshTs > 0) ||
+            (cacheInfo?.needsInitialSync && !freshCache.needsInitialSync && freshTs > 0)
+          )
+        ) {
           freshlyFetchedFromLs = true;
+          const isFreshLsSnapshot = freshLsTs > 0 && (accountSwitched || !cacheInfo || freshLsTs > prevLsTs);
+          const extractValidBuckets = (buckets) => {
+            const out = {};
+            if (!buckets || typeof buckets !== 'object' || Array.isArray(buckets)) return out;
+            for (const [pool, entry] of Object.entries(buckets)) {
+              if (!entry || typeof entry !== 'object') continue;
+              if (typeof entry.remaining_percentage === 'number' && !isNaN(entry.remaining_percentage)) {
+                out[pool] = entry;
+              }
+            }
+            return out;
+          };
+          const rawFreshShortTerm = isFreshLsSnapshot ? extractValidBuckets(freshCache.shortTerm) : null;
+          const rawFreshWeekly = isFreshLsSnapshot ? extractValidBuckets(freshCache.weekly) : null;
           if (cacheInfo && typeof cacheInfo === 'object') {
             if (accountSwitched) {
               freshCache.shortTerm = mergeQuotaBuckets({}, freshCache.shortTerm, true);
               freshCache.weekly = mergeQuotaBuckets({}, freshCache.weekly, true);
+              delete freshCache.suppressedMetaQuota;
+              if (freshCache.modelPools !== undefined) {
+                freshCache.modelPools = sanitizeModelPools(freshCache.modelPools, freshCache);
+              }
               if (cacheInfo.lastPollAttemptAt !== undefined) freshCache.lastPollAttemptAt = cacheInfo.lastPollAttemptAt;
             } else {
-              freshCache.shortTerm = mergeQuotaBuckets(cacheInfo.shortTerm, freshCache.shortTerm, true);
-              freshCache.weekly = mergeQuotaBuckets(cacheInfo.weekly, freshCache.weekly, true);
-              freshCache.models = { ...(cacheInfo.models || {}), ...(freshCache.models || {}) };
+              const preferLowerWhenSameReset = !isFreshLsSnapshot;
+              const cleanPrevShortTerm = pruneExpiredMissingPools(cacheInfo.shortTerm, freshCache.shortTerm, freshNow);
+              const cleanPrevWeekly = pruneExpiredMissingPools(cacheInfo.weekly, freshCache.weekly, freshNow);
+              const supShort = isFreshLsSnapshot
+                ? recordUpwardSuppressedBuckets(
+                    cleanPrevShortTerm,
+                    freshCache.shortTerm,
+                    cacheInfo.suppressedMetaQuota?.shortTerm || freshCache.suppressedMetaQuota?.shortTerm,
+                    freshNow
+                  )
+                : (freshCache.suppressedMetaQuota?.shortTerm || cacheInfo.suppressedMetaQuota?.shortTerm || null);
+              const supWeekly = isFreshLsSnapshot
+                ? recordUpwardSuppressedBuckets(
+                    cleanPrevWeekly,
+                    freshCache.weekly,
+                    cacheInfo.suppressedMetaQuota?.weekly || freshCache.suppressedMetaQuota?.weekly,
+                    freshNow
+                  )
+                : (freshCache.suppressedMetaQuota?.weekly || cacheInfo.suppressedMetaQuota?.weekly || null);
+              freshCache.shortTerm = mergeQuotaBuckets(cleanPrevShortTerm, freshCache.shortTerm, preferLowerWhenSameReset);
+              freshCache.weekly = mergeQuotaBuckets(cleanPrevWeekly, freshCache.weekly, preferLowerWhenSameReset);
+              if (supShort || supWeekly) {
+                freshCache.suppressedMetaQuota = {
+                  ...(supShort ? { shortTerm: supShort } : {}),
+                  ...(supWeekly ? { weekly: supWeekly } : {})
+                };
+              } else {
+                delete freshCache.suppressedMetaQuota;
+              }
+              const validPrevModels = {};
+              for (const [k, v] of Object.entries(cacheInfo.models || {})) {
+                if (!v || typeof v !== 'object') continue;
+                const rMs = parsePositiveResetMs(v.reset_time);
+                if (!rMs || rMs > freshNow) {
+                  validPrevModels[k] = v;
+                }
+              }
+              freshCache.models = { ...validPrevModels, ...(freshCache.models || {}) };
               if (cacheInfo.modelLimits || freshCache.modelLimits) {
                 freshCache.modelLimits = { ...(cacheInfo.modelLimits || {}), ...(freshCache.modelLimits || {}) };
               }
-              if (cacheInfo.modelPools || freshCache.modelPools) {
-                freshCache.modelPools = { ...(cacheInfo.modelPools || {}), ...(freshCache.modelPools || {}) };
+              if (cacheInfo.modelPools !== undefined || freshCache.modelPools !== undefined) {
+                const cleanFreshPools = sanitizeModelPools(freshCache.modelPools, freshCache);
+                const cleanPrevPools = sanitizeModelPools(cacheInfo.modelPools, freshCache);
+                freshCache.modelPools = Object.keys(cleanFreshPools).length > 0
+                  ? cleanFreshPools
+                  : cleanPrevPools;
+              }
+              if (!freshCache.lsUpdatedAt && cacheInfo.lsUpdatedAt) {
+                freshCache.lsUpdatedAt = cacheInfo.lsUpdatedAt;
               }
               if (!freshCache.modelLimitsUpdatedAt && cacheInfo.modelLimitsUpdatedAt) {
                 freshCache.modelLimitsUpdatedAt = cacheInfo.modelLimitsUpdatedAt;
+              }
+              if (!freshCache.email && cacheInfo.email) {
+                freshCache.email = cacheInfo.email;
+              }
+              if (!freshCache.planTier && cacheInfo.planTier) {
+                freshCache.planTier = cacheInfo.planTier;
+              }
+              if ((!freshCache.planStatus || Object.keys(freshCache.planStatus).length === 0) && cacheInfo.planStatus) {
+                freshCache.planStatus = cacheInfo.planStatus;
               }
               if (cacheInfo.lastPollAttemptAt !== undefined) freshCache.lastPollAttemptAt = cacheInfo.lastPollAttemptAt;
               if (cacheInfo.lastModelKey !== undefined) freshCache.lastModelKey = cacheInfo.lastModelKey;
               if (cacheInfo.lastModelLimitAttemptAt !== undefined) freshCache.lastModelLimitAttemptAt = cacheInfo.lastModelLimitAttemptAt;
             }
+          } else if (freshCache.modelPools !== undefined) {
+            freshCache.modelPools = sanitizeModelPools(freshCache.modelPools, freshCache);
           }
-          return { cache: freshCache, freshlyFetchedFromLs, timedOut };
+          const pickResolvedFreshBuckets = (rawBuckets, mergedBuckets) => {
+            if (!rawBuckets) return null;
+            const resolved = {};
+            for (const pool of Object.keys(rawBuckets)) {
+              const entry = mergedBuckets?.[pool] || rawBuckets[pool];
+              if (entry && typeof entry === 'object') {
+                resolved[pool] = entry;
+              }
+            }
+            return resolved;
+          };
+          const freshLsShortTerm = pickResolvedFreshBuckets(rawFreshShortTerm, freshCache.shortTerm);
+          const freshLsWeekly = pickResolvedFreshBuckets(rawFreshWeekly, freshCache.weekly);
+          return {
+            cache: freshCache,
+            freshlyFetchedFromLs,
+            timedOut,
+            ...(freshLsShortTerm && Object.keys(freshLsShortTerm).length > 0 ? { freshLsShortTerm } : {}),
+            ...(freshLsWeekly && Object.keys(freshLsWeekly).length > 0 ? { freshLsWeekly } : {})
+          };
         }
       }
     }

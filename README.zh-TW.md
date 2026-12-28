@@ -2,7 +2,6 @@
 
 [English](README.md) | 繁體中文 | [简体中文](README.zh-CN.md) | [日本語](README.ja.md)
 
-[![版本](https://img.shields.io/badge/版本-2.2.1-blue.svg)](skills/agy-cli-statusline/SKILL.md)
 [![授權條款: MIT](https://img.shields.io/badge/授權條款-MIT-yellow.svg)](LICENSE)
 [![平台](https://img.shields.io/badge/平台-Windows%20%7C%20macOS%20%7C%20Linux-lightgrey.svg)]()
 
@@ -221,36 +220,36 @@ antigravity-cli-statusline/
 
 - **英文識別碼版本**：
   ```text
-  e:model-name,active-model,e:account-email,e:plan-tier,e:sandbox-status,n,e:agent-profile,agent-state,subagents,artifacts,pending-input,background-tasks,tool-confirmation,n,n,context-used,context-used-bar,token-count,token-count-bar,cache-hit,cache-hit-bar,n,quota,quota-bar,quota-reset-countdown,quota-reset-time,n,quota-weekly,quota-weekly-bar,quota-weekly-countdown,quota-weekly-reset-time,n,n,vcs-dirty,vcs-type,e:git-branch,n,e:project-path,project-full-path,n,n,e:mode,e:conversation-id,conversation-title,n,e:memory-usage,cli-version,app-version,plugin-version,n,e:plugin-update
+  nf:model-name,active-model,e:account-email,e:plan-tier,e:sandbox-status,n,agent-profile,agent-state,subagents,artifacts,pending-input,background-tasks,tool-confirmation,n,n,nf:context-used,nf:context-used-bar,nf:token-count,nf:token-count-bar,nf:cache-hit,nf:cache-hit-bar,nf:cache-hit-total,nf:cache-hit-total-bar,n,quota,quota-bar,quota-reset-countdown,quota-reset-time,n,quota-weekly,quota-weekly-bar,quota-weekly-countdown,quota-weekly-reset-time,n,n,vcs-dirty,vcs-type,e:git-branch,n,e:project-path,project-full-path,n,n,e:mode,e:conversation-id,conversation-title,n,nf:memory-usage,cli-version,app-version,plugin-version,n,n,e:plugin-update
   ```
 
 #### 效果預覽（混搭模式）
 
-包含四大邏輯分區、共 9 行資訊並搭配空白分隔行（版本已是最新時，`e:plugin-update` 會自動隱藏並修剪尾端換行）：
+包含四大邏輯分區、共 9 行資訊並搭配空白分隔行（6 項 `nf:` 指標會輸出 Nerd Font 圖示字元，未安裝 Nerd Font 的瀏覽器可能顯示方塊，於 Nerd Font 終端機或 Antigravity 2.0 面板會正常顯示圖示；版本已是最新時，`e:plugin-update` 會自動隱藏並修剪尾端空行）：
 
 ```text
-🤖 Orchestrator (Neon) │ 規劃者: Gemini 4 Neon (High) │ 📧 anandydy529@gmail.com │ 💎 Google AI Pro │ 🛡️ 關閉
-🪪 Default │ 代理狀態: 執行中 │ 子代理: 2 │ 產出檔案: 0 │ 待處理輸入: 0 │ 背景任務: 0 │ 工具待確認: 無
+  Orchestrator (Neon) │ 協調器: 待命 │ 📧 anandydy529@gmail.com │ 💎 Google AI Pro │ 🛡️ 啟用（離線）
+代理角色: Default │ 代理狀態: 閒置 │ 子代理: 0 │ 產出檔案: 0 │ 待處理輸入: 0 │ 背景任務: 0 │ 工具待確認: 無
 
-脈絡用量: 18.5% [█░░░░░░░░░] │ 權杖數: 47.4k / 256.0k [█░░░░░░░░░] │ 單輪快取命中: 94.4% [█████████░]
-五小時可用: 88% [████████░░] │ 五小時倒數: 4h 50m │ 五小時重置: 15:50
-七日內可用: 78% [███████░░░] │ 七日內倒數: 4d 5h │ 七日內重置: 2026/10/18 16:00
+  0.0% [░░░░░░░░░░] │   0 / 512.0k [░░░░░░░░░░] │   -- [░░░░░░░░░░] │   -- [░░░░░░░░░░]
+五小時可用: 41% [████░░░░░░] │ 五小時倒數: 2h 39m │ 五小時重置: 2026/12/27 01:51
+七日內可用: 75% [███████░░░] │ 七日內倒數: 3d 12h │ 七日內重置: 2026/12/30 12:01
 
 版控狀態: 無變更 │ 版控類型: git │ 🔀 main
 📁 antigravity-cli-statusline │ 完整路徑: /Users/andyawd/Project/antigravity-cli-statusline
 
-⚙️ Accept-edits │ 💬 c5168b1c │ 對話標題: Statusline Refactor
-💾 279MB │ Agy CLI 版本: v1.5.10 │ Agy 2.0 版本: v2.34.0 │ 狀態列版本: v2.2.1
+⚙️ Auto │ 💬 未知 │ 對話標題: 無
+  321MB │ Agy CLI 版本: v1.6.4 │ Agy 2.0 版本: v2.43.1 │ 狀態列版本: v2.4.0
 ```
 
 當啟用 `plugin-update`（`#40`）且偵測到較新的 GitHub Release 時，會於設定的位置獨立顯示兩行更新提醒（在終端機執行 `agy plugin install` 後版本即追平並自動消除提醒；如需同步過舊的 CLI 掛鉤腳本，可在 Antigravity 2.0 點選「同步套用至 2.0 ＋ CLI」或於 CLI 重跑 `/antigravity-cli-statusline:agy-cli-statusline`，亦可執行 `node skills/agy-cli-statusline/scripts/diagnose-statusline.mjs` 檢查版號差異）：
 
 ```text
-⚠️ 狀態列有新版本可用（目前 v2.2.0 → 最新 v2.2.1），請執行以下指令更新：
+⚠️ 狀態列有新版本可用（目前 v2.3.1 → 最新 v2.4.0），請執行以下指令更新：
 agy plugin install https://github.com/AndyAWD/antigravity-cli-statusline
 ```
 
-採用繪圖符號樣式（`e40` / `e:plugin-update`）時，第一行會精簡顯示為 `🆕 v2.2.0 → v2.2.1` 並搭配第二行獨立更新指令；若版本已是最新則自動隱藏並修剪頭尾純空白行。
+採用繪圖符號樣式（`e40` / `e:plugin-update`）時，第一行會精簡顯示為 `🆕 v2.3.1 → v2.4.0` 並搭配第二行獨立更新指令；若版本已是最新則自動隱藏並修剪頭尾純空白行。
 
 ## 貢獻指南
 

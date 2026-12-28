@@ -498,8 +498,8 @@ test('11. Antigravity 2.0 StatuslineService renders nf items, exposes nerdFontMa
       resolveAppVersionFn: async () => ({ version: '2.34.0', tag: 'v2.34.0', installed: true, source: 'mock' }),
       collectLsTelemetryFn: async () => ({
         cache: {
-          shortTerm: { gemini: { remaining_percentage: 85, reset_time: new Date(Date.now() + 3600 * 1000).toISOString() } },
-          weekly: { gemini: { remaining_percentage: 95, reset_time: new Date(Date.now() + 7 * 24 * 3600 * 1000).toISOString() } }
+          shortTerm: { gemini: { remaining_percentage: 85, reset_time: new Date(Date.now() + 4 * 3600 * 1000).toISOString() } },
+          weekly: { gemini: { remaining_percentage: 95, reset_time: new Date(Date.now() + 5 * 24 * 3600 * 1000).toISOString() } }
         },
         runtimeTelemetry: {
           modelDisplayName: 'Gemini 4 Neon',
